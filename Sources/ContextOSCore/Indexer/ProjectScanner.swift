@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// A filesystem file discovered during a scan, before its content is read.
 public struct ScannedFile: Sendable {
@@ -7,6 +8,7 @@ public struct ScannedFile: Sendable {
     public var language: Language
     public var byteSize: Int
     public var modifiedAt: Double
+    public var changeStamp: String? = nil
 }
 
 /// Walks a project tree, pruning ignored directories, and yields candidate files.
@@ -97,15 +99,21 @@ public struct ProjectScanner: Sendable {
                 let ext = entry.pathExtension
                 let language = Language.detect(fromExtension: ext)
 
-                let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+                var info = stat()
+                guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+                // Keep nanoseconds as integers; converting ctime to Double can
+                // collapse rapid same-size edits into one metadata value.
+                let stamp = "\(info.st_dev):\(info.st_ino):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+                let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
 
                 results.append(
                     ScannedFile(
                         absoluteURL: entry,
                         relativePath: relative,
                         language: language,
-                        byteSize: size,
-                        modifiedAt: mtime
+                        byteSize: Int(info.st_size),
+                        modifiedAt: mtime,
+                        changeStamp: stamp
                     )
                 )
             }

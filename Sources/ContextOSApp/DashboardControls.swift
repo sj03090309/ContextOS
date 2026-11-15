@@ -96,11 +96,11 @@ struct FooterBar: View {
             Divider().opacity(0.6)
             HStack(spacing: 8) {
                 TimelineView(PanelClockSchedule(paused: hidden || model.lastUpdated == nil)) { context in
-                    Label(updated(now: context.date), systemImage: "clock")
+                    Label(updated(now: context.date), systemImage: model.savingsUnavailable ? "exclamationmark.triangle" : "clock")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(model.savingsUnavailable ? Brand.caution : Color.secondary)
                         .lineLimit(1)
-                        .help(model.lastUpdated?.formatted(date: .abbreviated, time: .shortened)
+                        .help(model.savingsStatus ?? model.lastUpdated?.formatted(date: .abbreviated, time: .shortened)
                               ?? "통계를 확인하고 있어요")
                 }
                 Spacer(minLength: 2)
@@ -143,6 +143,7 @@ struct FooterBar: View {
     }
 
     private func updated(now: Date) -> String {
+        if let status = model.savingsStatus { return status }
         guard let last = model.lastUpdated else { return "불러오는 중…" }
         let ago = LiveHeader.ago(last, now: now)
         return "통계 확인 " + ago

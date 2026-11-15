@@ -74,10 +74,10 @@ public struct ContextService: Sendable {
     }
 
     /// Ensure `projectRoot` has a **fresh** index. Always runs the incremental
-    /// indexer, which re-parses only files whose size+mtime changed since last
-    /// time — cheap on an up-to-date project, and it guarantees queries never
-    /// run against a stale index (the previous "skip if the DB exists" behavior
-    /// meant edits were silently invisible until a manual re-index).
+    /// indexer, which checks size, mtime, ctime and file identity. Unchanged
+    /// files avoid content reads; copies preserving mtime are still checked.
+    /// Files can change during a query, so this is a fresh scan, not an atomic
+    /// snapshot of the whole working tree.
     @discardableResult
     public func ensureIndexed(projectRoot: URL, forceReindex: Bool = false) throws -> Bool {
         try indexer.index(projectRoot: projectRoot, force: forceReindex)

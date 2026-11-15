@@ -257,6 +257,8 @@ public struct QueryRefiner: Sendable {
         "컴포넌트": ["component"],
         "훅스": ["hook", "hooks"],
         // English synonyms / abbreviations
+        "optimization": ["optimize", "optimizer"],
+        "optimisation": ["optimize", "optimizer"],
         "signin": ["login", "auth"],
         "auth": ["authenticate", "authentication", "login"],
         "db": ["database"],

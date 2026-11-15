@@ -156,7 +156,7 @@ struct CompactSavingsSummary: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(TokenEstimator.korean(model.todaySaved))
+                    Text(model.savingsDisplayAvailable ? TokenEstimator.korean(model.todaySaved) : "—")
                         .font(.system(size: compact ? 28 : 34, weight: .semibold, design: .rounded))
                         .monospacedDigit().tracking(-0.6)
                         .lineLimit(1).minimumScaleFactor(0.65)
@@ -164,20 +164,20 @@ struct CompactSavingsSummary: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("오늘 추정 절감 토큰")
-                .accessibilityValue(String(model.todaySaved))
+                .accessibilityValue(model.savingsDisplayAvailable ? String(model.todaySaved) : "확인 불가")
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 4) {
-                Text("누적 \(TokenEstimator.korean(model.totalSaved))")
+                Text(model.savingsDisplayAvailable ? "누적 \(TokenEstimator.korean(model.totalSaved))" : "누적 —")
                     .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.75)
                     .accessibilityLabel("누적 추정 절감 토큰")
-                    .accessibilityValue(String(model.totalSaved))
-                Text("최적화 \(model.queryCount.formatted())회")
+                    .accessibilityValue(model.savingsDisplayAvailable ? String(model.totalSaved) : "확인 불가")
+                Text(model.savingsDisplayAvailable ? "최적화 \(model.queryCount.formatted())회" : "최적화 —")
                     .font(.system(size: 10)).monospacedDigit()
                     .foregroundStyle(.secondary)
                     .lineLimit(1).minimumScaleFactor(0.75)
-                    .accessibilityLabel("누적 최적화 \(model.queryCount.formatted())회")
+                    .accessibilityLabel(model.savingsDisplayAvailable ? "누적 최적화 \(model.queryCount.formatted())회" : "누적 최적화 확인 불가")
             }
             .padding(.bottom, 3)
         }

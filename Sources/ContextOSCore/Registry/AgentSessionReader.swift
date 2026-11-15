@@ -105,6 +105,10 @@ public enum AgentSessionReader {
         TranscriptCache.summarize(store.sessionCache().values)
     }
 
+    public static func checkedSavedSnapshot(from store: UsageStore) throws -> AgentUsageSnapshot {
+        TranscriptCache.summarize(try store.checkedSessionCache().values)
+    }
+
     /// History windows use live aggregation only with consent; otherwise show
     /// the last saved counts instead of making the calendar appear erased.
     public static func historySnapshot(force: Bool = false,

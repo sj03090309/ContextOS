@@ -18,11 +18,43 @@ final class SourceDependencyResolver {
     }
 
     private static let jsFrom = try! NSRegularExpression(pattern: #"^\s*(import|export)\s+([\s\S]*?)\s+from\s*['"]([^'"]+)['"]"#)
+    private static let commonJS = try! NSRegularExpression(pattern: #"^\s*(?:const|let|var)\s+(\{[\s\S]*?\}|[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*require\s*\(\s*['"]([^'"\n]+)['"]\s*\)\s*(?:\.\s*([A-Za-z_$][A-Za-z0-9_$]*))?"#)
     private static let pythonFrom = try! NSRegularExpression(pattern: #"^\s*from\s+([.A-Za-z_][.A-Za-z0-9_]*)\s+import\s+([\s\S]+)"#)
     private static let pythonImport = try! NSRegularExpression(pattern: #"^\s*import\s+(.+)"#)
     private static let member = try! NSRegularExpression(pattern: #"\b[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+"#)
     private static let call = try! NSRegularExpression(pattern: #"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^;\n{}]*>)?\s*\("#)
     private static let typedValue = try! NSRegularExpression(pattern: #"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z_][A-Za-z0-9_]*)|=\s*(?:try[?!]?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\()"#)
+
+    private static let signatureStart = try! NSRegularExpression(pattern: #"\b(?:func\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>{}]*>)?|init[?!]?|subscript)\s*\("#)
+    private static let parameter = try! NSRegularExpression(pattern: #"^\s*(?:[A-Za-z_][A-Za-z0-9_]*\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:(?:inout|borrowing|consuming|any|some)\s+)*([A-Za-z_][A-Za-z0-9_]*)"#)
+
+    /// Bind only declaration parameters, not argument labels at call sites.
+    /// Balanced signatures avoid confusing closure/tuple parameter types with
+    /// the end of a declaration. Ambiguous receiver names stay unresolved.
+    private func parameterTypes(_ code: String) -> [String: Set<String>] {
+        let text = code as NSString
+        var aliases: [String: Set<String>] = [:]
+        for match in Self.signatureStart.matches(in: code, range: NSRange(location: 0, length: text.length)) {
+            var depth = 1, brackets = 0, angles = 0, start = NSMaxRange(match.range), i = start
+            while i < text.length && depth > 0 {
+                let c = text.character(at: i)
+                if c == 40 { depth += 1 }
+                if c == 41 { depth -= 1 }
+                if c == 91 { brackets += 1 }
+                if c == 93 { brackets -= 1 }
+                if c == 60 { angles += 1 }
+                if c == 62 && angles > 0 { angles -= 1 }
+                if depth == 0 || (c == 44 && depth == 1 && brackets == 0 && angles == 0) {
+                    if let parts = captures(Self.parameter, text.substring(with: NSRange(location: start, length: i - start))) {
+                        aliases[parts[0], default: []].insert(parts[1])
+                    }
+                    start = i + 1
+                }
+                i += 1
+            }
+        }
+        return aliases
+    }
 
     private func captures(_ regex: NSRegularExpression, _ text: String) -> [String]? {
         let string = text as NSString
@@ -78,11 +110,13 @@ final class SourceDependencyResolver {
             let lines = document.lexicon.lines
             for index in lines.indices {
                 let masked = document.lexicon.codeLines[index].trimmingCharacters(in: .whitespaces)
-                guard masked.hasPrefix("import ") || masked.hasPrefix("export ") || masked.hasPrefix("from ") else { continue }
+                let commonJSBinding = document.language != .python
+                    && ["const ", "let ", "var "].contains(where: masked.hasPrefix)
+                guard commonJSBinding || masked.hasPrefix("import ") || masked.hasPrefix("export ") || masked.hasPrefix("from ") else { continue }
                 if masked.hasPrefix("export ") && !masked.hasPrefix("export {") && !masked.hasPrefix("export *") { continue }
                 var statement = lines[index]
                 // Multiline named imports are bounded independently of file size.
-                if !statement.contains("from") && (statement.contains("{") || statement.hasSuffix("(")) {
+                if !commonJSBinding && !statement.contains("from") && (statement.contains("{") || statement.hasSuffix("(")) {
                     for next in (index + 1)..<min(lines.count, index + 32) {
                         statement += "\n" + lines[next]
                         if statement.contains("from") || lines[next].contains(")") { break }
@@ -93,13 +127,40 @@ final class SourceDependencyResolver {
                         if lines[next].contains(")") { break }
                     }
                 }
-                if document.language == .python {
+                if commonJSBinding {
+                    // Parse only real declarations, not require-like text in comments/literals.
+                    let end = min(document.lexicon.declarationEnd(start: index), lines.count)
+                    statement = lines[index..<end].joined(separator: "\n")
+                    let maskedStatement = document.lexicon.codeLines[index..<end].joined(separator: "\n")
+                    guard maskedStatement.contains("require") else { continue }
+                    guard let values = captures(Self.commonJS, statement) else {
+                        let lhs = String(maskedStatement.split(separator: "=", maxSplits: 1).first ?? "")
+                        let names = SourceLexicon.identifiers(lhs).subtracting(["const", "let", "var"])
+                        if !names.isDisjoint(with: used) {
+                            result.issues.append("동적 CommonJS 의존 구현 확인 필요: \(path)")
+                        }
+                        continue
+                    }
+                    let binding = values[0], module = values[1], member = values[2]
+                    if binding.hasPrefix("{") {
+                        for item in bindings(binding, separator: ":") where used.contains(item.local) {
+                            add(module, names: [item.remote])
+                        }
+                    } else if used.contains(binding) {
+                        if !member.isEmpty { add(module, names: [member]) }
+                        else if let fields = members[binding], !fields.isEmpty { add(module, names: fields) }
+                        else { add(module, names: ["default"]) }
+                    }
+                } else if document.language == .python {
                     if let values = captures(Self.pythonFrom, statement) {
                         for binding in bindings(values[1], separator: " as ") {
                             bound.insert(binding.local)
                             if binding.remote == "*" {
-                                if !requested.isEmpty { add(values[0], names: requested) }
-                            } else if used.contains(binding.local) {
+                                // Wildcards can export imported names and dynamic __all__ values.
+                                // Keep the module intact and follow its re-exports instead of
+                                // guessing that the local declaration index is the export list.
+                                add(values[0], names: ["*"])
+                            } else if used.contains(binding.local) || requested.contains("*") {
                                 if let submodule = resolveModule(values[0] + (values[0].hasSuffix(".") ? "" : ".") + binding.remote,
                                                                  from: path, language: .python), let fields = members[binding.local] {
                                     result.files[submodule, default: []].formUnion(fields)
@@ -110,6 +171,7 @@ final class SourceDependencyResolver {
                         for binding in bindings(values[0], separator: " as ") {
                             bound.insert(binding.local)
                             if let fields = members[binding.local] { add(binding.remote, names: fields) }
+                            else if requested.contains("*") { add(binding.remote, names: ["*"]) }
                         }
                     }
                 } else if let values = captures(Self.jsFrom, statement) {
@@ -155,10 +217,13 @@ final class SourceDependencyResolver {
             }
             // Track straightforward local/property type annotations and
             // constructor bindings. Do not guess the type of arbitrary values.
-            var aliases: [String: Set<String>] = [:]
+            var aliases = parameterTypes(code)
             for match in Self.typedValue.matches(in: code, range: NSRange(location: 0, length: text.length)) {
                 let typeRange = match.range(at: 2).location == NSNotFound ? match.range(at: 3) : match.range(at: 2)
                 aliases[text.substring(with: match.range(at: 1)), default: []].insert(text.substring(with: typeRange))
+            }
+            let ambiguous = aliases.filter { alias, types in
+                types.count > 1 && !(members[alias] ?? []).union(members["self." + alias] ?? []).isEmpty
             }
             for (alias, types) in aliases where types.count == 1 {
                 if let type = types.first {
@@ -170,12 +235,18 @@ final class SourceDependencyResolver {
             let sourceParts = path.split(separator: "/")
             let targetPrefix = files["Package.swift"] != nil && sourceParts.count > 2 && sourceParts[0] == "Sources" ? "Sources/\(sourceParts[1])/" : nil
             let importedTargets = Set(document.parsed.imports.map { "Sources/" + $0.module + "/" })
-            let definitions = try store.definitions(named: calls.union(qualifiers))
+            let ambiguousTypes = Set(ambiguous.values.flatMap { $0 })
+            let definitions = try store.definitions(named: calls.union(qualifiers).union(ambiguousTypes))
                 .filter { definition in
                     definition.path != path && files[definition.path]?.language == .swift
                         && (wantsTests || !Self.isTest(definition.path))
                         && (targetPrefix == nil || definition.path.hasPrefix(targetPrefix!) || importedTargets.contains(where: { definition.path.hasPrefix($0) }))
                 }
+            for (alias, types) in ambiguous.sorted(by: { $0.key < $1.key }) {
+                if definitions.contains(where: { $0.kind == .type && types.contains($0.name) }) {
+                    result.issues.append("동명 수신자 타입 확인 필요: \(path)#\(alias) (\(types.sorted().joined(separator: ", ")))")
+                }
+            }
             for name in calls.union(qualifiers).sorted() {
                 let matches = definitions.filter { $0.name == name }
                 let typePaths = Set(matches.filter { $0.kind == .type }.map(\.path))

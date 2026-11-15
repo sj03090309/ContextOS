@@ -317,16 +317,21 @@ public final class UsageStore {
     /// since `startOfDay` — in a single pass over the table, rather than the four
     /// full-table aggregates plus a GROUP BY that `summary()` runs.
     public func savingsTotals(since startOfDay: Double) -> (queryCount: Int, totalSaved: Int, todaySaved: Int) {
+        (try? checkedSavingsTotals(since: startOfDay)) ?? (0, 0, 0)
+    }
+
+    /// UI callers must distinguish a failed read from a real zero aggregate.
+    public func checkedSavingsTotals(since startOfDay: Double) throws -> (queryCount: Int, totalSaved: Int, todaySaved: Int) {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
         SELECT COUNT(*),
                COALESCE(SUM(MAX(full - selected, 0)), 0),
                COALESCE(SUM(CASE WHEN ts >= ? THEN MAX(full - selected, 0) ELSE 0 END), 0)
         FROM usage;
-        """, -1, &stmt, nil) == SQLITE_OK else { return (0, 0, 0) }
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, startOfDay)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return (0, 0, 0) }
+        guard try checkedRow(stmt) else { throw IndexStoreError.step("Missing savings aggregate") }
         return (Int(sqlite3_column_int64(stmt, 0)),
                 Int(sqlite3_column_int64(stmt, 1)),
                 Int(sqlite3_column_int64(stmt, 2)))
@@ -377,14 +382,18 @@ public final class UsageStore {
 
     /// Most recent events, newest first.
     public func recentEvents(limit: Int = 8) -> [UsageEvent] {
+        (try? checkedRecentEvents(limit: limit)) ?? []
+    }
+
+    public func checkedRecentEvents(limit: Int = 8) throws -> [UsageEvent] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
         SELECT ts, project, query, selected, full, score, files
         FROM usage ORDER BY ts DESC LIMIT \(limit);
-        """, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
         var events: [UsageEvent] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try checkedRow(stmt) {
             events.append(UsageEvent(
                 timestamp: sqlite3_column_double(stmt, 0),
                 project: String(cString: sqlite3_column_text(stmt, 1)),
@@ -402,14 +411,18 @@ public final class UsageStore {
 
     /// Every cached transcript parse, keyed by file path.
     public func sessionCache() -> [String: SessionCacheRow] {
+        (try? checkedSessionCache()) ?? [:]
+    }
+
+    public func checkedSessionCache() throws -> [String: SessionCacheRow] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
         SELECT c.path, c.agent, c.mtime, c.size, c.cursor, c.lastProject, c.projects, a.state
         FROM session_cache c LEFT JOIN session_accounting_cache a ON a.path = c.path;
-        """, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
         var out: [String: SessionCacheRow] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try checkedRow(stmt) {
             let path = String(cString: sqlite3_column_text(stmt, 0))
             out[path] = SessionCacheRow(
                 path: path,
@@ -428,6 +441,27 @@ public final class UsageStore {
             }
         }
         return out
+    }
+
+    /// Both aggregates and recent events belong to the same committed snapshot.
+    public func withReadSnapshot<T>(_ read: () throws -> T) throws -> T {
+        try exec("BEGIN;")
+        do {
+            let value = try read()
+            try exec("COMMIT;")
+            return value
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func checkedRow(_ stmt: OpaquePointer?) throws -> Bool {
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+        }
     }
 
     /// Insert or refresh cached parses. Wrapped in one transaction — a session

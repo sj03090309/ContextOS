@@ -123,6 +123,7 @@ public struct ContextOptimizer: Sendable {
         var scores: [Int64: Double] = [:]
         var reasons: [Int64: [String]] = [:]
         var namedFilePaths = Set<String>()
+        var focusedFilePaths = Set<String>()
 
         for file in files {
             guard let id = file.id, let lexical = lexicalByID[id] else { continue }
@@ -196,6 +197,11 @@ public struct ContextOptimizer: Sendable {
                 let testPath = lexical.pathWords.contains("tests") || lexical.pathWords.contains("test")
                     || lexical.stemWords.contains("spec") || lexical.stemWords.contains("specs")
                 if testPath && !wantsTests && references.isEmpty { score *= 0.55 }
+                let stemMatches = lexical.stemWords.intersection(terms)
+                if stemMatches.count >= 2 && stemMatches.contains(where: { idf($0) >= 1 }) && (!testPath || wantsTests) {
+                    focusedFilePaths.insert(file.relativePath)
+                    fileReasons.insert("query focus \(lexical.stem)", at: 0)
+                }
                 scores[id] = score
                 reasons[id] = fileReasons
             }
@@ -269,6 +275,10 @@ public struct ContextOptimizer: Sendable {
             if !namedFilePaths.isEmpty {
                 let leftNamedFile = namedFilePaths.contains(lhs.path), rightNamedFile = namedFilePaths.contains(rhs.path)
                 if leftNamedFile != rightNamedFile { return leftNamedFile }
+            }
+            if !focusedFilePaths.isEmpty {
+                let leftFocused = focusedFilePaths.contains(lhs.path), rightFocused = focusedFilePaths.contains(rhs.path)
+                if leftFocused != rightFocused { return leftFocused }
             }
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             if lhs.estimatedTokens != rhs.estimatedTokens { return lhs.estimatedTokens < rhs.estimatedTokens }
