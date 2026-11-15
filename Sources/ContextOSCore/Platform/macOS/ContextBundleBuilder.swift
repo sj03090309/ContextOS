@@ -33,6 +33,7 @@ final class ContextBundleBuilder {
     let memory: SessionMemory?
     let queryNames: Set<String>
     let ranked: [String: ScoredFile]
+    let roots: [ScoredFile]
     var documents: [String: CodeSlicer.PreparedSource] = [:]
     var implementationNames: [String: Set<String>] = [:]
     var readBytes = 0
@@ -49,7 +50,13 @@ final class ContextBundleBuilder {
         resolver = SourceDependencyResolver(files: files, store: store,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
         queryNames = Set(selection.query.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
-        ranked = Dictionary(uniqueKeysWithValues: (selection.included + selection.excluded).map { ($0.path, $0) })
+        let candidates = selection.included + selection.excluded
+        ranked = Dictionary(uniqueKeysWithValues: candidates.map { ($0.path, $0) })
+        let explicit = candidates.filter { $0.reasons.contains { $0.hasPrefix("requested file ") } }
+        let named = candidates.filter { $0.reasons.contains { $0.hasPrefix("named implementation ") } }
+        // A concrete scope is authoritative. The resolver adds its dependencies;
+        // incidental lexical matches must not fill the rest of the budget.
+        roots = !explicit.isEmpty ? explicit : !named.isEmpty ? named : candidates
     }
 
     private func document(_ path: String) -> CodeSlicer.PreparedSource? {
@@ -76,7 +83,7 @@ final class ContextBundleBuilder {
                 names.insert(string.substring(with: match.range(at: 1)).lowercased())
             }
         }
-        if !service.useSlicing || selection.terms.isEmpty {
+        if !service.useSlicing || selection.terms.isEmpty || request.names.contains("*") {
             var result = CodeSlicer.SliceResult(content: document.source, sliced: false,
                                                keptLines: document.lexicon.lines.count, totalLines: document.lexicon.lines.count)
             if !selection.query.isEmpty { result.dependencyCode = document.lexicon.codeLines.joined(separator: "\n") }
@@ -116,7 +123,7 @@ final class ContextBundleBuilder {
         if committed.entries.isEmpty {
             // Explicitly named implementations belong to the same required
             // group. A second named file must not be treated as optional fill.
-            for candidate in selection.included + selection.excluded where candidate.path != root.path {
+            for candidate in roots where candidate.path != root.path {
                 if candidate.reasons.contains(where: { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }) {
                     pending.append((candidate.path, Request(primary: true), root.path))
                 }
@@ -160,17 +167,37 @@ final class ContextBundleBuilder {
 
     func build() -> (selection: ContextSelection, bundle: String, skipped: Int, deliveredFull: Int) {
         let estimator = service.optimizer.estimator
-        let candidates = selection.included + selection.excluded
+        let candidates = roots
         var plan = Plan()
         var requiredFailure: [String] = []
         var requiredPaths = Set<String>()
         var failureNotice = ""
         var optionalMisses = 0
+        var coveredTerms = Set<String>()
+        func directTerms(_ file: ScoredFile) -> Set<String> {
+            Set(file.reasons.compactMap { reason in
+                guard reason.contains(" → symbol ") || reason.contains(" → filename "),
+                      let end = reason.firstIndex(of: "’") else { return nil }
+                return String(reason[reason.index(after: reason.startIndex)..<end])
+            })
+        }
+        var considered = Set(candidates.filter { file in
+            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }
+        }.map(\.path))
         for root in candidates {
             if plan.requests[root.path]?.primary == true { continue }
             if !plan.entries.isEmpty && !selection.query.isEmpty && !root.reasons.contains(where: {
                 $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") || $0.contains(" → ")
             }) { continue }
+            let explicit = root.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }
+            let terms = directTerms(root)
+            if !plan.entries.isEmpty && !selection.query.isEmpty && !explicit && terms.isSubset(of: coveredTerms) {
+                // Keep close alternative implementations discoverable without
+                // delivering every body that repeats the same query words.
+                if !terms.isEmpty && root.score >= (candidates.first?.score ?? 0) * 0.8 { considered.insert(root.path) }
+                continue
+            }
+            considered.insert(root.path)
             let framing = "// ===== FILE: \(root.path) =====\n\n"
             if estimator.estimate(text: plan.text + framing) > selection.tokenBudget {
                 if plan.entries.isEmpty {
@@ -187,6 +214,7 @@ final class ContextBundleBuilder {
             }
             if proposed.issues.isEmpty && estimator.estimate(text: proposed.text) <= selection.tokenBudget {
                 plan = proposed
+                for entry in plan.entries.values { coveredTerms.formUnion(directTerms(entry.file)) }
                 optionalMisses = 0
             } else if plan.entries.isEmpty {
                 requiredPaths.formUnion(proposed.order)
@@ -230,7 +258,7 @@ final class ContextBundleBuilder {
         }
         var result = selection
         result.included = plan.order.compactMap { plan.entries[$0]?.file }
-        result.excluded = candidates.filter { plan.entries[$0.path] == nil }
+        result.excluded = candidates.filter { considered.contains($0.path) && plan.entries[$0.path] == nil }
         for path in requiredPaths.sorted() where plan.entries[path] == nil && !result.excluded.contains(where: { $0.path == path }) {
             if let file = resolver.files[path] {
                 result.excluded.append(ScoredFile(path: path, language: file.language, score: 0, estimatedTokens: 0, reasons: ["required implementation did not fit"]))

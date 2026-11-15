@@ -115,6 +115,13 @@ final class DashboardModel: ObservableObject {
     @Published var dayDetails: [String: DayDetail] = [:]
     /// When the panel's numbers were last brought up to date.
     @Published var lastUpdated: Date?
+    @Published private(set) var savingsUnavailable = false
+    private var hasSavingsSnapshot = false
+    var savingsDisplayAvailable: Bool { hasSavingsSnapshot || !savingsUnavailable }
+    var savingsStatus: String? {
+        guard savingsUnavailable else { return nil }
+        return hasSavingsSnapshot ? "통계 읽기 실패 · 이전 값 유지" : "통계 확인 불가 · 새로고침 필요"
+    }
     /// Agents being connected right now, and what the last attempt said.
     @Published var connecting: Set<String> = []
     @Published var notice: String?
@@ -568,6 +575,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private func markStatsChecked(force: Bool, now: Date = Date()) {
+        guard !savingsUnavailable else { return }
         // The footer has minute-level granularity. Rapid log writes should not
         // invalidate the dashboard just to replace one "방금" with another.
         if !force, let lastUpdated, (0..<30).contains(now.timeIntervalSince(lastUpdated)) { return }
@@ -596,17 +604,27 @@ final class DashboardModel: ObservableObject {
             }
             let s = await Self.loadSavings(includeHistory: includeHistory, includeWeek: includeWeek)
             guard !backgroundSuspended else { return }
-            update(\.todaySaved, s.todaySaved)
-            update(\.totalSaved, s.totalSaved)
-            update(\.recent, s.recent)
-            if !agentLogCollectionEnabled, generation == collectionGeneration, let history = s.history {
-                update(\.tokensByDay, history.byDay)
-                update(\.agentDayTokens, history.byAgentDay)
-                if let week = s.week { update(\.week, week) }
-            }
-            update(\.queryCount, s.queryCount)
-            markStatsChecked(force: forceHistory)
+            applySavings(s, restoreHistory: !agentLogCollectionEnabled && generation == collectionGeneration,
+                         force: forceHistory)
         }
+    }
+
+    /// Apply only a complete successful read. A transient DB failure cannot
+    /// erase known totals/history or claim that stale data was just refreshed.
+    func applySavings(_ s: Savings, restoreHistory: Bool = false, force: Bool = false, now: Date = Date()) {
+        guard !s.unavailable else { savingsUnavailable = true; return }
+        savingsUnavailable = false
+        hasSavingsSnapshot = true
+        update(\.todaySaved, s.todaySaved)
+        update(\.totalSaved, s.totalSaved)
+        update(\.recent, s.recent)
+        if restoreHistory, let history = s.history {
+            update(\.tokensByDay, history.byDay)
+            update(\.agentDayTokens, history.byAgentDay)
+            if let week = s.week { update(\.week, week) }
+        }
+        update(\.queryCount, s.queryCount)
+        markStatsChecked(force: force, now: now)
     }
 
     private func applyConcurrentUsage(_ usage: ConcurrentUsageSnapshot) {
@@ -782,6 +800,7 @@ final class DashboardModel: ObservableObject {
         var recent: [UsageEvent] = []
         var history: AgentUsageSnapshot?
         var week: BuildSummary?
+        var unavailable = false
     }
     /// One calendar day's work in Git.
     struct DayDetail: Sendable, Equatable {
@@ -802,16 +821,24 @@ final class DashboardModel: ObservableObject {
 
     nonisolated static func loadSavings(includeHistory: Bool = false, includeWeek: Bool = false,
                                        storePath: String = UsageStore.defaultURL().path) async -> Savings {
-        guard let store = try? UsageStore(path: storePath) else { return Savings() }
-        let totals = store.savingsTotals(
-            since: Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
-        let history = includeHistory ? AgentSessionReader.savedSnapshot(from: store) : nil
-        let week = includeWeek ? history.map {
-            BuildLogReader.log(since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970 - 6 * 86_400), snapshot: $0).summary
-        } : nil
-        return Savings(todaySaved: totals.todaySaved, totalSaved: totals.totalSaved,
-                       queryCount: totals.queryCount, recent: store.recentEvents(limit: 30),
-                       history: history, week: week)
+        do {
+            let store = try UsageStore(path: storePath)
+            var result = try store.withReadSnapshot {
+                let totals = try store.checkedSavingsTotals(
+                    since: Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
+                let history = includeHistory ? try AgentSessionReader.checkedSavedSnapshot(from: store) : nil
+                return Savings(todaySaved: totals.todaySaved, totalSaved: totals.totalSaved,
+                               queryCount: totals.queryCount, recent: try store.checkedRecentEvents(limit: 30),
+                               history: history)
+            }
+            if includeWeek, let history = result.history {
+                result.week = BuildLogReader.log(since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970 - 6 * 86_400), snapshot: history).summary
+            }
+            return result
+        } catch {
+            // No paths, requests or database diagnostics belong in the UI.
+            return Savings(unavailable: true)
+        }
     }
 
     private nonisolated static func loadAgentsAndUsage(force: Bool, includeWeek: Bool) async -> AgentsUsage {

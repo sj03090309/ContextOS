@@ -27,7 +27,7 @@ public struct Indexer: Sendable {
 
     /// Build (or rebuild) the index for `projectRoot`.
     ///
-    /// Incremental: files whose size + mtime are unchanged are left as-is; only
+    /// Incremental: files whose size, mtime and change stamp are unchanged are left as-is; only
     /// new or modified files are re-read/parsed, and files removed from disk are
     /// dropped. The `contentHash` guards against mtime-only touches. This makes
     /// the watcher's per-save re-index cheap on large projects.
@@ -53,7 +53,22 @@ public struct Indexer: Sendable {
             try? "*\n".write(to: ignore, atomically: true, encoding: .utf8)
         }
 
-        // Validate again after directory creation before opening SQLite.
+        let maintenance = try IndexMaintenance(directory: indexDir)
+        return try withExtendedLifetime(maintenance) {
+            do {
+                return try indexContents(projectRoot: projectRoot, access: access, force: force, start: start)
+            } catch let error as IndexStoreError where error.isCorruption {
+                // Never reset on permission, disk-full, busy or schema errors.
+                // Quarantine preserves the original bytes for inspection/recovery.
+                _ = try access.indexURL()
+                try maintenance.quarantine()
+                return try indexContents(projectRoot: projectRoot, access: access, force: true, start: start)
+            }
+        }
+    }
+
+    private func indexContents(projectRoot: URL, access: ProjectFileAccess, force: Bool, start: Date) throws -> IndexStats {
+        // Validate again after acquiring the cross-process maintenance lock.
         let store = try IndexStore(path: access.indexURL().path)
 
         // Acquire the writer lock before reading the snapshot. Two MCP/hook
@@ -69,6 +84,7 @@ public struct Indexer: Sendable {
         // Snapshot of what's already indexed, keyed by path.
         var existing: [String: IndexedFile] = [:]
         for f in try store.allFiles() { existing[f.relativePath] = f }
+        let stamps = try store.changeStamps()
 
         let files = try scanner.scan(root: projectRoot)
         var seenPaths = Set<String>()
@@ -80,10 +96,12 @@ public struct Indexer: Sendable {
             stats.byLanguage[scanned.language, default: 0] += 1
             stats.filesIndexed += 1
 
-            // Fast path: unchanged size + mtime → skip entirely (no read/parse).
+            // ctime and file identity catch copies/restores that preserve size
+            // and mtime. A legacy/missing stamp forces one content check.
             if !refreshParser, let prior = existing[scanned.relativePath],
                prior.byteSize == scanned.byteSize,
-               prior.modifiedAt == scanned.modifiedAt {
+               prior.modifiedAt == scanned.modifiedAt,
+               let id = prior.id, let stamp = scanned.changeStamp, stamps[id] == stamp {
                 continue
             }
 
@@ -103,6 +121,7 @@ public struct Indexer: Sendable {
             // Content identical (mtime-only touch): just refresh metadata.
             if !refreshParser, let prior = existing[scanned.relativePath], prior.contentHash == hash, let id = prior.id {
                 try store.updateFileMeta(id: id, byteSize: scanned.byteSize, modifiedAt: scanned.modifiedAt)
+                try store.setChangeStamp(scanned.changeStamp, fileID: id)
                 continue
             }
 
@@ -116,6 +135,7 @@ public struct Indexer: Sendable {
                 relativePath: scanned.relativePath, language: scanned.language,
                 byteSize: scanned.byteSize, lineCount: lineCount,
                 contentHash: hash, modifiedAt: scanned.modifiedAt))
+            try store.setChangeStamp(scanned.changeStamp, fileID: fileID)
 
             guard parser.supports(scanned.language) else { continue }
             let parsed = parser.parse(source: source, language: scanned.language)

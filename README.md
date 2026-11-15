@@ -10,7 +10,7 @@ Windows용은 **빌드 준비 단계**입니다. 같은 Swift 순수 로직·CLI
 
 ## 주요 기능
 
-- 파일·심볼·import 관계를 프로젝트별 SQLite에 인덱싱하고 변경 파일만 재파싱합니다. 쿼리마다 파일 메타데이터를 확인해 최신 편집을 반영합니다.
+- 파일·심볼·import 관계를 프로젝트별 SQLite에 인덱싱하고 변경 파일만 재파싱합니다. 쿼리마다 크기·수정 시간뿐 아니라 파일 식별자·변경 시간도 확인해, 수정 시간을 보존한 파일 복원·교체를 반영합니다.
 - 파일명·심볼·경로·import의 어휘 매칭, IDF, import 그래프와 선택적 Git 신호로 관련 파일을 고릅니다. 규칙 기반 휴리스틱이며 정확도나 작업 성공을 보장하는 판정은 아닙니다.
 - 함수 단위 슬라이싱, 예산에 맞는 주변 심볼 목차, MCP 세션 안의 중복 전달 제거를 제공합니다. `fresh=true`로 다시 받을 수 있습니다.
 - `.env`, 자격증명·개인 키 파일 등은 기본 제외합니다. 중첩 `.gitignore`를 적용하고 심볼릭 링크·루트 밖 본문 읽기를 제한합니다. 허용된 소스에 하드코딩한 비밀을 완전히 탐지하지는 못합니다.
@@ -94,6 +94,10 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 
 코어 로직은 `ContextOSCore`, 어댑터는 CLI `contextos`, stdio 서버 `contextos-mcp`, SwiftUI 앱 `ContextOSApp`입니다. `contextos-bench`는 합성 입력을 쓰는 개발용 벤치마크이며 앱 번들에 포함하지 않습니다.
 
+인덱싱 중 SQLite가 프로젝트 인덱스의 손상을 보고하면 기존 인덱스와 sidecar를 `.contextos/index-recovery-<UUID>/`에 보존하고 소스로부터 재생성합니다. 인덱싱 요청끼리는 복구 잠금을 공유하며, 권한·잠금·스키마 오류를 손상으로 간주해 초기화하지 않습니다. 이 복구는 파생 프로젝트 인덱스에만 적용됩니다. 사용자 통계 DB는 자동 초기화하지 않으며, 읽기에 실패하면 화면은 마지막 정상값과 오류 상태를 유지합니다. 첫 읽기부터 실패했다면 수치를 `—`로 표시합니다. 새로고침이 성공하면 오류가 해제됩니다.
+
+`Context Score`는 검색 선택 점수이며 코드의 완전성이나 수정의 안전성을 보증하지 않습니다. 명시한 파일·구현의 범위를 우선하며, 지원하는 Swift 매개변수 타입·Python wildcard 재수출·CommonJS 참조도 따라갑니다. 예산 부족 또는 확인하지 못한 의존 구현 표시가 있으면 해당 본문을 추가로 확인해야 합니다.
+
 ## 검증·성능
 
 최신 변경은 [작은 예산·다른 파일의 보조 구현 개선](docs/CONTEXT_DEPENDENCIES_2026-10-23.md)에 있습니다. 이전 [상시 실행 최적화·최초 진단](docs/CONTEXT_AUDIT_2026-10-22.md), [검색·같은 파일의 보조 함수·화살표 함수 개선](docs/CONTEXT_QUALITY_2026-10-22.md)도 전후 실행 증거와 함께 보존했습니다.
@@ -101,6 +105,9 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 ```sh
 python3 scripts/smoke_connections.py --binary .build/release/contextos
 python3 scripts/benchmark_context.py --binary .build/release/contextos-mcp --verify
+python3 scripts/verify_context_reliability.py --binary .build/release/contextos-mcp
+# 실제 코드의 사전 지정 필수 본문 보존·로컬 추정 토큰 비교 (소스 실행 없음)
+python3 scripts/verify_context_quality.py --binary .build/release/contextos-mcp --output /tmp/contextos-quality.json --verify
 # 빈 임시 디렉터리 경로만 지정. 사용자 프로젝트를 사용하지 않음.
 .build/release/contextos-bench /tmp/contextos-bench-example-unique 500
 python3 scripts/verify_bundle.py dist/ContextOS.app

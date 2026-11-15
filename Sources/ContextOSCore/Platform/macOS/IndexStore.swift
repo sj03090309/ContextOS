@@ -7,12 +7,19 @@ public enum IndexStoreError: Error, CustomStringConvertible {
     case open(String)
     case prepare(String)
     case step(String)
+    case database(code: Int32, operation: String, message: String)
+
+    var isCorruption: Bool {
+        guard case .database(let code, _, _) = self else { return false }
+        return code & 0xff == SQLITE_CORRUPT || code & 0xff == SQLITE_NOTADB
+    }
 
     public var description: String {
         switch self {
         case .open(let m): return "Failed to open index database: \(m)"
         case .prepare(let m): return "Failed to prepare statement: \(m)"
         case .step(let m): return "Failed to execute statement: \(m)"
+        case .database(let code, let operation, let message): return "Index \(operation) failed (SQLite \(code)): \(message)"
         }
     }
 }
@@ -43,19 +50,24 @@ public final class IndexStore {
             }
         }
         if sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil) != SQLITE_OK {
-            let message = String(cString: sqlite3_errmsg(db)) + " (SQLite \(sqlite3_extended_errcode(db)), system \(sqlite3_system_errno(db)))"
+            let error = failure("open")
             sqlite3_close(db)
             db = nil
-            throw IndexStoreError.open(message)
+            throw error
         }
         // The prompt hook (every prompt) and the MCP server (every tool call)
         // can re-index the same project concurrently — separate processes, so
         // WAL alone isn't enough for two writers. Wait for the lock instead of
         // failing instantly with SQLITE_BUSY.
-        try exec("PRAGMA busy_timeout=5000;")
-        try exec("PRAGMA journal_mode=WAL;")
-        try exec("PRAGMA foreign_keys=ON;")
-        try createSchema()
+        do {
+            try exec("PRAGMA busy_timeout=5000;")
+            try exec("PRAGMA journal_mode=WAL;")
+            try exec("PRAGMA foreign_keys=ON;")
+            try createSchema()
+        } catch {
+            sqlite3_close(db); db = nil
+            throw error
+        }
     }
 
     deinit {
@@ -97,12 +109,31 @@ public final class IndexStore {
         try exec("CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_id);")
         try exec("CREATE INDEX IF NOT EXISTS idx_imports_module ON imports(module);")
         try exec("CREATE TABLE IF NOT EXISTS index_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+        // Separate metadata avoids changing the portable snapshot/IndexedFile contract.
+        try exec("CREATE TABLE IF NOT EXISTS file_change_stamps (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, stamp TEXT NOT NULL);")
+    }
+
+    func changeStamps() throws -> [Int64: String] {
+        let stmt = try prepare("SELECT file_id, stamp FROM file_change_stamps;")
+        defer { sqlite3_finalize(stmt) }
+        var stamps: [Int64: String] = [:]
+        while try nextRow(stmt) { stamps[sqlite3_column_int64(stmt, 0)] = columnText(stmt, 1) }
+        return stamps
+    }
+
+    func setChangeStamp(_ stamp: String?, fileID: Int64) throws {
+        guard let stamp else { return }
+        let stmt = try prepare("INSERT INTO file_change_stamps(file_id, stamp) VALUES(?, ?) ON CONFLICT(file_id) DO UPDATE SET stamp = excluded.stamp;")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, fileID)
+        bindText(stmt, 2, stamp)
+        try step(stmt)
     }
 
     func parserRevision() throws -> String? {
         let stmt = try prepare("SELECT value FROM index_metadata WHERE key = 'parser_revision';")
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0) else { return nil }
+        guard try nextRow(stmt), let value = sqlite3_column_text(stmt, 0) else { return nil }
         return String(cString: value)
     }
 
@@ -131,7 +162,7 @@ public final class IndexStore {
                                SymbolKind(rawValue: String(cString: sqlite3_column_text(stmt, 2))) ?? .function))
                 status = sqlite3_step(stmt)
             }
-            guard status == SQLITE_DONE else { throw IndexStoreError.step(String(cString: sqlite3_errmsg(db))) }
+            guard status == SQLITE_DONE else { throw failure("read") }
         }
         return result
     }
@@ -218,7 +249,7 @@ public final class IndexStore {
         let stmt = try prepare("SELECT language, COUNT(*) FROM files GROUP BY language;")
         defer { sqlite3_finalize(stmt) }
         var result: [Language: Int] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             let raw = String(cString: sqlite3_column_text(stmt, 0))
             let count = Int(sqlite3_column_int64(stmt, 1))
             result[Language(rawValue: raw) ?? .unknown] = count
@@ -234,7 +265,7 @@ public final class IndexStore {
         """)
         defer { sqlite3_finalize(stmt) }
         var out: [IndexedFile] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             out.append(
                 IndexedFile(
                     id: sqlite3_column_int64(stmt, 0),
@@ -255,7 +286,7 @@ public final class IndexStore {
         let stmt = try prepare("SELECT file_id, name, kind, line FROM symbols;")
         defer { sqlite3_finalize(stmt) }
         var out: [Int64: [Symbol]] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             let fileID = sqlite3_column_int64(stmt, 0)
             let symbol = Symbol(
                 name: columnText(stmt, 1),
@@ -282,7 +313,7 @@ public final class IndexStore {
         defer { sqlite3_finalize(stmt) }
         for (i, p) in paths.enumerated() { bindText(stmt, Int32(i + 1), p) }
         var out: [String: [Symbol]] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             let symbol = Symbol(
                 name: columnText(stmt, 1),
                 kind: SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable,
@@ -298,7 +329,7 @@ public final class IndexStore {
         let stmt = try prepare("SELECT file_id, module, line FROM imports;")
         defer { sqlite3_finalize(stmt) }
         var out: [Int64: [ImportEdge]] = [:]
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             let fileID = sqlite3_column_int64(stmt, 0)
             let edge = ImportEdge(
                 module: columnText(stmt, 1),
@@ -318,7 +349,7 @@ public final class IndexStore {
         """)
         defer { sqlite3_finalize(stmt) }
         var out: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while try nextRow(stmt) {
             out.append(columnText(stmt, 0))
         }
         return out
@@ -336,32 +367,44 @@ public final class IndexStore {
         if sqlite3_exec(db, sql, nil, nil, &errmsg) != SQLITE_OK {
             let message = errmsg.map { String(cString: $0) } ?? "unknown error"
             sqlite3_free(errmsg)
-            throw IndexStoreError.step(message)
+            throw IndexStoreError.database(code: sqlite3_extended_errcode(db), operation: "statement", message: message)
         }
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer? {
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK {
-            throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+            throw failure("prepare")
         }
         return stmt
     }
 
     private func step(_ stmt: OpaquePointer?) throws {
         if sqlite3_step(stmt) != SQLITE_DONE {
-            throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+            throw failure("write")
         }
     }
 
     private func scalarCount(_ sql: String) throws -> Int {
         let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        guard try nextRow(stmt) else { return 0 }
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
     private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
         sqlite3_bind_text(stmt, index, value, -1, Self.SQLITE_TRANSIENT)
+    }
+
+    private func failure(_ operation: String) -> IndexStoreError {
+        .database(code: sqlite3_extended_errcode(db), operation: operation, message: String(cString: sqlite3_errmsg(db)))
+    }
+
+    private func nextRow(_ stmt: OpaquePointer?) throws -> Bool {
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw failure("read")
+        }
     }
 }
