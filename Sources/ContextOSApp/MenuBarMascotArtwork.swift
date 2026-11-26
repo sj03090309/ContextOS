@@ -15,6 +15,8 @@ enum MenuBarMascotArtwork {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: CGFloat(width) / canvasSize.width, y: -CGFloat(height) / canvasSize.height)
+        // Balance the visible silhouette between the resting and raised working poses.
+        context.translateBy(x: 0, y: 1)
 
         let tint = MascotRGB(hex: hex)
         let white = MascotRGB(hex: "FFFFFF")
