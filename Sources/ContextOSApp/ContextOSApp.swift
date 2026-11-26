@@ -298,12 +298,13 @@ final class MascotRenderer {
         case resting, working
 
         @MainActor var period: TimeInterval {
-            self == .working ? MascotState.focusBreathPeriod : MascotState.restBreathPeriod
+            self == .working ? 3 : MascotState.restBreathPeriod
         }
     }
 
     weak var host: MascotHostView?
     private let state: MascotState
+    private let workPose = MascotState()
     private let settings = AppSettings.shared
     private var artworkKey: ArtworkKey?
     private var attached = false
@@ -327,6 +328,13 @@ final class MascotRenderer {
     func start() {
         guard subscriptions.isEmpty else { return }
         state.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateMotion() }
+            .store(in: &subscriptions)
+        WorkTimeController.shared.$estimatedActivity
+            .map { $0.phase == .active }
+            .removeDuplicates()
+            .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMotion() }
             .store(in: &subscriptions)
@@ -376,9 +384,12 @@ final class MascotRenderer {
         let motion = settings.mascotMotion
         let animates = attached && !screensAsleep && !screenLocked && !sessionInactive
             && !reducedMotion && motion != .off
-        updatePose(on: host.poseLayer, animates: animates, at: Date())
+        let now = Date()
+        let developing = WorkTimeController.shared.estimatedActivity.phase == .active
+        workPose.setWorking(state.isWorking || developing, now: now)
+        updatePose(on: host.poseLayer, animates: animates, at: now)
 
-        let next: Breath? = animates ? (state.isWorking ? .working : motion.breathes ? .resting : nil) : nil
+        let next: Breath? = animates ? (workPose.isWorking ? .working : motion.breathes ? .resting : nil) : nil
         if !animates { host.artworkLayer.removeAnimation(forKey: "breath") }
         guard next != breath else { return }
         breathTimer?.invalidate()
@@ -410,21 +421,31 @@ final class MascotRenderer {
         guard self.breath == breath, let layer = host?.artworkLayer else { return }
         let current = layer.presentation()?.transform ?? CATransform3DIdentity
         let working = breath == .working
-        let peak = CATransform3DMakeScale(working ? 0.96 : 0.98, working ? 1.09 : 1.045, 1)
         let pulse = CAKeyframeAnimation(keyPath: "transform")
-        pulse.values = [current, peak, CATransform3DIdentity].map { NSValue(caTransform3D: $0) }
-        pulse.keyTimes = [0, NSNumber(value: MascotState.breathPeakFraction), 1]
+        let frames: [CATransform3D]
+        if working {
+            // Keep the base nearly level while the top visibly lowers and rises.
+            let gather = CGAffineTransform(translationX: 0, y: -0.25).scaledBy(x: 1.035, y: 0.965)
+            let stretch = CGAffineTransform(translationX: 0, y: 1.05).scaledBy(x: 0.97, y: 1.14)
+            frames = [current, CATransform3DMakeAffineTransform(gather),
+                      CATransform3DMakeAffineTransform(stretch), CATransform3DIdentity]
+            pulse.keyTimes = [0, 0.15, 0.48, 1]
+        } else {
+            frames = [current, CATransform3DMakeScale(0.98, 1.045, 1), CATransform3DIdentity]
+            pulse.keyTimes = [0, NSNumber(value: MascotState.breathPeakFraction), 1]
+        }
+        pulse.values = frames.map { NSValue(caTransform3D: $0) }
         let easing = CAMediaTimingFunction(name: .easeInEaseOut)
-        pulse.timingFunctions = [easing, easing]
+        pulse.timingFunctions = Array(repeating: easing, count: frames.count - 1)
         // Each breath has a quiet pause, with no animation registered between pulses.
-        pulse.duration = breath.period * MascotState.breathActiveFraction
-        pulse.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 24, preferred: 18)
+        pulse.duration = breath.period * (working ? 0.68 : MascotState.breathActiveFraction)
+        pulse.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 24, preferred: working ? 24 : 18)
         layer.add(pulse, forKey: "breath")
     }
 
     private func updatePose(on layer: CALayer, animates: Bool, at now: Date) {
         let current = layer.presentation()?.transform ?? layer.transform
-        let target = poseTransform(work: state.isWorking ? 1 : 0, nod: 0)
+        let target = poseTransform(work: workPose.isWorking ? 1 : 0, nod: 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.transform = target
@@ -434,7 +455,7 @@ final class MascotRenderer {
             return
         }
 
-        let workEnd = state.isWorkTransitioning(at: now) ? state.workTransitionEnd ?? now : now
+        let workEnd = workPose.isWorkTransitioning(at: now) ? workPose.workTransitionEnd ?? now : now
         let nodEnd = state.isNodding(at: now)
             ? state.optimizationCompletedAt?.addingTimeInterval(MascotState.nodDuration) ?? now : now
         let duration = max(workEnd, nodEnd).timeIntervalSince(now)
@@ -449,7 +470,7 @@ final class MascotRenderer {
         for step in 1...samples {
             let instant = now.addingTimeInterval(duration * Double(step) / Double(samples))
             let transform = step == samples ? target
-                : poseTransform(work: state.workProgress(at: instant), nod: state.nodProgress(at: instant))
+                : poseTransform(work: workPose.workProgress(at: instant), nod: state.nodProgress(at: instant))
             transforms.append(NSValue(caTransform3D: transform))
         }
         let gesture = CAKeyframeAnimation(keyPath: "transform")
