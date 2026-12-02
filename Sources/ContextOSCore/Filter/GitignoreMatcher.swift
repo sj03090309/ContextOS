@@ -13,6 +13,19 @@ public struct GitignoreMatcher: Sendable {
         let regex: NSRegularExpression
         let negated: Bool
         let directoryOnly: Bool
+        /// The same answer as `regex` for a pattern with no glob inside it,
+        /// spelled as a byte comparison. Every scanned path is tested against
+        /// every rule on every query, and most rules are plain names.
+        let shortcut: Shortcut?
+    }
+
+    private enum Shortcut {
+        /// `name`: the path is `name` or ends with `/name`.
+        case name([UInt8])
+        /// `*tail` (e.g. `*.log`): the last path component ends with `tail`.
+        case suffix([UInt8])
+        /// `dir/file`: the whole path.
+        case exact([UInt8])
     }
 
     private var rules: [Rule] = []
@@ -34,13 +47,46 @@ public struct GitignoreMatcher: Sendable {
     }
 
     public func decision(_ relativePath: String, isDirectory: Bool) -> Bool? {
+        decision(relativePath, isDirectory: isDirectory, shortcuts: true)
+    }
+
+    /// `shortcuts: false` evaluates every rule with its regex — the reference
+    /// the byte comparisons are tested against.
+    func decision(_ relativePath: String, isDirectory: Bool, shortcuts: Bool) -> Bool? {
         var ignored: Bool?
-        let range = NSRange(relativePath.startIndex..<relativePath.endIndex, in: relativePath)
+        let bytes = relativePath.utf8
+        // The regexes treat line terminators specially (`.` stops at one, `$`
+        // accepts one at the end). A path that may hold one — any byte that
+        // can start U+000A…U+000D, U+0085, U+2028 or U+2029 — keeps the regex.
+        let plain = shortcuts && !bytes.contains { (byte: UInt8) -> Bool in
+            (byte >= 0x0A && byte <= 0x0D) || byte == 0xC2 || byte == 0xE2
+        }
+        var range: NSRange?
         for rule in rules {
             if rule.directoryOnly && !isDirectory { continue }
-            if rule.regex.firstMatch(in: relativePath, range: range) != nil {
-                ignored = !rule.negated
+            let matched: Bool
+            if plain, let shortcut = rule.shortcut {
+                switch shortcut {
+                case .name(let name):
+                    if bytes.count == name.count {
+                        matched = bytes.elementsEqual(name)
+                    } else if bytes.count > name.count, bytes.suffix(name.count).elementsEqual(name) {
+                        let separator = bytes.index(bytes.endIndex, offsetBy: -(name.count + 1))
+                        matched = bytes[separator] == UInt8(ascii: "/")
+                    } else {
+                        matched = false
+                    }
+                case .suffix(let tail):
+                    matched = bytes.count >= tail.count && bytes.suffix(tail.count).elementsEqual(tail)
+                case .exact(let path):
+                    matched = bytes.elementsEqual(path)
+                }
+            } else {
+                let whole = range ?? NSRange(relativePath.startIndex..<relativePath.endIndex, in: relativePath)
+                range = whole
+                matched = rule.regex.firstMatch(in: relativePath, range: whole) != nil
             }
+            if matched { ignored = !rule.negated }
         }
         return ignored
     }
@@ -111,6 +157,15 @@ public struct GitignoreMatcher: Sendable {
 
         let prefix = anchored ? "^" : "^(?:.*/)?"
         guard let regex = try? NSRegularExpression(pattern: prefix + body + "$") else { return nil }
-        return Rule(regex: regex, negated: negated, directoryOnly: directoryOnly)
+        // `*`, `?` and `\` are the only characters the loop above gives a
+        // meaning; without them the body is the pattern text itself.
+        func literal(_ text: Substring) -> Bool { !text.contains { $0 == "*" || $0 == "?" || $0 == "\\" } }
+        var shortcut: Shortcut?
+        if literal(pattern[...]) {
+            shortcut = anchored ? .exact(Array(pattern.utf8)) : .name(Array(pattern.utf8))
+        } else if !anchored, pattern.hasPrefix("*"), literal(pattern.dropFirst()) {
+            shortcut = .suffix(Array(pattern.dropFirst().utf8))
+        }
+        return Rule(regex: regex, negated: negated, directoryOnly: directoryOnly, shortcut: shortcut)
     }
 }

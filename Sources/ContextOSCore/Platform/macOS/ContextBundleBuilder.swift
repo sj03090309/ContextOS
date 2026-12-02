@@ -40,11 +40,18 @@ final class ContextBundleBuilder {
     let maximumReadBytes = 4 * 1024 * 1024
     let maximumFiles = 32
 
-    init(service: ContextService, selection: ContextSelection, projectRoot: URL, memory: SessionMemory?) throws {
+    /// The index a query already opened and listed while ranking.
+    struct Index {
+        let store: IndexStore
+        let files: [IndexedFile]
+    }
+
+    init(service: ContextService, selection: ContextSelection, projectRoot: URL, memory: SessionMemory?,
+         index: Index? = nil) throws {
         self.service = service; self.selection = selection; self.memory = memory
         access = try ProjectFileAccess(root: projectRoot)
-        store = try Indexer.openStore(forProjectRoot: projectRoot)
-        let files = Dictionary(uniqueKeysWithValues: try store.allFiles().map { ($0.relativePath, $0) })
+        store = try index?.store ?? Indexer.openStore(forProjectRoot: projectRoot)
+        let files = Dictionary(uniqueKeysWithValues: try (index?.files ?? store.allFiles()).map { ($0.relativePath, $0) })
         resolver = SourceDependencyResolver(files: files, store: store, access: access,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
         queryNames = Set(TextTokens.withoutFileReferences(selection.query).split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
@@ -275,7 +282,7 @@ final class ContextBundleBuilder {
             else if estimator.estimate(text: bundle + "// 필수 코드 누락: 예산/탐색 한도\n") <= selection.tokenBudget { bundle += "// 필수 코드 누락: 예산/탐색 한도\n" }
         }
         bundle = service.appendingSignatureOutline(to: bundle, for: result.excluded, projectRoot: access.root,
-            tokenBudget: selection.tokenBudget)
+            tokenBudget: selection.tokenBudget, store: store)
         var fullText = "", skipped = 0
         for path in plan.order {
             guard let entry = plan.entries[path] else { continue }
