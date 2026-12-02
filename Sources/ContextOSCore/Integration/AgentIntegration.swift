@@ -1,13 +1,9 @@
 import Foundation
 
-/// Wires ContextOS into every AI coding agent installed on this machine — not
-/// just Claude Code. Each agent gets (a) the `contextos` MCP server registered
-/// in its own config format, and (b) where the agent reads a global instruction
-/// file, the same "use ContextOS first" rules Claude Code gets.
-///
-/// Only agents actually detected (their config directory exists) are touched.
-/// Every write is idempotent: JSON configs merge one key, marked blocks replace
-/// themselves on re-run.
+/// Wires ContextOS into agents other than Claude Code (`ClaudeIntegration`).
+/// Only Codex is supported; it goes through the same previewed, backed-up
+/// `ConnectionManager` transaction as the CLI. Only an agent actually detected
+/// (its config directory exists) is touched.
 public enum AgentIntegration {
 
     /// What `connect` did for one agent.
@@ -27,9 +23,6 @@ public enum AgentIntegration {
     ) -> [ConnectionResult] {
         var results: [ConnectionResult] = []
         if let r = try? connectCodex(home: home, mcpBinaryPath: mcpBinaryPath) { results.append(r) }
-        if let r = try? connectGemini(home: home, mcpBinaryPath: mcpBinaryPath) { results.append(r) }
-        if let r = try? connectCursor(home: home, mcpBinaryPath: mcpBinaryPath) { results.append(r) }
-        if let r = try? connectWindsurf(home: home, mcpBinaryPath: mcpBinaryPath) { results.append(r) }
         return results
     }
 
@@ -43,9 +36,6 @@ public enum AgentIntegration {
     ) throws -> ConnectionResult? {
         switch agent {
         case "Codex": return try connectCodex(home: home, mcpBinaryPath: mcpBinaryPath)
-        case "Gemini CLI": return try connectGemini(home: home, mcpBinaryPath: mcpBinaryPath)
-        case "Cursor": return try connectCursor(home: home, mcpBinaryPath: mcpBinaryPath)
-        case "Windsurf": return try connectWindsurf(home: home, mcpBinaryPath: mcpBinaryPath)
         default: return nil
         }
     }
@@ -62,46 +52,6 @@ public enum AgentIntegration {
         try manager.apply(manager.previewConnect(.codex))
         return ConnectionResult(agent: "Codex", mcpConfigPath: dir.appendingPathComponent("config.toml").path,
                                 instructionPath: dir.appendingPathComponent("AGENTS.md").path)
-    }
-
-    /// Gemini CLI: `~/.gemini/settings.json` (mcpServers) + `~/.gemini/GEMINI.md`.
-    static func connectGemini(home: URL, mcpBinaryPath: String) throws -> ConnectionResult? {
-        let dir = home.appendingPathComponent(".gemini")
-        guard FileManager.default.fileExists(atPath: dir.path) else { return nil }
-
-        let settings = dir.appendingPathComponent("settings.json")
-        try mergeMCPJSON(at: settings, mcpBinaryPath: mcpBinaryPath)
-
-        let geminiMD = dir.appendingPathComponent("GEMINI.md")
-        try ClaudeIntegration.installInstruction(at: geminiMD)
-
-        return ConnectionResult(agent: "Gemini CLI", mcpConfigPath: settings.path, instructionPath: geminiMD.path)
-    }
-
-    /// Cursor: `~/.cursor/mcp.json` (global MCP; rules live in Cursor's own UI).
-    static func connectCursor(home: URL, mcpBinaryPath: String) throws -> ConnectionResult? {
-        try connectMCPOnly(agent: "Cursor", configDir: ".cursor", fileName: "mcp.json",
-                           home: home, mcpBinaryPath: mcpBinaryPath)
-    }
-
-    /// Windsurf: `~/.codeium/windsurf/mcp_config.json`.
-    static func connectWindsurf(home: URL, mcpBinaryPath: String) throws -> ConnectionResult? {
-        try connectMCPOnly(agent: "Windsurf", configDir: ".codeium/windsurf",
-                           fileName: "mcp_config.json", home: home, mcpBinaryPath: mcpBinaryPath)
-    }
-
-    /// Agents whose entire wiring is one `mcpServers` JSON file — no global
-    /// instruction file to install, because their rules live in the app's own UI.
-    /// Only the directory, the filename, and the name differ.
-    private static func connectMCPOnly(agent: String, configDir: String, fileName: String,
-                                       home: URL, mcpBinaryPath: String) throws -> ConnectionResult? {
-        let dir = home.appendingPathComponent(configDir)
-        guard FileManager.default.fileExists(atPath: dir.path) else { return nil }
-
-        let mcp = dir.appendingPathComponent(fileName)
-        try mergeMCPJSON(at: mcp, mcpBinaryPath: mcpBinaryPath)
-
-        return ConnectionResult(agent: agent, mcpConfigPath: mcp.path, instructionPath: nil)
     }
 
     // MARK: - Config writers

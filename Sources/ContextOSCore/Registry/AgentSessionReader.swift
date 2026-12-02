@@ -62,9 +62,8 @@ public struct AgentUsageSnapshot: Sendable {
 ///   token accounting is server-side (subscription usage), never local.
 ///
 /// So only Claude Code and Codex can be reported as exact token figures. The
-/// other two are still detected (see `AgentDetector`) and still get ContextOS
-/// wired into them (see `AgentIntegration`) — we just don't invent numbers for
-/// them. Build Log itself is agent-agnostic: it reads Git, which every agent
+/// other two are still detected (see `AgentDetector`) — we just don't invent
+/// numbers for them. Build Log itself is agent-agnostic: it reads Git, which every agent
 /// writes to identically.
 ///
 /// Purely local: the user's own files on their own disk. Nothing leaves the machine.
