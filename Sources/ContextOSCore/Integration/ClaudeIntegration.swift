@@ -29,8 +29,7 @@ public enum ClaudeIntegration {
         var snapshot = SettingsSnapshot(transaction: transaction)
         let name = url.lastPathComponent
         var editor = try JSONSettingsEditor(snapshot.read(name), file: name)
-        let hook = try JSONSettingsEditor.encode(["type": "command", "command": contextosBinaryPath,
-                                                "args": ["hook"], "timeout": 20])
+        let hook = try ConnectionManager.hookEntry(binary: contextosBinaryPath)
         let hadPrior = editor.data.range(of: Data("contextos".utf8)) != nil
         for event in ["UserPromptSubmit", "Stop"] {
             try ConnectionManager.updateHooks(&editor, event: event, insert: hook, expected: nil)
