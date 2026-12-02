@@ -89,33 +89,46 @@ public struct ContextService: Sendable {
         try indexer.index(projectRoot: projectRoot, force: true)
     }
 
+    /// One query's ranking plus the index it was read from, so assembling the
+    /// bundle reuses the same connection and file list instead of reopening the
+    /// database and reloading every file row for each step.
+    private struct RankedContext {
+        var selection: ContextSelection
+        let index: ContextBundleBuilder.Index
+    }
+
     /// Rank the most relevant files for a query (auto-indexes if needed).
     private func rankedContext(
         query: String,
         projectRoot: URL,
         tokenBudget: Int
-    ) throws -> ContextSelection {
+    ) throws -> RankedContext {
+        // Git only reads its own state, so ask it while the index is checked
+        // instead of after: the two waits overlap instead of adding up.
+        let pendingSignals = useGitSignals ? Deferred { [git] in git.signals(projectRoot) } : nil
         try ensureIndexed(projectRoot: projectRoot)
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
-        let signals = useGitSignals ? git.signals(projectRoot) : .empty
+        let files = try store.allFiles()
 
-        let vocabulary = try store.symbolNames() + store.allFiles().map(\.relativePath)
+        let vocabulary = try store.symbolNames() + files.map(\.relativePath)
         let relativeQuery = query.replacingOccurrences(of: projectRoot.standardizedFileURL.path + "/", with: "")
         var refined = useRefiner ? refiner.refine(TextTokens.withoutFileReferences(relativeQuery), vocabulary: vocabulary) : nil
         refined?.original = query
-        var selection = try optimizer.selectContext(
-            query: relativeQuery, from: store, tokenBudget: tokenBudget,
-            signals: signals, overrideTerms: refined?.terms
+        let snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
+                                     importsByFile: try store.importsByFile())
+        var selection = optimizer.selectContext(
+            query: relativeQuery, from: snapshot, tokenBudget: tokenBudget,
+            signals: pendingSignals?.value ?? .empty, overrideTerms: refined?.terms
         )
         selection.query = query
         selection.refinement = refined
-        return selection
+        return RankedContext(selection: selection, index: .init(store: store, files: files))
     }
 
     public func relevantContext(query: String, projectRoot: URL, tokenBudget: Int) throws -> ContextSelection {
         var ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
-        ranked.tokenBudget = max(0, tokenBudget)
-        return assembleBundle(ranked, projectRoot: projectRoot, memory: nil).selection
+        ranked.selection.tokenBudget = max(0, tokenBudget)
+        return assembleBundle(ranked.selection, projectRoot: projectRoot, memory: nil, index: ranked.index).selection
     }
 
     /// A compact, injectable context for an editor prompt hook: the relevant
@@ -130,17 +143,17 @@ public struct ContextService: Sendable {
         excluding: Set<String> = []
     ) throws -> (allPaths: [String], text: String)? {
         var ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
-        guard !ranked.included.isEmpty else { return nil }
+        guard !ranked.selection.included.isEmpty else { return nil }
         // Quality gate for a hook that fires on *every* prompt: only inject when
         // there's a real lexical/graph match. A selection driven purely by Git
         // recency (no term matched) means the prompt wasn't a code task — e.g. a
         // confirmation like "그렇게 해줘" — so injecting files would be noise.
-        let hasLexicalMatch = ranked.included.contains { file in
+        let hasLexicalMatch = ranked.selection.included.contains { file in
             file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") || $0.contains(" → ") }
         }
         guard hasLexicalMatch else { return nil }
-        ranked.tokenBudget = max(0, tokenBudget)
-        let selection = assembleBundle(ranked, projectRoot: projectRoot, memory: nil).selection
+        ranked.selection.tokenBudget = max(0, tokenBudget)
+        let selection = assembleBundle(ranked.selection, projectRoot: projectRoot, memory: nil, index: ranked.index).selection
 
         let allPaths = selection.included.map(\.path)
         // Drop files already injected on the previous prompt, then cap — so a
@@ -148,8 +161,7 @@ public struct ContextService: Sendable {
         let shown = selection.included.filter { !excluding.contains($0.path) }.prefix(maxFiles)
         guard !shown.isEmpty else { return nil }   // nothing new since last time
 
-        let symbolsByPath = (try? Indexer.openStore(forProjectRoot: projectRoot)
-            .symbols(forPaths: shown.map(\.path))) ?? [:]
+        let symbolsByPath = (try? ranked.index.store.symbols(forPaths: shown.map(\.path))) ?? [:]
 
         var out = "[ContextOS] 이 요청에 관련된 파일 (선택 점수 \(selection.contextScore)/100). "
         out += "본문이 필요하면 read_optimized를 호출하세요.\n"
@@ -184,11 +196,12 @@ public struct ContextService: Sendable {
                  deliveredFullTokens: Int, deliveredTokens: Int) {
         // Rank first, then charge for what we actually send. Charging for whole
         // files here excluded large files before their small slices could fit.
-        var selection = try rankedContext(
+        var ranked = try rankedContext(
             query: query, projectRoot: projectRoot, tokenBudget: Int.max
         )
-        selection.tokenBudget = max(0, tokenBudget)
-        let assembled = assembleBundle(selection, projectRoot: projectRoot, memory: memory, measureFullText: true)
+        ranked.selection.tokenBudget = max(0, tokenBudget)
+        let assembled = assembleBundle(ranked.selection, projectRoot: projectRoot, memory: memory,
+                                       measureFullText: true, index: ranked.index)
         return (assembled.selection, assembled.bundle, assembled.skipped,
                 assembled.deliveredFull, assembled.selection.estimatedTokens)
     }
@@ -222,9 +235,11 @@ public struct ContextService: Sendable {
         _ selection: ContextSelection,
         projectRoot: URL,
         memory: SessionMemory?,
-        measureFullText: Bool = false
+        measureFullText: Bool = false,
+        index: ContextBundleBuilder.Index? = nil
     ) -> (selection: ContextSelection, bundle: String, skipped: Int, deliveredFull: Int) {
-        guard let builder = try? ContextBundleBuilder(service: self, selection: selection, projectRoot: projectRoot, memory: memory) else {
+        guard let builder = try? ContextBundleBuilder(service: self, selection: selection, projectRoot: projectRoot,
+                                                      memory: memory, index: index) else {
             var failed = selection
             failed.excluded = selection.included + selection.excluded
             failed.included = []
@@ -238,13 +253,14 @@ public struct ContextService: Sendable {
     /// A signatures-only outline of relevant files that didn't fit the budget,
     /// built from the index (no file reads). A few tokens buy the agent the
     /// structure of what else exists, and the line numbers to ask for it.
-    func appendingSignatureOutline(to body: String, for excluded: [ScoredFile], projectRoot: URL, tokenBudget: Int) -> String {
+    func appendingSignatureOutline(to body: String, for excluded: [ScoredFile], projectRoot: URL, tokenBudget: Int,
+                                   store openStore: IndexStore? = nil) -> String {
         guard !excluded.isEmpty, tokenBudget > 0 else { return body }
         let estimator = optimizer.estimator
         let remaining = tokenBudget - estimator.estimate(text: body)
         guard remaining > 0 else { return body }
         let shown = Array(excluded.prefix(5))
-        guard let store = try? Indexer.openStore(forProjectRoot: projectRoot),
+        guard let store = openStore ?? (try? Indexer.openStore(forProjectRoot: projectRoot)),
               // Targeted: only the shown files' symbols, not the whole table.
               let symbolsByPath = try? store.symbols(forPaths: shown.map(\.path))
         else { return body }
@@ -307,6 +323,27 @@ public struct ContextService: Sendable {
             byLanguage: try store.fileCountByLanguage(),
             estimatedTotalTokens: total
         )
+    }
+}
+
+/// A value computed on another thread while the caller keeps working; reading
+/// `value` waits for it.
+private final class Deferred<Value: Sendable>: @unchecked Sendable {
+    private var result: Value?
+    private let done = DispatchSemaphore(value: 0)
+
+    init(_ work: @escaping @Sendable () -> Value) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.result = work()
+            self.done.signal()
+        }
+    }
+
+    /// Read once, from the thread that created it.
+    var value: Value {
+        done.wait()
+        done.signal()
+        return result!
     }
 }
 

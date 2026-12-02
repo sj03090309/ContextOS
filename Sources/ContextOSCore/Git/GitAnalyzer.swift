@@ -57,6 +57,13 @@ public enum GitRunner {
         // before stdout reaches EOF and deadlock this reader.
         process.standardError = FileHandle.nullDevice
 
+        // `waitUntilExit` spins the calling thread's run loop, and on a thread
+        // with no other run-loop activity (the MCP server, the prompt hook) it
+        // returned about 70 ms after the child was already gone — per call,
+        // three calls per query. The handler fires as soon as the child is reaped.
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+
         do {
             try process.run()
         } catch {
@@ -68,7 +75,7 @@ public enum GitRunner {
             // Kill only the child we launched. Git metadata is read-only and
             // has no transaction to preserve; SIGKILL also handles blocked I/O
             // or a process that ignores SIGTERM. The reader still drains EOF
-            // and waitUntilExit reaps the child below.
+            // and the termination handler reports the reaped child below.
             if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
         }
         watchdog.resume()
@@ -76,7 +83,7 @@ public enum GitRunner {
         // Read before waiting: a commit-heavy `git log` can fill the pipe buffer,
         // and git would block on write while we block on exit.
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        finished.wait()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -136,7 +143,102 @@ public struct GitAnalyzer: Sendable {
 
     /// Files touched by the most recent commits, project-relative.
     public func recentlyModifiedFiles(_ root: URL, commitLimit: Int = 10) -> Set<String> {
-        guard let out = run(["log", "-n", "\(commitLimit)", "--name-only", "--format=", "-z"], in: root) else { return [] }
+        recentlyModified(root, commitLimit: commitLimit) ?? []
+    }
+
+    /// Gather the ranking signals in one call (empty outside a repo).
+    ///
+    /// Every query asks for these, so the common case is one `git` process:
+    /// `status` reports the uncommitted paths and HEAD together, and fails
+    /// outside a work tree just as `isRepository` would. The paths of the last
+    /// commits depend only on HEAD, so a long-lived process (the MCP server)
+    /// asks `git log` again only after HEAD moves.
+    public func signals(_ root: URL, commitLimit: Int = 10) -> GitSignals {
+        // Git finds a repository by walking up to a `.git` entry (the `GIT_*`
+        // overrides are stripped in `GitRunner`), so without one there is
+        // nothing to ask and a non-Git project spawns no process at all.
+        guard Self.hasGitEntry(atOrAbove: root) else { return .empty }
+        // `--no-ahead-behind`: only HEAD's commit is needed, not a walk to count
+        // how far the branch has diverged from its upstream.
+        guard let out = run(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z"], in: root) else {
+            // `status` alone failed (not a work tree, or it timed out on a huge
+            // one). Keep the earlier answer: recent commits still rank in a repo.
+            guard isRepository(root) else { return .empty }
+            return GitSignals(changedPaths: [], recentPaths: recentlyModifiedFiles(root, commitLimit: commitLimit))
+        }
+        let state = Self.parseStatusV2(out)
+        guard let head = state.head else {
+            // No commit yet, or an unexpected header: nothing to key a cache on.
+            return GitSignals(changedPaths: state.changed, recentPaths: recentlyModifiedFiles(root, commitLimit: commitLimit))
+        }
+        let key = root.standardizedFileURL.path + "\u{0}\(commitLimit)"
+        if let cached = Self.recentPathCache.value(for: key, head: head) {
+            return GitSignals(changedPaths: state.changed, recentPaths: cached)
+        }
+        guard let recent = recentlyModified(root, commitLimit: commitLimit) else {
+            return GitSignals(changedPaths: state.changed, recentPaths: [])
+        }
+        Self.recentPathCache.store(recent, for: key, head: head)
+        return GitSignals(changedPaths: state.changed, recentPaths: recent)
+    }
+
+    private static func hasGitEntry(atOrAbove root: URL) -> Bool {
+        // Git starts from the physical working directory, so follow links the
+        // same way before walking up; an unresolvable root is left to Git.
+        guard let resolved = Darwin.realpath(root.path, nil) else { return true }
+        defer { free(resolved) }
+        var directory = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        while true {
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) { return true }
+            let parent = directory.deletingLastPathComponent()
+            if parent.path == directory.path { return false }
+            directory = parent
+        }
+    }
+
+    /// Parse `status --porcelain=v2 --branch -z` into HEAD's commit and the
+    /// same path set `changedFiles` reads from the v1 format.
+    static func parseStatusV2(_ out: String) -> (head: String?, changed: Set<String>) {
+        var head: String?
+        var paths: Set<String> = []
+        var entries = out.split(separator: "\0").makeIterator()
+        while let entry = entries.next() {
+            let path: Substring?
+            switch entry.first {
+            case "#":
+                let prefix = "# branch.oid "
+                if entry.hasPrefix(prefix) {
+                    let oid = entry.dropFirst(prefix.count)
+                    head = oid.allSatisfy(\.isHexDigit) && !oid.isEmpty ? String(oid) : nil // "(initial)" before the first commit
+                }
+                continue
+            case "1": path = Self.remainder(of: entry, afterFields: 8)   // ordinary change
+            case "2":                                                     // rename/copy: the source follows as its own entry
+                path = Self.remainder(of: entry, afterFields: 9)
+                _ = entries.next()
+            case "u": path = Self.remainder(of: entry, afterFields: 10)  // unmerged
+            case "?": path = entry.dropFirst(2)                           // untracked
+            default: continue
+            }
+            if let path, !path.isEmpty, !Self.isInternal(String(path)) { paths.insert(String(path)) }
+        }
+        return (head, paths)
+    }
+
+    /// What follows `count` space-separated fields; the path itself may contain spaces.
+    private static func remainder(of entry: Substring, afterFields count: Int) -> Substring? {
+        var index = entry.startIndex
+        for _ in 0..<count {
+            guard let space = entry[index...].firstIndex(of: " ") else { return nil }
+            index = entry.index(after: space)
+        }
+        return entry[index...]
+    }
+
+    /// `recentlyModifiedFiles`, but nil when `git log` itself failed so a
+    /// failure is never remembered as "no recent files".
+    private func recentlyModified(_ root: URL, commitLimit: Int) -> Set<String>? {
+        guard let out = run(["log", "-n", "\(commitLimit)", "--name-only", "--format=", "-z"], in: root) else { return nil }
         var paths: Set<String> = []
         for entry in out.split(separator: "\0") {
             let path = String(entry)
@@ -145,13 +247,26 @@ public struct GitAnalyzer: Sendable {
         return paths
     }
 
-    /// Gather the ranking signals in one call (empty outside a repo).
-    public func signals(_ root: URL, commitLimit: Int = 10) -> GitSignals {
-        guard isRepository(root) else { return .empty }
-        return GitSignals(
-            changedPaths: changedFiles(root),
-            recentPaths: recentlyModifiedFiles(root, commitLimit: commitLimit)
-        )
+    /// Recent-commit paths per project, valid for one HEAD commit. A handful of
+    /// short path lists; bounded so a server visiting many projects stays small.
+    private static let recentPathCache = RecentPathCache()
+
+    private final class RecentPathCache: @unchecked Sendable {
+        private var entries: [String: (head: String, paths: Set<String>)] = [:]
+        private let lock = NSLock()
+        private let limit = 16
+
+        func value(for key: String, head: String) -> Set<String>? {
+            lock.lock(); defer { lock.unlock() }
+            guard let entry = entries[key], entry.head == head else { return nil }
+            return entry.paths
+        }
+
+        func store(_ paths: Set<String>, for key: String, head: String) {
+            lock.lock(); defer { lock.unlock() }
+            if entries[key] == nil, entries.count >= limit { entries.removeAll() }
+            entries[key] = (head, paths)
+        }
     }
 
     // MARK: - Process runner

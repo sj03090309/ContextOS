@@ -27,19 +27,32 @@ public struct ProjectScanner: Sendable {
     public func scan(root: URL) throws -> [ScannedFile] {
         let fm = FileManager.default
         let scanRoot = root.resolvingSymlinksInPath().standardizedFileURL
-        let rootPath = scanRoot.path
         guard !SensitiveFilePolicy.isSensitiveRoot(scanRoot) else { throw CocoaError(.fileReadNoPermission) }
         var results: [ScannedFile] = []
 
-        // Explicit stack so we control directory pruning precisely.
+        // Explicit stack so we control directory pruning precisely. Each
+        // directory carries its project-relative path, so a child's path is one
+        // append instead of standardizing and prefix-matching its URL.
         struct IgnoreScope { var prefix: String; var matcher: GitignoreMatcher }
-        var stack: [(URL, [IgnoreScope])] = [(scanRoot, [])]
+        var stack: [(url: URL, relative: String, scopes: [IgnoreScope])] = [(scanRoot, "", [])]
 
-        while let (dir, inherited) = stack.popLast() {
+        while let (dir, dirRelative, inherited) = stack.popLast() {
+            let entries: [URL]
+            do {
+                // Include hidden entries so the filter can decide (e.g. keep .github,
+                // drop .git). Hidden-dir pruning happens in `shouldSkipDirectory`.
+                entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])
+            } catch {
+                if dirRelative.isEmpty { throw error }
+                continue // unreadable directory — skip, don't abort the whole scan
+            }
+
             var scopes = inherited
-            if let matcher = GitignoreMatcher.load(projectRoot: dir) {
-                let relative = Self.relativePath(of: dir.standardizedFileURL.path, root: rootPath)
-                scopes.append(IgnoreScope(prefix: relative.isEmpty ? "" : relative + "/", matcher: matcher))
+            // Most directories have no `.gitignore`; the listing already says so.
+            // Compare without case so a case-insensitive volume behaves as before.
+            if entries.contains(where: { $0.lastPathComponent.caseInsensitiveCompare(".gitignore") == .orderedSame }),
+               let matcher = GitignoreMatcher.load(projectRoot: dir) {
+                scopes.append(IgnoreScope(prefix: dirRelative.isEmpty ? "" : dirRelative + "/", matcher: matcher))
             }
             func ignored(_ path: String, isDirectory: Bool) -> Bool {
                 var ignored = false
@@ -50,57 +63,42 @@ public struct ProjectScanner: Sendable {
                 }
                 return ignored
             }
-            let entries: [URL]
-            do {
-                // Include hidden entries so the filter can decide (e.g. keep .github,
-                // drop .git). Hidden-dir pruning happens in `shouldSkipDirectory`.
-                entries = try fm.contentsOfDirectory(
-                    at: dir,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
-                                                .fileSizeKey, .contentModificationDateKey],
-                    options: []
-                )
-            } catch {
-                if dir.standardizedFileURL == scanRoot { throw error }
-                continue // unreadable directory — skip, don't abort the whole scan
-            }
 
             for entry in entries {
-                let values = try? entry.resourceValues(
-                    forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
-                              .fileSizeKey, .contentModificationDateKey]
-                )
-                // Avoid reading outside the root, directory cycles, duplicate
-                // aliases, and special files whose reads could block forever.
-                guard let values, values.isSymbolicLink != true else { continue }
-                let isDir = values.isDirectory ?? false
+                // One `lstat` answers type, size and both timestamps. It never
+                // follows a link, so reading outside the root, directory cycles,
+                // duplicate aliases and special files whose reads could block
+                // forever are all skipped here.
+                var info = stat()
+                guard lstat(entry.path, &info) == 0 else { continue }
+                let kind = info.st_mode & S_IFMT
+                guard kind != S_IFLNK else { continue }
                 let name = entry.lastPathComponent
+                // Indexed paths have always been in the file-system
+                // (decomposed) form a file URL's path takes, whatever form the
+                // name has on disk; an existing index is keyed by it.
+                let component = name.utf8.allSatisfy { $0 < 0x80 } ? name
+                    : String(cString: fm.fileSystemRepresentation(withPath: name))
+                let relative = dirRelative.isEmpty ? component : dirRelative + "/" + component
 
-                // Standardize the entry the same way as the root, so /tmp vs
-                // /private/tmp (and similar symlinks) don't break the prefix match.
-                let relative = Self.relativePath(of: entry.standardizedFileURL.path, root: rootPath)
-
-                if isDir {
+                if kind == S_IFDIR {
                     if filter.shouldSkipDirectory(named: name) { continue }
                     if ignored(relative, isDirectory: true) { continue }
-                    stack.append((entry, scopes))
+                    stack.append((entry, relative, scopes))
                     continue
                 }
 
-                guard values.isRegularFile == true else { continue }
+                guard kind == S_IFREG else { continue }
 
                 if filter.shouldSkipFile(named: name) { continue }
                 if SensitiveFilePolicy.isSensitivePath(relative) { continue }
                 if ignored(relative, isDirectory: false) { continue }
 
-                let size = values.fileSize ?? 0
+                let size = Int(info.st_size)
                 if size > filter.maxFileSize { continue }
 
-                let ext = entry.pathExtension
-                let language = Language.detect(fromExtension: ext)
+                let language = Language.detect(fromExtension: entry.pathExtension)
 
-                var info = stat()
-                guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
                 // Keep nanoseconds as integers; converting ctime to Double can
                 // collapse rapid same-size edits into one metadata value.
                 let stamp = "\(info.st_dev):\(info.st_ino):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
@@ -111,7 +109,7 @@ public struct ProjectScanner: Sendable {
                         absoluteURL: entry,
                         relativePath: relative,
                         language: language,
-                        byteSize: Int(info.st_size),
+                        byteSize: size,
                         modifiedAt: mtime,
                         changeStamp: stamp
                     )
@@ -121,13 +119,5 @@ public struct ProjectScanner: Sendable {
 
         results.sort { $0.relativePath < $1.relativePath }
         return results
-    }
-
-    private static func relativePath(of path: String, root: String) -> String {
-        if path.hasPrefix(root) {
-            let dropped = path.dropFirst(root.count)
-            return dropped.hasPrefix("/") ? String(dropped.dropFirst()) : String(dropped)
-        }
-        return path
     }
 }
