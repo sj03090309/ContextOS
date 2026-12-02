@@ -92,7 +92,6 @@ final class DashboardModel: ObservableObject {
         if published == true { pendingWidgetPreferenceChange = false }
     }
 
-    @Published var connectionPreview: ConnectionPreview?
     @Published var connectionBusy = false
     @Published var todaySaved = 0
     @Published var totalSaved = 0
@@ -122,9 +121,6 @@ final class DashboardModel: ObservableObject {
         guard savingsUnavailable else { return nil }
         return hasSavingsSnapshot ? "통계 읽기 실패 · 이전 값 유지" : "통계 확인 불가 · 새로고침 필요"
     }
-    /// Agents being connected right now, and what the last attempt said.
-    @Published var connecting: Set<String> = []
-    @Published var notice: String?
     /// What an agent is doing this minute, for the header. An object of its own
     /// so a turn starting or stopping redraws the header, not the whole panel.
     let live = LiveStatus()
@@ -720,66 +716,47 @@ final class DashboardModel: ObservableObject {
 
     // MARK: - Connecting agents
 
-    func connect(agent name: String) { prepareConnection(agent: name, action: "connect") }
-    func disconnect(agent name: String) { prepareConnection(agent: name, action: "disconnect") }
-    func restoreSettings(agent name: String) { prepareConnection(agent: name, action: "restore") }
-
-    func connectAll() {
-        showNotice("Claude Code·Codex 카드에서 연결 설정을 확인해 주세요.")
-    }
+    func connect(agent name: String, in ui: DashboardUIState) { prepareConnection(agent: name, action: "connect", in: ui) }
+    func disconnect(agent name: String, in ui: DashboardUIState) { prepareConnection(agent: name, action: "disconnect", in: ui) }
+    func restoreSettings(agent name: String, in ui: DashboardUIState) { prepareConnection(agent: name, action: "restore", in: ui) }
 
     private static func connectionManager() -> ConnectionManager? {
         guard let executable = Bundle.main.executableURL, let binaries = RuntimeBinaries.resolve(executable: executable) else { return nil }
         return ConnectionManager(mcpBinaryPath: binaries.mcp.path, cliBinaryPath: binaries.cli.path)
     }
 
-    private func prepareConnection(agent name: String, action: String) {
-        guard let agent = ManagedAgent(rawValue: name) else { showNotice("이 단계는 Claude Code·Codex 설정 관리를 지원합니다."); return }
-        guard !connectionBusy, connectionPreview == nil, !connecting.contains(name) else { return }
-        guard let manager = Self.connectionManager() else { showNotice("연결에 필요한 실행 파일을 찾지 못했습니다."); return }
-        connecting.insert(name)
-        Task {
-            do {
-                connectionPreview = try await Task.detached(priority: .userInitiated) {
-                    switch action {
-                    case "disconnect": return try manager.previewDisconnect(agent)
-                    case "restore": return try manager.previewRestore(agent)
-                    default: return try manager.previewConnect(agent)
-                    }
-                }.value
-            } catch { showNotice(error.localizedDescription) }
-            connecting.remove(name)
+    private func prepareConnection(agent name: String, action: String, in ui: DashboardUIState) {
+        guard !connectionBusy, !ui.hidePrivateDetails else { return }
+        guard let agent = ManagedAgent(rawValue: name) else { ui.showNotice("이 단계는 Claude Code·Codex 설정 관리를 지원합니다."); return }
+        guard let manager = Self.connectionManager() else { ui.showNotice("연결에 필요한 실행 파일을 찾지 못했습니다."); return }
+        ui.prepareConnection(agent: name) {
+            try await Task.detached(priority: .userInitiated) {
+                switch action {
+                case "disconnect": return try manager.previewDisconnect(agent)
+                case "restore": return try manager.previewRestore(agent)
+                default: return try manager.previewConnect(agent)
+                }
+            }.value
         }
     }
 
-    func cancelConnectionPreview() {
-        guard !connectionBusy else { return }
-        connectionPreview = nil
-    }
-
-    func applyConnectionPreview() {
-        guard let preview = connectionPreview, !connectionBusy, let manager = Self.connectionManager() else { return }
+    func applyConnectionPreview(_ preview: ConnectionPreview, in ui: DashboardUIState) {
+        guard !connectionBusy, !ui.hidePrivateDetails, ui.connectionPreview?.id == preview.id,
+              let manager = Self.connectionManager() else { return }
         connectionBusy = true
         Task {
+            let message: String
             do {
                 _ = try await Task.detached(priority: .userInitiated) { try manager.apply(preview) }.value
-                showNotice(preview.hasChanges ? "설정 변경 완료 · 도구를 다시 시작해 주세요." : "변경할 설정이 없습니다.")
+                message = preview.hasChanges ? "설정 변경 완료 · 도구를 다시 시작해 주세요." : "변경할 설정이 없습니다."
                 refreshAgentPresence()
                 refreshSlow(includeWeek: false, priority: .userInitiated)
-            } catch { showNotice(error.localizedDescription) }
+            } catch { message = error.localizedDescription }
             connectionBusy = false
-            connectionPreview = nil
-        }
-    }
-
-    private var noticeTask: Task<Void, Never>?
-
-    private func showNotice(_ text: String) {
-        notice = text
-        noticeTask?.cancel()
-        noticeTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            if !Task.isCancelled { self?.notice = nil }
+            if ui.connectionPreview?.id == preview.id {
+                ui.connectionPreview = nil
+                ui.showNotice(message)
+            }
         }
     }
 

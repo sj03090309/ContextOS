@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreServices
 import Combine
 import ContextOSCore
 import ContextOSUsage
@@ -29,9 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
     private let popover = NSPopover()
     private lazy var model = DashboardModel()
     private let usageWindow = UsageWindowController()
-    private lazy var dashboardWindow = DashboardWindowController(model: model, ui: dashboardUI)
+    private lazy var dashboardWindow = DashboardWindowController(model: model)
     private var didLaunch = false
     private var pendingPage: DashboardUIState.Page?
+    private var pendingDashboardWindow = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let scheme = Bundle.main.object(forInfoDictionaryKey: "ContextOSURLScheme") as? String ?? "contextos"
@@ -39,8 +41,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         if didLaunch { showUsage() } else { pendingPage = .usage }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if didLaunch { openDashboardWindow() } else { pendingPage = .overview }
+        if didLaunch { openDashboardWindow() } else { pendingDashboardWindow = true }
         return false
+    }
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        pendingDashboardWindow = pendingDashboardWindow || Self.isInteractiveOpen(NSAppleEventManager.shared().currentAppleEvent)
+    }
+
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        !isUsageReview && Self.isInteractiveOpen(NSAppleEventManager.shared().currentAppleEvent)
+    }
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        guard applicationShouldOpenUntitledFile(sender) else { return false }
+        if didLaunch { openDashboardWindow() } else { pendingDashboardWindow = true }
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillHide(_ notification: Notification) {
+        dashboardUI.hidePrivateDetails = true
+        if !isUsageReview { dashboardWindow.hidePrivateDetails() }
+    }
+
+    static func isInteractiveOpen(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == kCoreEventClass, event.eventID == kAEOpenApplication else { return false }
+        if event.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+            || event.paramDescriptor(forKeyword: keyAELaunchedAsServiceItem) != nil { return false }
+        if let launch = event.paramDescriptor(forKeyword: keyAEPropData) {
+            if launch.enumCodeValue == keyAELaunchedAsLogInItem || launch.enumCodeValue == keyAELaunchedAsServiceItem { return false }
+            if launch.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
+                || launch.paramDescriptor(forKeyword: keyAELaunchedAsServiceItem) != nil { return false }
+        }
+        return true
     }
     private var isUsageReview: Bool {
         Bundle.main.bundleIdentifier == "com.contextos.review" || Bundle.main.bundleIdentifier == "com.contextos.timecandidate"
@@ -74,6 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         defer {
             didLaunch = true
             if let page = pendingPage { pendingPage = nil; showPage(page) }
+            else if !isUsageReview && (pendingDashboardWindow || Self.isInteractiveOpen(NSAppleEventManager.shared().currentAppleEvent)) { openDashboardWindow() }
+            pendingDashboardWindow = false
         }
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
@@ -116,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
             usageWindow.show(UsageReviewRoot(), title: reviewTitle)
             return
         }
-        // No Dock icon, no standalone window.
+        // Keep the menu-bar presence independent of the optional main window.
         NSApp.setActivationPolicy(.accessory)
         dashboardUI.openWindow = { [weak self] in self?.openDashboardWindow() }
 
@@ -215,6 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
 extension AppDelegate {
     /// NSPopover keeps its hosted view alive after dismissal, so the dashboard
     /// has to be told to stop animating; nothing else will.
+    func popoverWillClose(_ notification: Notification) {
+        dashboardUI.hidePrivateDetails = true
+    }
+
     func popoverDidClose(_ notification: Notification) {
         NotificationCenter.default.post(name: .contextOSPopoverClosed, object: DashboardSurface.popover)
         model.panelDidClose()

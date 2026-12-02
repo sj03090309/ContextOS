@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ContextOSUsage
+import ContextOSCore
 
 /// The ContextOS brand palette — the ink + cream of the app icon (뭉치 in cream
 /// on a charcoal tile), used consistently across the dashboard.
@@ -115,7 +116,55 @@ final class DashboardUIState: ObservableObject {
     @Published var showConnections = false
     // Display only: never mutates the project store, history or usage snapshot.
     // Safe by default when this release preview is shared or screen recorded.
-    @Published var hidePrivateDetails = true
+    @Published var hidePrivateDetails = true {
+        didSet {
+            if hidePrivateDetails {
+                pendingPreview?.cancel()
+                pendingPreview = nil
+                preparingAgent = nil
+                connectionPreview = nil
+                noticeTask?.cancel()
+                notice = nil
+            }
+        }
+    }
+    @Published var connectionPreview: ConnectionPreview?
+    @Published private(set) var preparingAgent: String?
+    @Published private(set) var notice: String?
+    private var pendingPreview: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+
+    @discardableResult
+    func prepareConnection(agent: String, load: @escaping @MainActor () async throws -> ConnectionPreview) -> Task<Void, Never>? {
+        guard !hidePrivateDetails, pendingPreview == nil, connectionPreview == nil else { return nil }
+        preparingAgent = agent
+        let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result: Result<ConnectionPreview, Error>
+            do { result = .success(try await load()) }
+            catch { result = .failure(error) }
+            // Closing and reopening this same surface can already have started a new request.
+            guard !Task.isCancelled, let self, !self.hidePrivateDetails else { return }
+            self.pendingPreview = nil
+            self.preparingAgent = nil
+            switch result {
+            case .success(let preview): self.connectionPreview = preview
+            case .failure(let error): self.showNotice(error.localizedDescription)
+            }
+        }
+        pendingPreview = task
+        return task
+    }
+
+    func showNotice(_ text: String) {
+        guard !hidePrivateDetails else { return }
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.notice = nil }
+        }
+    }
     /// Wired by the app's public window command; no independent data source.
     var openWindow: (() -> Void)?
 
@@ -205,9 +254,9 @@ struct DashboardView: View {
             guard notification.object as? DashboardSurface == surface else { return }
             loadSelectedHistoryDay()
         }
-        .sheet(item: $model.connectionPreview) { preview in
+        .sheet(item: $ui.connectionPreview) { preview in
             ConnectionPreviewSheet(preview: preview)
-                .environmentObject(model)
+                .environmentObject(model).environmentObject(ui)
         }
     }
 
@@ -299,7 +348,8 @@ struct DashboardView: View {
         let compact = ui.panelHeight < 480
         return ScrollView {
             VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-                if !ui.overviewExpanded { todaySummary(compact: compact) }
+                todaySummary(compact: compact)
+                CalendarCard(isOverview: true)
                 OverviewActivityCard(compact: compact)
                 if !ui.overviewExpanded, !model.agentLogCollectionEnabled {
                     logConsent
@@ -314,7 +364,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 0) {
             CompactSavingsSummary(compact: compact)
                 .padding(.horizontal, 14)
-                .padding(.vertical, compact ? 5 : 14)
+                .padding(.vertical, compact ? 5 : 9)
                 .background { Rectangle().fill(Brand.accent.opacity(0.07)) }
             Divider().opacity(0.5)
             HStack(spacing: 0) {
@@ -430,7 +480,7 @@ private struct OverviewMetricLink<Content: View>: View {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 13)
-                .padding(.vertical, compact ? 3 : 12)
+                .padding(.vertical, compact ? 3 : 8)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PanelPressStyle())
