@@ -82,75 +82,9 @@ struct SlidingSegments<Option: Hashable>: View {
     }
 }
 
-// MARK: - Footer
+// MARK: - Buttons
 
-struct FooterBar: View {
-    @EnvironmentObject var model: DashboardModel
-    @EnvironmentObject var ui: DashboardUIState
-    var surface: DashboardSurface = .popover
-    @State private var refreshTurn = 0.0
-    @State private var hidden = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider().opacity(0.6)
-            HStack(spacing: 8) {
-                TimelineView(PanelClockSchedule(paused: hidden || model.lastUpdated == nil)) { context in
-                    Label(updated(now: context.date), systemImage: model.savingsUnavailable ? "exclamationmark.triangle" : "clock")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(model.savingsUnavailable ? Brand.caution : Color.secondary)
-                        .lineLimit(1)
-                        .help(model.savingsStatus ?? model.lastUpdated?.formatted(date: .abbreviated, time: .shortened)
-                              ?? "통계를 확인하고 있어요")
-                }
-                Spacer(minLength: 2)
-                HStack(spacing: 3) {
-                    if surface == .popover, let openWindow = ui.openWindow {
-                        PanelIconButton(symbol: "macwindow", help: "창으로 열기 (⇧⌘O)", action: openWindow)
-                            .keyboardShortcut("o", modifiers: [.command, .shift])
-                    }
-                    PanelIconButton(symbol: ui.hidePrivateDetails ? "eye.slash" : "eye",
-                                    help: ui.hidePrivateDetails ? "개인 정보 표시" : "개인 정보 숨기기",
-                                    isOn: ui.hidePrivateDetails) {
-                        ui.hidePrivateDetails.toggle()
-                    }
-                    .accessibilityValue(ui.hidePrivateDetails ? "숨김" : "표시 중")
-                    PanelIconButton(symbol: "arrow.clockwise", help: "새로고침 (⌘R)", rotation: .degrees(refreshTurn)) {
-                        refreshTurn += 360
-                        model.refresh()
-                    }
-                    .keyboardShortcut("r", modifiers: .command)
-                    if !ui.hidePrivateDetails {
-                        PanelIconButton(symbol: "list.bullet.rectangle", help: "빌드 로그 (⌘B)") { BuildLogWindow.show() }
-                            .keyboardShortcut("b", modifiers: .command)
-                    }
-                }
-                PanelIconButton(symbol: "gearshape", help: "설정", title: "설정", isOn: ui.showSettings) {
-                    ui.openSettings()
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 9)
-            .padding(.bottom, 11)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverOpened)) { notification in
-            if notification.object as? DashboardSurface == surface { hidden = false }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverClosed)) { notification in
-            if notification.object as? DashboardSurface == surface { hidden = true }
-        }
-    }
-
-    private func updated(now: Date) -> String {
-        if let status = model.savingsStatus { return status }
-        guard let last = model.lastUpdated else { return "불러오는 중…" }
-        let ago = LiveHeader.ago(last, now: now)
-        return "통계 확인 " + ago
-    }
-}
-
-/// A square icon button with a soft fill that brightens on hover.
+/// A round icon button with a soft fill that brightens on hover.
 struct PanelIconButton: View {
     let symbol: String
     let help: String
@@ -176,15 +110,15 @@ struct PanelIconButton: View {
                 }
             }
             .padding(.horizontal, title == nil ? 0 : 8)
-            .frame(minWidth: 30, minHeight: 30)
+            .frame(minWidth: 28, minHeight: 28)
             .background(Color.primary.opacity(isOn ? 0.13 : hovering && isEnabled ? 0.09 : title == nil ? 0 : 0.045),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(PanelPressStyle())
         .foregroundStyle(isOn ? Brand.accent : Color.secondary)
         .focused($focused)
-        .overlay(RoundedRectangle(cornerRadius: 9)
+        .overlay(RoundedRectangle(cornerRadius: 14)
             .strokeBorder(Brand.accent.opacity(focused && isEnabled ? 0.8 : 0), lineWidth: 2)
             .allowsHitTesting(false))
         .onHover { hovering = $0 }
@@ -218,13 +152,13 @@ struct ConnectionSettingsOverlay: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Brand.canvas)
+        .background(SoftBackdrop())
         .onExitCommand { ui.showConnections = false }
         .accessibilityAddTraits(.isModal)
     }
 }
 
-/// Preferences in the dashboard, with a close button that stays in view.
+/// Preferences as a page of the dashboard, with a close button that stays in view.
 struct SettingsOverlay: View {
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
@@ -233,59 +167,47 @@ struct SettingsOverlay: View {
     @Namespace private var motionPill
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Color.black.opacity(0.22)
-                .contentShape(Rectangle())
-                .onTapGesture { ui.showSettings = false }
-                .accessibilityHidden(true)
-
-            VStack(spacing: 0) {
-                HStack {
-                    Text("설정").font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    PanelIconButton(symbol: "xmark", help: "설정 닫기") { ui.showSettings = false }
-                        .keyboardShortcut(.cancelAction)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                Divider()
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            mascotSettings
-                            separator
+        VStack(spacing: 6) {
+            HStack {
+                Text("설정").font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                PanelIconButton(symbol: "xmark", help: "설정 닫기") { ui.showSettings = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 18)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        card { mascotSettings }
+                        card {
                             WorkTimeSettings(model: workTime)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .id(DashboardUIState.SettingsDestination.time)
-                            separator
+                        }
+                        .id(DashboardUIState.SettingsDestination.time)
+                        card {
                             WidgetDisplaySettings(model: workTime)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                            separator
-                            privacySettings.id(DashboardUIState.SettingsDestination.privacy)
-                            separator
-                            appSettings
                         }
-                        .padding(6)
+                        card { privacySettings }.id(DashboardUIState.SettingsDestination.privacy)
+                        card { appSettings }
                     }
-                    .onAppear {
-                        if let destination = ui.settingsDestination {
-                            scroll.scrollTo(destination, anchor: .top)
-                        }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                }
+                .onAppear {
+                    if let destination = ui.settingsDestination {
+                        scroll.scrollTo(destination, anchor: .top)
                     }
                 }
             }
-            .frame(width: 290)
-            .frame(maxHeight: max(120, min(480, ui.panelHeight - 100)))
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                .allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.35), radius: 22, y: 10)
-            .padding(.trailing, 12)
-            .padding(.bottom, 52)
         }
         .onExitCommand { ui.showSettings = false }
-        .accessibilityAddTraits(.isModal)
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dashboardCard(radius: 22, padding: 6)
     }
 
     private var mascotSettings: some View {

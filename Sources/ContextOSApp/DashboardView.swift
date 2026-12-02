@@ -9,11 +9,15 @@ enum Brand {
     static let cream = Color(red: 0.937, green: 0.906, blue: 0.839)      // #EFE7D6
     static let ink = Color(red: 0.090, green: 0.090, blue: 0.106)        // #17171B
     static let canvas = adaptive(
-        dark: NSColor(calibratedRed: 0.114, green: 0.118, blue: 0.137, alpha: 1),
-        light: NSColor(calibratedRed: 0.973, green: 0.965, blue: 0.945, alpha: 1))
+        dark: NSColor(srgbRed: 0.090, green: 0.090, blue: 0.110, alpha: 1),     // #17171C
+        light: NSColor(srgbRed: 0.949, green: 0.957, blue: 0.965, alpha: 1))    // #F2F4F6
     static let surface = adaptive(
-        dark: NSColor(calibratedRed: 0.153, green: 0.157, blue: 0.180, alpha: 1),
-        light: NSColor(calibratedWhite: 1, alpha: 0.85))
+        dark: NSColor(srgbRed: 0.137, green: 0.137, blue: 0.165, alpha: 1),     // #23232A
+        light: NSColor.white)
+    /// A tile or icon chip resting on a surface.
+    static let soft = adaptive(
+        dark: NSColor(srgbRed: 0.176, green: 0.176, blue: 0.212, alpha: 1),     // #2D2D36
+        light: NSColor(srgbRed: 0.949, green: 0.957, blue: 0.965, alpha: 1))
     static let caution = adaptive(dark: .systemOrange, light: .systemBrown)
 
     /// An appearance-adaptive color: `dark` in dark mode, `light` in light mode.
@@ -193,8 +197,6 @@ struct DashboardView: View {
     // not invalidate the calendar and every other dashboard section.
     let workTime: WorkTimeController
     private let surface: DashboardSurface
-    @Namespace private var navigation
-    @FocusState private var focusedPage: DashboardUIState.Page?
 
     init(workTime: WorkTimeController = .shared, surface: DashboardSurface = .popover) {
         self.workTime = workTime
@@ -203,42 +205,46 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            LiveHeader(live: model.live, mascot: model.mascot,
-                       agentLogCollectionEnabled: model.agentLogCollectionEnabled,
-                       hidePrivateDetails: ui.hidePrivateDetails, surface: surface)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 0) {
+                LiveHeader(live: model.live, mascot: model.mascot,
+                           agentLogCollectionEnabled: model.agentLogCollectionEnabled,
+                           hidePrivateDetails: ui.hidePrivateDetails, surface: surface)
+                PanelHeaderActions(surface: surface)
+                    .padding(.trailing, 10)
+                    .padding(.top, DashboardLayout.mascotTop - 6)
+            }
+            .fixedSize(horizontal: false, vertical: true)
 
-            navigationBar
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+            if ui.page == .history, !ui.showSettings {
+                historyBar.padding(.horizontal, 16).padding(.top, 4)
+            }
 
             ZStack(alignment: .top) {
-                pageContent
-                    .id(ui.page)
-                    .transition(PanelMotion.page(reduced: reduced, forward: ui.navigatingForward))
+                if ui.showSettings {
+                    SettingsOverlay(workTime: workTime)
+                        .transition(PanelMotion.overlay(reduced: reduced))
+                } else {
+                    pageContent
+                        .id(ui.page)
+                        .transition(PanelMotion.page(reduced: reduced, forward: ui.navigatingForward))
+                }
             }
+            .padding(.top, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .animation(PanelMotion.navigation(reduced: reduced), value: ui.page)
-
-            FooterBar(surface: surface)
-                .fixedSize(horizontal: false, vertical: true)
+            // Content scrolls beneath the glass rather than stopping above it.
+            .safeAreaInset(edge: .bottom, spacing: 0) { PanelDock() }
         }
         .frame(width: DashboardLayout.width, height: ui.panelHeight)
         .tint(Brand.accent)
-        // Pin the background to a single, constant vibrancy so its color doesn't
-        // deepen when the popover becomes key (e.g. after a click).
-        .background(Brand.canvas)
-        .disabled(ui.showSettings || ui.showConnections)
-        .accessibilityHidden(ui.showSettings || ui.showConnections)
+        .background(SoftBackdrop())
+        .disabled(ui.showConnections)
+        .accessibilityHidden(ui.showConnections)
         .overlay {
             if ui.showConnections {
                 ConnectionSettingsOverlay()
                     .transition(PanelMotion.page(reduced: reduced, forward: true))
-            } else if ui.showSettings {
-                SettingsOverlay(workTime: workTime)
-                    .transition(PanelMotion.overlay(reduced: reduced))
             }
         }
         .animation(PanelMotion.response(reduced: reduced), value: ui.showSettings)
@@ -265,76 +271,31 @@ struct DashboardView: View {
         model.loadDetail(for: selectedDay)
     }
 
-    @ViewBuilder
-    private var navigationBar: some View {
-        if ui.page == .history {
-            ZStack(alignment: .leading) {
-                Text(ui.page.label)
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityAddTraits(.isHeader)
-                Button { ui.navigate(to: .overview) } label: {
-                    Label("대시보드", systemImage: "chevron.left")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.trailing, 8)
-                        .frame(height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PanelPressStyle())
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("대시보드로 돌아가기")
+    private var historyBar: some View {
+        ZStack(alignment: .leading) {
+            Text(DashboardUIState.Page.history.label)
+                .font(.system(size: 13, weight: .bold))
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            Button { ui.navigate(to: .overview) } label: {
+                Label("홈", systemImage: "chevron.left")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.trailing, 8)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
             }
-            .frame(height: 33)
-        } else {
-            VStack(spacing: 0) {
-                HStack(spacing: 2) {
-                    ForEach(DashboardUIState.Page.primary, id: \.self) { page in
-                        let selected = ui.page == page
-                        Button { ui.navigate(to: page) } label: {
-                            Label(page.label, systemImage: page.symbol)
-                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? Brand.accent : .secondary)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, minHeight: 32)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PanelPressStyle())
-                        .focused($focusedPage, equals: page)
-                        .overlay(alignment: .bottom) {
-                            if selected {
-                                Capsule().fill(Brand.accent).frame(width: 30, height: 2)
-                                    .matchedGeometryEffect(id: "selected-page", in: navigation)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7)
-                                .strokeBorder(Brand.accent.opacity(focusedPage == page ? 0.75 : 0), lineWidth: 1.5)
-                                .allowsHitTesting(false)
-                        }
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                Divider().opacity(0.65)
-            }
-            .animation(PanelMotion.navigation(reduced: reduced), value: ui.page)
-            .onMoveCommand { direction in
-                let pages = DashboardUIState.Page.primary
-                guard let current = pages.firstIndex(of: ui.page) else { return }
-                let delta = direction == .right ? 1 : direction == .left ? -1 : 0
-                guard delta != 0 else { return }
-                let next = pages[min(pages.count - 1, max(0, current + delta))]
-                ui.navigate(to: next)
-                focusedPage = next
-            }
+            .buttonStyle(PanelPressStyle())
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("대시보드로 돌아가기")
         }
+        .frame(height: 30)
     }
 
     @ViewBuilder
     private var pageContent: some View {
         switch ui.page {
         case .overview:
-            overviewPage
+            PopoverHome(workTime: workTime, compact: ui.panelHeight < 480, surface: surface)
         case .usage:
             PopoverUsageDetail()
         case .time:
@@ -342,61 +303,6 @@ struct DashboardView: View {
         case .history:
             historyPage
         }
-    }
-
-    private var overviewPage: some View {
-        let compact = ui.panelHeight < 480
-        return ScrollView {
-            VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-                todaySummary(compact: compact)
-                CalendarCard(isOverview: true)
-                OverviewActivityCard(compact: compact)
-                if !ui.overviewExpanded, !model.agentLogCollectionEnabled {
-                    logConsent
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, compact ? 8 : 16)
-        }
-    }
-
-    private func todaySummary(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            CompactSavingsSummary(compact: compact)
-                .padding(.horizontal, 14)
-                .padding(.vertical, compact ? 5 : 9)
-                .background { Rectangle().fill(Brand.accent.opacity(0.07)) }
-            Divider().opacity(0.5)
-            HStack(spacing: 0) {
-                OverviewMetricLink(page: .usage, compact: compact) { usageMetric(compact: compact) }
-                Divider().frame(height: compact ? 40 : 50)
-                OverviewMetricLink(page: .time, compact: compact) {
-                    OverviewDevelopmentMetric(model: workTime, compact: compact)
-                }
-            }
-        }
-        .dashboardCard(radius: 15, padding: 0)
-        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-    }
-
-    private func usageMetric(compact: Bool) -> some View {
-        let data = model.concurrentUsage.widget
-        let fresh = model.hasFreshConcurrentUsage()
-        let value = model.agentLogCollectionEnabled && fresh ? data.today : nil
-        let detail: String
-        if !model.agentLogCollectionEnabled {
-            detail = "로그 집계 꺼짐"
-        } else if data.providers.isEmpty {
-            detail = "집계 준비 중"
-        } else if !fresh {
-            detail = "최신 집계 확인 중"
-        } else {
-            detail = data.health == "로컬 기록 집계" ? "토큰" : data.health
-        }
-        return OverviewMetric(title: "오늘 AI 사용량", value: value.map { UsageNumbers.compact($0) },
-                              detail: detail == "토큰" ? "" : detail,
-                              fullValue: value.map { "\($0) 토큰" } ?? "확인 가능한 집계 없음", compact: compact, unit: "토큰")
-            .help("Codex·Claude Code의 로컬 기록에 제공된 토큰 사용량이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
     }
 
     private var historyPage: some View {
@@ -412,130 +318,20 @@ struct DashboardView: View {
                 }
                 .animation(PanelMotion.feedback(reduced: reduced), value: ui.tab)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
         }
-    }
-
-    private var logConsent: some View {
-        Button { ui.openSettings(at: .privacy) } label: {
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "hand.raised")
-                    .font(.system(size: 12))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("AI 로그 집계 설정")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text("로그에는 대화와 도구 출력이 포함될 수 있어요.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PanelPressStyle())
-        .accessibilityHint("AI 사용량과 작업 상태를 표시하는 로컬 로그 집계 설정 열기")
-    }
-}
-
-/// Keeping the work clock in this small view avoids invalidating the whole overview.
-private struct OverviewDevelopmentMetric: View {
-    @ObservedObject var model: WorkTimeController
-    let compact: Bool
-
-    var body: some View {
-        let activity = model.estimatedActivity
-        let value = activity.estimatedNanoseconds.map { DashboardDuration.text($0) }
-        let status = model.developmentTimeStatus + (activity.partial ? " · 일부 기록" : "")
-        OverviewMetric(title: "오늘 개발 시간", value: value, detail: status,
-                       fullValue: value ?? "기록 없음", compact: compact)
-            .help("지원 IDE에서 활동한 시간의 추정치예요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
-    }
-}
-
-private struct OverviewMetricLink<Content: View>: View {
-    @EnvironmentObject private var ui: DashboardUIState
-    let page: DashboardUIState.Page
-    let compact: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        Button { ui.navigate(to: page) } label: {
-            content()
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, compact ? 3 : 8)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PanelPressStyle())
-        .accessibilityHint("\(page.label) 열기")
-    }
-}
-
-private struct OverviewMetric: View {
-    let title: String
-    let value: String?
-    let detail: String
-    let fullValue: String
-    let compact: Bool
-    var unit: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 2 : 4) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.trailing, 10)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value ?? "—")
-                    .font(.system(size: compact ? 19 : 22, weight: .semibold, design: .rounded))
-                    .foregroundStyle(value == nil ? Color.secondary : .primary)
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                if let unit {
-                    Text(unit).font(.system(size: 9)).foregroundStyle(.secondary).fixedSize()
-                }
-            }
-            if !detail.isEmpty {
-                Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help(detail)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue("\(fullValue) · \(detail)")
     }
 }
 
 // MARK: - Shared surfaces
 
 extension View {
-    /// A content card: a faint fill and a hairline on the panel's own vibrancy.
-    /// `Color.primary` flips with the appearance, so one recipe serves both.
+    /// A content card: a solid, borderless surface with generous corners.
     func dashboardCard(radius: CGFloat = 16, padding: CGFloat = 12) -> some View {
         self
             .padding(padding)
             .background(Brand.surface,
-                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.055), lineWidth: 1))
+                        in: RoundedRectangle(cornerRadius: max(radius, 18), style: .continuous))
     }
 }
