@@ -30,14 +30,11 @@ struct LiveHeader: View {
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                         Text(phaseTitle)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .layoutPriority(1)
-                        Spacer(minLength: 4)
-                        Text("ContextOS")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+                        Spacer(minLength: 0)
                     }
                     if showsCompletion {
                         Label {
@@ -65,11 +62,10 @@ struct LiveHeader: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.leading, 2)
-            .padding(.trailing, 12)
+            .padding(.trailing, 4)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 13))
         }
-        .padding(.horizontal, DashboardLayout.mascotLeading - 2)
+        .padding(.leading, DashboardLayout.mascotLeading - 2)
         .padding(.top, DashboardLayout.mascotTop - 6)
         .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverOpened)) { notification in
             if notification.object as? DashboardSurface == surface { hidden = false }
@@ -103,14 +99,14 @@ struct LiveHeader: View {
     }
 
     static func phaseTitle(_ live: LiveStatus, enabled: Bool) -> String {
-        guard enabled else { return "로그 집계 꺼짐" }
-        let agent = live.agent ?? "AI"
+        guard enabled else { return "로그 집계가 꺼져 있어요" }
+        let agent = live.agent == "Claude Code" ? "Claude" : live.agent ?? "AI"
         switch live.phase {
-        case .working: return agent + " 작업 중"
+        case .working: return agent + "가 일하고 있어요"
         case .waiting: return agent + (live.pendingTools > 0 ? " 도구 대기" : " 응답 대기")
-        case .completed: return "응답 종료"
-        case .interrupted: return "작업 중단"
-        case .unknown: return "AI 상태 미확인"
+        case .completed: return "응답이 끝났어요"
+        case .interrupted: return "작업이 중단됐어요"
+        case .unknown: return "AI 상태를 알 수 없어요"
         }
     }
 
@@ -151,181 +147,6 @@ struct LiveHeader: View {
     }
 }
 
-// MARK: - Savings
-
-struct CompactSavingsSummary: View {
-    @EnvironmentObject var model: DashboardModel
-    let compact: Bool
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("오늘 추정 절감")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(model.savingsDisplayAvailable ? TokenEstimator.korean(model.todaySaved) : "—")
-                        .font(.system(size: compact ? 28 : 34, weight: .semibold, design: .rounded))
-                        .monospacedDigit().tracking(-0.6)
-                        .lineLimit(1).minimumScaleFactor(0.65)
-                    Text("토큰").font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("오늘 추정 절감 토큰")
-                .accessibilityValue(model.savingsDisplayAvailable ? String(model.todaySaved) : "확인 불가")
-            }
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(model.savingsDisplayAvailable ? "누적 \(TokenEstimator.korean(model.totalSaved))" : "누적 —")
-                    .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                    .accessibilityLabel("누적 추정 절감 토큰")
-                    .accessibilityValue(model.savingsDisplayAvailable ? String(model.totalSaved) : "확인 불가")
-                Text(model.savingsDisplayAvailable ? "최적화 \(model.queryCount.formatted())회" : "최적화 —")
-                    .font(.system(size: 10)).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-                    .accessibilityLabel(model.savingsDisplayAvailable ? "누적 최적화 \(model.queryCount.formatted())회" : "누적 최적화 확인 불가")
-            }
-            .padding(.bottom, 3)
-        }
-        .help("ContextOS가 선택한 컨텍스트와 전체 파일 크기를 비교한 추정치입니다. AI 제공자의 실제 청구 절감액이 아닙니다.")
-    }
-}
-
-// MARK: - Overview activity
-
-struct OverviewActivityCard: View {
-    @EnvironmentObject private var model: DashboardModel
-    @EnvironmentObject private var ui: DashboardUIState
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    let compact: Bool
-
-    var body: some View {
-        let recent = model.recent.prefix(3)
-        let tools = model.agents.filter { $0.connection.isConfigured || $0.connection.configPath != nil }
-        let configured = tools.filter { $0.connection.isConfigured }.count
-        let recentSummary = ui.overviewExpanded && !recent.isEmpty ? "최근 \(recent.count)건"
-            : recent.first.map(savingsLabel) ?? "아직 최적화 기록이 없어요"
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(ui.overviewExpanded ? "활동 상세" : "활동 요약")
-                    .font(.system(size: 13, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation(PanelMotion.feedback(reduced: reduced)) { ui.overviewExpanded.toggle() }
-                } label: {
-                    Label(ui.overviewExpanded ? "접기" : "자세히 보기",
-                          systemImage: ui.overviewExpanded ? "chevron.up" : "chevron.down")
-                        .labelStyle(OverviewDisclosureLabel())
-                        .padding(.horizontal, 9)
-                        .frame(minHeight: 26)
-                        .background(Brand.accent.opacity(0.08), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PanelPressStyle())
-                .accessibilityLabel(ui.overviewExpanded ? "활동 상세 접기" : "활동 요약 자세히 보기")
-                .accessibilityValue(ui.overviewExpanded ? "펼쳐짐" : "접힘")
-            }
-            .padding(.vertical, compact ? 3 : 8)
-            Divider().opacity(0.55)
-            summaryRow("최근 최적화", symbol: "bolt.horizontal", summary: recentSummary, action: "전체 기록") {
-                ui.navigate(to: .history)
-            }
-            if ui.overviewExpanded, !recent.isEmpty {
-                VStack(spacing: 0) {
-                    ForEach(Array(recent.enumerated()), id: \.offset) { _, event in
-                        let date = Date(timeIntervalSince1970: event.timestamp)
-                        detailRow(savingsLabel(event), detail: date.formatted(
-                            date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated,
-                            time: .shortened))
-                    }
-                }
-                .padding(.bottom, 8)
-            }
-            Divider().opacity(0.55)
-            summaryRow("AI 연결", symbol: "link",
-                       summary: configured == 0 ? "설정된 도구 없음" : "\(configured)개 도구 설정됨",
-                       action: configured == 0 ? "연결하기" : "연결 설정") {
-                ui.showConnections = true
-            }
-            if ui.overviewExpanded {
-                VStack(spacing: 0) {
-                    if tools.isEmpty {
-                        detailRow("연결 설정에서 사용할 도구를 확인할 수 있어요.")
-                    } else {
-                        ForEach(tools) { agent in
-                            detailRow(agent.name, detail: agent.connection.isConfigured ? "설정됨" : "설정 필요")
-                        }
-                    }
-                }
-                .padding(.bottom, 8)
-            }
-        }
-        .padding(.horizontal, 13)
-        .dashboardCard(radius: 15, padding: 0)
-    }
-
-    private func savingsLabel(_ event: UsageEvent) -> String {
-        TokenEstimator.korean(event.savedTokens) + " 토큰 절감"
-    }
-
-    private func summaryRow(_ title: String, symbol: String, summary: String,
-                            action: String, open: @escaping () -> Void) -> some View {
-        Button(action: open) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 28, height: 28)
-                    .background(Brand.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 11.5, weight: .semibold))
-                    Text(summary).font(.system(size: 10.5)).foregroundStyle(.secondary).monospacedDigit()
-                }
-                .lineLimit(1)
-                Spacer(minLength: 0)
-                Label(action, systemImage: "chevron.right")
-                    .labelStyle(OverviewDisclosureLabel())
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: compact ? 36 : 53)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PanelPressStyle())
-        .accessibilityLabel("\(title), \(action)")
-        .accessibilityValue(summary)
-    }
-
-    private func detailRow(_ title: String, detail: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            Text(title).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            if let detail {
-                Text(detail).lineLimit(1).minimumScaleFactor(0.8).fixedSize(horizontal: true, vertical: false)
-            }
-        }
-        .font(.system(size: 10.5))
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .frame(minHeight: 23)
-        .padding(.leading, 37)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct OverviewDisclosureLabel: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.title.font(.system(size: 10.5, weight: .medium))
-            configuration.icon.font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
-        }
-        .foregroundStyle(.secondary)
-    }
-}
-
 // MARK: - Calendar
 
 /// This month in AI tokens: a real calendar grid, the Claude/Codex split, and a
@@ -334,48 +155,25 @@ struct CalendarCard: View {
     @EnvironmentObject var model: DashboardModel
     @EnvironmentObject var ui: DashboardUIState
     @Environment(\.accessibilityReduceMotion) private var reduced
-    var isOverview = false
 
     private static let weekdays = ["일", "월", "화", "수", "목", "금", "토"]
 
     var body: some View {
-        let month = Self.month(offset: isOverview ? 0 : ui.monthOffset)
+        let month = Self.month(offset: ui.monthOffset)
         let weeks = CalendarGrid.weeks(of: month)
-        let showCurrentWeek = isOverview && ui.panelHeight < 500
-        let visibleWeeks = showCurrentWeek ? weeks.filter { $0.contains { $0?.isToday == true } } : weeks
         let keys = Set(weeks.flatMap { $0 }.compactMap { $0?.key })
         let levels = MonthCalendarView.levels(weeks: weeks, tokensByDay: model.tokensByDay)
         let today = TimeKeys.localDay(Date().timeIntervalSince1970)
 
-        VStack(alignment: .leading, spacing: isOverview ? 4 : 7) {
-            if isOverview {
-                Button {
-                    openHistory(day: nil)
-                } label: {
-                    HStack(spacing: 7) {
-                        Text("기록").font(.system(size: 13, weight: .semibold))
-                        Text(showCurrentWeek ? "이번 주" : CalendarGrid.title(month))
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                        Spacer()
-                        Label("전체 보기", systemImage: "chevron.right")
-                            .labelStyle(OverviewDisclosureLabel())
-                    }
-                    .frame(minHeight: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PanelPressStyle())
-                .accessibilityLabel("전체 기록 보기")
-                .accessibilityValue(showCurrentWeek ? "이번 주" : CalendarGrid.title(month))
-            } else {
-                header(month, total: keys.contains { model.tokensByDay[$0] != nil }
+        VStack(alignment: .leading, spacing: 7) {
+            header(month, total: keys.contains { model.tokensByDay[$0] != nil }
                    ? CalendarGrid.total(month, model.tokensByDay) : nil)
-            }
             if !model.agentLogCollectionEnabled {
                 Text("저장된 기록 · 새 로그 집계 꺼짐")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
-            if !isOverview { split(keys: keys) }
+            split(keys: keys)
             HStack(spacing: 4) {
                 ForEach(Self.weekdays, id: \.self) { day in
                     Text(day)
@@ -384,24 +182,18 @@ struct CalendarCard: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            VStack(spacing: isOverview ? 3 : 4) {
-                ForEach(visibleWeeks.indices, id: \.self) { row in
+            VStack(spacing: 4) {
+                ForEach(weeks.indices, id: \.self) { row in
                     HStack(spacing: 4) {
                         ForEach(0..<7, id: \.self) { column in
-                            cell(visibleWeeks[row][column], levels: levels, today: today)
+                            cell(weeks[row][column], levels: levels, today: today)
                         }
                     }
                 }
             }
-            if !isOverview { detailRow.padding(.top, 3) }
+            detailRow.padding(.top, 3)
         }
-        .dashboardCard(radius: isOverview ? 15 : 18, padding: isOverview ? 10 : 13)
-    }
-
-    private func openHistory(day: String?) {
-        ui.monthOffset = 0
-        ui.selectedDay = day
-        ui.navigate(to: .history)
+        .dashboardCard(radius: 22, padding: 13)
     }
 
     // MARK: Header and split
@@ -489,12 +281,8 @@ struct CalendarCard: View {
                     tokens: tokens,
                     level: Self.level(tokens, levels),
                     isFuture: day.key > today,
-                    isSelected: !isOverview && ui.selectedDay == day.key,
+                    isSelected: ui.selectedDay == day.key,
                     height: cellHeight) {
-                if isOverview {
-                    openHistory(day: day.key)
-                    return
-                }
                 withAnimation(PanelMotion.response(reduced: reduced)) {
                     ui.selectedDay = ui.selectedDay == day.key ? nil : day.key
                 }
@@ -505,7 +293,7 @@ struct CalendarCard: View {
         }
     }
 
-    private var cellHeight: CGFloat { isOverview ? 19 : 23 }
+    private var cellHeight: CGFloat { 23 }
 
     /// 0 for nothing, then 1…4 by the month's quartiles.
     static func level(_ tokens: Int, _ levels: [Int]) -> Int {
@@ -883,9 +671,9 @@ struct ActivityList: View {
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Brand.positive)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private static let clock: DateFormatter = {
