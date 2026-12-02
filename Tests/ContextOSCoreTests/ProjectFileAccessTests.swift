@@ -38,6 +38,15 @@ final class ProjectFileAccessTests: XCTestCase {
                        "===== .cursor/rules/a.mdc =====\nFIRST\n\n===== .cursor/rules/b.mdc =====\nSECOND")
     }
 
+    func testKnownSecretShapesInRuleFilesAreMasked() throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let key = "AKIA" + String(repeating: "Q", count: 16)
+        try write("CLAUDE.md", "Use key \(key) for staging", root: root)
+        let rules = try XCTUnwrap(ContextService().projectRules(projectRoot: root))
+        XCTAssertFalse(rules.contains(key))
+        XCTAssertTrue(rules.contains(SecretMasker.marker))
+    }
+
     func testRuleLinksOutsidePrefixSiblingAndChainsAreNotRead() throws {
         let base = try fixture(); defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("project")
