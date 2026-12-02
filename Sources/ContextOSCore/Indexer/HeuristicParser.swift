@@ -4,14 +4,14 @@ import Foundation
 /// lexical view for comments, literals and source ranges. It does not perform
 /// type checking or provide the guarantees of a full language parser.
 public struct HeuristicParser: LanguageParser {
-    static let cacheRevision = "lexical-declarations-5"
+    static let cacheRevision = "lexical-declarations-6"
 
     public init() {}
 
     public func supports(_ language: Language) -> Bool {
         switch language {
         case .swift, .python, .javascript, .typescript, .go, .rust, .java, .kotlin,
-             .c, .cpp, .ruby, .objectiveC:
+             .c, .cpp, .ruby, .objectiveC, .csharp, .php, .dart, .scala:
             return true
         case .unknown:
             return false
@@ -31,11 +31,21 @@ public struct HeuristicParser: LanguageParser {
         let lines = lexicon.codeLines
         var symbols: [Symbol] = []
         var imports: [ImportEdge] = []
+        var goImportBlock = false
 
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
             let lineNumber = index + 1
+
+            // Go groups imports in `import ( … )`; each spec is its own line.
+            if language == .go && (goImportBlock || trimmed.hasPrefix("import (") || trimmed.hasPrefix("import(")) {
+                let opened = !goImportBlock
+                goImportBlock = !trimmed.hasSuffix(")")
+                let spec = opened ? String(lexicon.lines[index].drop { $0 != "(" }.dropFirst()) : lexicon.lines[index]
+                if let module = Self.goImportSpec.firstCaptured(in: spec) { imports.append(ImportEdge(module: module, line: lineNumber)) }
+                continue
+            }
 
             if language == .javascript || language == .typescript,
                let name = Self.boundValuePattern.firstCaptured(in: line) {
@@ -60,7 +70,9 @@ public struct HeuristicParser: LanguageParser {
                 switch rule.result {
                 case .symbol(let kind):
                     let end: Int
-                    if language == .python {
+                    if language == .scala, kind == .function, let expressionEnd = Self.scalaExpressionEnd(lines, start: index) {
+                        end = expressionEnd
+                    } else if language == .python {
                         end = lexicon.indentationBlockEnd(start: index)
                     } else if language == .ruby {
                         end = Self.blockEnd(lines: lines, startIndex: index, language: language)
@@ -165,6 +177,40 @@ public struct HeuristicParser: LanguageParser {
         return end + 1
     }
 
+    /// Scala `def f = expr` and Scala 3 indented bodies have no braces. Such a
+    /// body runs until a later line, outside brackets, is indented no deeper
+    /// than the definition. Nil means a brace body follows: brace matching applies.
+    static func scalaExpressionEnd(_ lines: [String], start: Int) -> Int? {
+        let base = leadingSpaces(lines[start])
+        var depth = 0
+        for i in start..<min(lines.count, start + 32) {
+            // A dedented line outside brackets before any `=`/`{`: abstract.
+            if i > start && depth <= 0 && leadingSpaces(lines[i]) <= base
+                && !lines[i].trimmingCharacters(in: .whitespaces).isEmpty { return i }
+            let bytes = Array(lines[i].utf8)
+            for (j, c) in bytes.enumerated() {
+                if c == 40 || c == 91 { depth += 1 } else if c == 41 || c == 93 { depth -= 1 }
+                guard depth == 0 else { continue }
+                if c == 123 { return nil }
+                guard c == 61 else { continue }
+                let previous = j > 0 ? bytes[j - 1] : 0, next = j + 1 < bytes.count ? bytes[j + 1] : 0
+                if next == 62 || next == 61 || [33, 60, 62, 61].contains(previous) { continue }
+                if bytes[(j + 1)...].first(where: { $0 != 32 && $0 != 9 }) == 123 { return nil }
+                var end = i + 1, open = 0
+                for k in start..<lines.count {
+                    let blank = lines[k].trimmingCharacters(in: .whitespaces).isEmpty
+                    if k > i && !blank && open <= 0 && leadingSpaces(lines[k]) <= base { break }
+                    if !blank { end = max(end, k + 1) }
+                    for b in lines[k].utf8 {
+                        if b == 40 || b == 91 || b == 123 { open += 1 } else if b == 41 || b == 93 || b == 125 { open -= 1 }
+                    }
+                }
+                return end
+            }
+        }
+        return nil
+    }
+
     private static func leadingSpaces(_ line: String) -> Int {
         var count = 0
         for ch in line {
@@ -190,13 +236,13 @@ public struct HeuristicParser: LanguageParser {
     // Regexes are immutable and safe to share. Recompiling them for every file
     // made both indexing and query-time slicing pay the same setup cost again.
     private static let cachedRules: [Language: [Rule]] = Dictionary(uniqueKeysWithValues:
-        [Language.swift, .python, .javascript, .typescript, .go, .rust, .java,
-         .kotlin, .c, .cpp, .ruby, .objectiveC, .unknown].map { ($0, makeRules(for: $0)) })
+        Language.allCases.map { ($0, makeRules(for: $0)) })
 
     private static func rules(for language: Language) -> [Rule] { cachedRules[language] ?? [] }
 
     static let boundValuePattern = rx(#"^\s*(?:(?:export|default|declare|public|private|protected|static|readonly|override|abstract)\s+)*(?:(?:const|let|var)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\??\s*:\s*[^=]+)?\s*="#)
     private static let typeAliasPattern = rx(#"^\s*(?:(?:export|declare)\s+)*type\s+([A-Za-z_$][A-Za-z0-9_$]*)\b"#)
+    private static let goImportSpec = rx(#"^\s*(?:[A-Za-z_.][A-Za-z0-9_]*\s+)?"([^"]+)""#)
     private static let swiftInitializerPattern = rx(#"^\s*(?:(?:public|private|fileprivate|internal|package|required|convenience|override|nonisolated)\s+)*(init)[?!]?\s*\("#)
 
     private static func mayContainInitializer(_ line: String) -> Bool {
@@ -233,19 +279,21 @@ public struct HeuristicParser: LanguageParser {
             ]
         case .go:
             return [
-                Rule(pattern: rx(#"^\s*import\s+(?:\w+\s+)?['""]([^'""]+)['""]"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*import\s+(?:[\w.]+\s+)?['""]([^'""]+)['""]"#), result: .importEdge),
                 Rule(pattern: rx(#"\btype\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
                 Rule(pattern: rx(#"\bfunc\s+(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function))
             ]
         case .rust:
             return [
-                Rule(pattern: rx(#"^\s*use\s+([A-Za-z_][A-Za-z0-9_:]*)"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?([A-Za-z_][A-Za-z0-9_:]*)"#), result: .importEdge),
+                // `mod x;` loads a file module; an inline `mod x { … }` does not.
+                Rule(pattern: rx(#"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"#), result: .importEdge),
                 Rule(pattern: rx(#"\b(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
                 Rule(pattern: rx(#"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function))
             ]
         case .java, .kotlin:
             return [
-                Rule(pattern: rx(#"^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*)"#), result: .importEdge),
                 Rule(pattern: rx(#"\b(?:class|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
                 Rule(pattern: rx(#"\bfun\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function))
             ]
@@ -274,6 +322,37 @@ public struct HeuristicParser: LanguageParser {
                 // Method: "- (ReturnType)name…" or "+ (ReturnType)name…".
                 Rule(pattern: rx(#"^\s*[-+]\s*\([^)]*\)\s*([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function)),
                 Rule(pattern: cFunctionPattern, result: .symbol(.function))
+            ]
+        case .csharp:
+            return [
+                Rule(pattern: rx(#"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z_][A-Za-z0-9_.]*)\s*;"#), result: .importEdge),
+                Rule(pattern: rx(#"\b(?:class|interface|struct|enum|record(?:\s+(?:struct|class))?)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
+                // A declaration needs a type or modifier before its name; calls,
+                // control flow and assignments do not match; `=> expr;` and
+                // one-line `{ … }` bodies do.
+                Rule(pattern: rx(#"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe|new|partial|readonly)\s+)*(?!(?:if|else|while|for|foreach|switch|return|using|lock|catch|throw|await|yield|var|case|when|do|fixed|new)\b)[A-Za-z_][A-Za-z0-9_<>,.?\[\]]*(?:<[^()]*>)?\??\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^()]*>)?\s*\((?:[^;]*$|.*\)\s*(?:=>|\{))"#), result: .symbol(.method))
+            ]
+        case .php:
+            return [
+                Rule(pattern: rx(#"^\s*use\s+(?:function\s+|const\s+)?\\?([A-Za-z_][A-Za-z0-9_\\]*)"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*(?:require|include)(?:_once)?\s*\(?\s*(?:__DIR__\s*\.\s*)?['"]([^'"]+)['"]"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
+                Rule(pattern: rx(#"\bfunction\s+&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\("#), result: .symbol(.function))
+            ]
+        case .dart:
+            return [
+                Rule(pattern: rx(#"^\s*(?:import|export|part)\s+['"]([^'"]+)['"]"#), result: .importEdge),
+                Rule(pattern: rx(#"^\s*(?:(?:abstract|base|final|interface|sealed|mixin)\s+)*(?:class|mixin|enum|extension|typedef)\s+(?!on\b)([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
+                Rule(pattern: rx(#"^\s*(?:(?:static|external|abstract)\s+)*(?:[A-Za-z_][A-Za-z0-9_<>?,.\[\]]*(?:<[^()]*>)?\??\s+)?get\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=>|\{|async)"#), result: .symbol(.function)),
+                // A return type (or `factory`) precedes the name, so plain calls
+                // such as `setState(() {` are not declarations.
+                Rule(pattern: rx(#"^\s*(?:(?:static|external|abstract)\s+)*(?:factory\s+|(?!(?:return|await|throw|new|else|case|yield|assert|if|for|while|switch|catch)\b)[A-Za-z_][A-Za-z0-9_<>?,.\[\]]*(?:<[^()]*>)?\??\s+(?:(?:set|operator)\s+)?)(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^()]*>)?\s*\((?:[^;]*$|.*\)\s*(?:async\s*)?(?:=>|\{))"#), result: .symbol(.function))
+            ]
+        case .scala:
+            return [
+                Rule(pattern: rx(#"^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)"#), result: .importEdge),
+                Rule(pattern: rx(#"\b(?:class|trait|object|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
+                Rule(pattern: rx(#"\bdef\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function))
             ]
         case .unknown:
             return []
