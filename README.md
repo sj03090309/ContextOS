@@ -98,11 +98,14 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 ```sh
 .build/release/contextos context "로그인 수정" --path /path/to/project
 .build/release/contextos watch /path/to/project
+.build/release/contextos usage --days 7
 .build/release/contextos --version
 .build/release/contextos-mcp --version
 .build/release/contextos contract
 .build/release/contextos-mcp --contract
 ```
+
+`usage`는 에이전트가 각 MCP 도구를 실제로 몇 번 불렀는지, `read_optimized`에 receipt를 돌려줬는지(반환율·일치율·생략된 본문 수)와 훅이 힌트를 넣은 횟수를 최근 N일 기준으로 보여 줍니다. 이 컴퓨터에 저장한 날짜·프로젝트·도구별 횟수만 읽으며, 요청 문장이나 파일 이름은 기록하지 않습니다([개인정보](docs/PRIVACY.md)).
 
 코어 로직은 `ContextOSCore`, 어댑터는 CLI `contextos`, stdio 서버 `contextos-mcp`, SwiftUI 앱 `ContextOSApp`입니다. `contextos-bench`는 합성 입력을 쓰는 개발용 벤치마크이며 앱 번들에 포함하지 않습니다.
 

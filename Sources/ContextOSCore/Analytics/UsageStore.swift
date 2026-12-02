@@ -199,7 +199,7 @@ public final class UsageStore {
             .appendingPathComponent("usage.sqlite")
     }
 
-    public init(path: String) throws {
+    public init(path: String, busyTimeoutMilliseconds: Int32 = 5000) throws {
         let databasePath = path == ":memory:" ? path : try PrivateUsageDatabase.prepare(path: path)
         guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else {
             let message = String(cString: sqlite3_errmsg(db))
@@ -209,9 +209,10 @@ public final class UsageStore {
         }
         // Every session's MCP server (plus the per-prompt hook, plus the menu-bar
         // app reading) writes/reads this one shared DB — wait for the lock rather
-        // than failing instantly when they overlap.
+        // than failing instantly when they overlap. A best-effort writer passes
+        // a shorter wait so it can give up instead of holding its caller.
         if path != ":memory:" {
-            try exec("PRAGMA busy_timeout=5000;")
+            try exec("PRAGMA busy_timeout=\(busyTimeoutMilliseconds);")
             try exec("PRAGMA journal_mode=WAL;")
         }
         try exec("""
@@ -251,6 +252,22 @@ public final class UsageStore {
             kind    TEXT NOT NULL,
             count   INTEGER NOT NULL,
             PRIMARY KEY (project, day, kind)
+        );
+        """)
+        // How often agents really call each tool and whether read_optimized got
+        // its receipt back. One counter row per local day/project/tool, never a
+        // row per call, so it grows with days and projects only; see
+        // `recordToolCall` for the retention.
+        try exec("""
+        CREATE TABLE IF NOT EXISTS tool_calls_daily (
+            day             TEXT NOT NULL,
+            project         TEXT NOT NULL,
+            tool            TEXT NOT NULL,
+            calls           INTEGER NOT NULL DEFAULT 0,
+            receipt_sent    INTEGER NOT NULL DEFAULT 0,
+            receipt_matched INTEGER NOT NULL DEFAULT 0,
+            bodies_elided   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, project, tool)
         );
         """)
     }
@@ -654,6 +671,89 @@ public final class UsageStore {
         while sqlite3_step(stmt) == SQLITE_ROW {
             out.append((String(cString: sqlite3_column_text(stmt, 0)),
                         Int(sqlite3_column_int64(stmt, 1))))
+        }
+        return out
+    }
+
+    // MARK: - Tool call counters
+
+    /// Days of counters kept, today included. Older days are dropped on write.
+    public static let toolCallRetentionDays = 365
+
+    /// Best-effort: open the default DB, count one call, close. Never throws,
+    /// and gives up after a short wait on a busy database instead of the usual
+    /// five seconds, because it runs right after a tool reply and inside the
+    /// per-prompt hook. A lost count is cheaper than a delayed agent.
+    public static func recordToolCall(_ call: ToolCallCount, maxWaitMilliseconds: Int32 = 200,
+                                      storePath: String = UsageStore.defaultURL().path) {
+        guard let store = try? UsageStore(path: storePath, busyTimeoutMilliseconds: maxWaitMilliseconds) else { return }
+        try? store.recordToolCall(call)
+    }
+
+    /// Add one call to its local day's counter row.
+    public func recordToolCall(_ call: ToolCallCount, at timestamp: Double = Date().timeIntervalSince1970) throws {
+        let day = TimeKeys.localDay(timestamp)
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, """
+            INSERT INTO tool_calls_daily (day, project, tool, calls, receipt_sent, receipt_matched, bodies_elided)
+            VALUES (?, ?, ?, 1, ?, ?, ?)
+            ON CONFLICT(day, project, tool) DO UPDATE SET
+                calls = calls + 1,
+                receipt_sent = receipt_sent + excluded.receipt_sent,
+                receipt_matched = receipt_matched + excluded.receipt_matched,
+                bodies_elided = bodies_elided + excluded.bodies_elided;
+            """, -1, &stmt, nil) == SQLITE_OK else {
+                throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, day)
+            bindText(stmt, 2, call.project)
+            bindText(stmt, 3, call.tool)
+            sqlite3_bind_int64(stmt, 4, call.receiptSent ? 1 : 0)
+            sqlite3_bind_int64(stmt, 5, call.receiptMatched ? 1 : 0)
+            sqlite3_bind_int64(stmt, 6, Int64(max(0, call.bodiesElided)))
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+            }
+            // Day keys are zero-padded, so lexical ordering is chronological and
+            // this is a primary-key range delete that normally removes nothing.
+            var prune: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "DELETE FROM tool_calls_daily WHERE day <= date(?, '-' || ? || ' days');",
+                                     -1, &prune, nil) == SQLITE_OK else {
+                throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(prune) }
+            bindText(prune, 1, day)
+            sqlite3_bind_int64(prune, 2, Int64(Self.toolCallRetentionDays))
+            guard sqlite3_step(prune) == SQLITE_DONE else {
+                throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Counters per tool, summed over every project, for local days on or after
+    /// `day` (`yyyy-MM-dd`). A tool that was never called is absent.
+    public func toolCallTotals(since day: String) throws -> [String: ToolCallTotals] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, """
+        SELECT tool, SUM(calls), SUM(receipt_sent), SUM(receipt_matched), SUM(bodies_elided)
+        FROM tool_calls_daily WHERE day >= ? GROUP BY tool;
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, day)
+        var out: [String: ToolCallTotals] = [:]
+        while try checkedRow(stmt) {
+            out[String(cString: sqlite3_column_text(stmt, 0))] = ToolCallTotals(
+                calls: Int(sqlite3_column_int64(stmt, 1)),
+                receiptSent: Int(sqlite3_column_int64(stmt, 2)),
+                receiptMatched: Int(sqlite3_column_int64(stmt, 3)),
+                bodiesElided: Int(sqlite3_column_int64(stmt, 4)))
         }
         return out
     }

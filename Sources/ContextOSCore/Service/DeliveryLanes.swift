@@ -22,14 +22,16 @@ public final class DeliveryLanes: @unchecked Sendable {
     }
 
     /// The history to deliver against, and the receipt that continues it.
+    /// `continued` is true only when the supplied receipt named a live history
+    /// for this model, so bodies delivered earlier can be elided.
     public func resolve(receipt: String?, model: String?, fresh: Bool = false,
-                        now: Date = Date()) -> (receipt: String, memory: SessionMemory) {
+                        now: Date = Date()) -> (receipt: String, memory: SessionMemory, continued: Bool) {
         lock.lock(); defer { lock.unlock() }
         lanes = lanes.filter { let age = now.timeIntervalSince($0.value.used); return age >= 0 && age <= ttl }
         if !fresh, let receipt, var lane = lanes[receipt], lane.model == model {
             lane.used = now
             lanes[receipt] = lane
-            return (receipt, lane.memory)
+            return (receipt, lane.memory, true)
         }
         if lanes.count >= limit, let oldest = lanes.min(by: { $0.value.used < $1.value.used })?.key {
             lanes.removeValue(forKey: oldest)
@@ -38,7 +40,7 @@ public final class DeliveryLanes: @unchecked Sendable {
         while lanes[id] != nil { id = Self.newReceipt() }
         let lane = Lane(memory: SessionMemory(ttl: ttl), model: model, used: now)
         lanes[id] = lane
-        return (id, lane.memory)
+        return (id, lane.memory, false)
     }
 
     public var count: Int {

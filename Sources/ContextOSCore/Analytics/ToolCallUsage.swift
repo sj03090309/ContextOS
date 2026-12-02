@@ -1,0 +1,107 @@
+import Foundation
+
+/// What one handled tool call adds to the daily counters: the tool, the project
+/// root and the receipt figures. Deliberately no query text and no file names.
+public struct ToolCallCount: Sendable, Equatable {
+    /// Row for a hint injected by the Claude Code prompt hook. Not an MCP tool;
+    /// kept beside them so injected hints can be compared with real calls.
+    public static let promptHook = "prompt_hook"
+
+    public var tool: String
+    public var project: String
+    /// The call passed a `receipt` argument.
+    public var receiptSent: Bool
+    /// That receipt continued a live delivery history (same model, not expired,
+    /// not `fresh`).
+    public var receiptMatched: Bool
+    /// Bodies elided in this call because that history already held them.
+    public var bodiesElided: Int
+
+    public init(tool: String, project: String, receiptSent: Bool = false,
+                receiptMatched: Bool = false, bodiesElided: Int = 0) {
+        self.tool = tool
+        self.project = project
+        self.receiptSent = receiptSent
+        self.receiptMatched = receiptMatched
+        self.bodiesElided = bodiesElided
+    }
+}
+
+/// One tool's counters summed over a period and every project.
+public struct ToolCallTotals: Sendable, Equatable {
+    public var calls: Int
+    public var receiptSent: Int
+    public var receiptMatched: Int
+    public var bodiesElided: Int
+
+    public init(calls: Int = 0, receiptSent: Int = 0, receiptMatched: Int = 0, bodiesElided: Int = 0) {
+        self.calls = calls
+        self.receiptSent = receiptSent
+        self.receiptMatched = receiptMatched
+        self.bodiesElided = bodiesElided
+    }
+}
+
+/// The summary `contextos usage` prints.
+public enum ToolCallReport {
+
+    /// First and last local day keys of a period of `days` days ending today.
+    public static func period(days: Int, now: Date = Date(),
+                              calendar: Calendar = .current) -> (firstDay: String, lastDay: String) {
+        let today = calendar.startOfDay(for: now)
+        let first = calendar.date(byAdding: .day, value: -(max(1, days) - 1), to: today) ?? today
+        return (TimeKeys.localDay(first.timeIntervalSince1970, timeZone: calendar.timeZone),
+                TimeKeys.localDay(now.timeIntervalSince1970, timeZone: calendar.timeZone))
+    }
+
+    public static func text(totals: [String: ToolCallTotals], days: Int,
+                            firstDay: String, lastDay: String) -> String {
+        let tools = MCPToolContract.all.compactMap { $0["name"] as? String }
+        let hints = totals[ToolCallCount.promptHook]?.calls ?? 0
+        let reads = totals["read_optimized"] ?? ToolCallTotals()
+        let toolCalls = totals.filter { $0.key != ToolCallCount.promptHook }.values.reduce(0) { $0 + $1.calls }
+
+        var lines = [days <= 1 ? "ContextOS 도구 호출 기록 · 오늘 (\(lastDay))"
+                               : "ContextOS 도구 호출 기록 · 최근 \(days)일 (\(firstDay) ~ \(lastDay))",
+                     "", "도구별 호출"]
+        for tool in tools { lines.append("  \(tool): \(totals[tool]?.calls ?? 0)회") }
+        // Rows written by another version whose tool is not in this catalogue.
+        for tool in totals.keys.sorted() where tool != ToolCallCount.promptHook && !tools.contains(tool) {
+            lines.append("  \(tool): \(totals[tool]?.calls ?? 0)회")
+        }
+        lines.append("  프롬프트 힌트 주입(\(ToolCallCount.promptHook)): \(hints)회")
+
+        if reads.calls > 0 {
+            lines += ["", "read_optimized receipt",
+                      "  반환율: \(percent(reads.receiptSent, of: reads.calls)) (\(reads.calls)회 중 \(reads.receiptSent)회)"]
+            lines.append(reads.receiptSent > 0
+                ? "  일치율: \(percent(reads.receiptMatched, of: reads.receiptSent)) (돌려준 \(reads.receiptSent)회 중 \(reads.receiptMatched)회)"
+                : "  일치율: 해당 없음 (돌려준 receipt 없음)")
+            lines += ["  생략된 본문: \(reads.bodiesElided)개",
+                      "  참고: 대화의 첫 호출에는 돌려줄 receipt가 없어서 반환율은 100%가 될 수 없습니다."]
+        }
+
+        let meaning: String
+        if toolCalls == 0 && hints == 0 {
+            meaning = "이 기간에 기록된 호출이 없습니다. 에이전트가 ContextOS 도구를 부르지 않았거나, 호출을 세는 버전으로 바뀐 뒤 아직 호출이 없었습니다."
+        } else if reads.calls == 0 {
+            meaning = hints > 0
+                ? "힌트는 \(hints)번 넣었지만 read_optimized 호출은 없었습니다. 에이전트가 힌트를 보고도 본문 도구를 부르지 않았다는 뜻입니다."
+                : "read_optimized 호출이 없어서 receipt로 생략된 본문도 없습니다."
+        } else if reads.receiptSent == 0 {
+            meaning = "receipt를 돌려준 호출이 한 번도 없어서 중복 생략 효과가 없었습니다."
+        } else if reads.receiptMatched == 0 {
+            meaning = "receipt는 \(reads.receiptSent)번 돌아왔지만 살아 있는 전달 기록과 맞은 적이 없어서(만료, 모델 변경, 서버 재시작 등) 중복 생략 효과가 없었습니다."
+        } else if reads.bodiesElided == 0 {
+            meaning = "receipt는 \(reads.receiptMatched)번 맞았지만 이미 받은 본문을 다시 요청한 적이 없어서 생략된 본문은 없습니다."
+        } else {
+            meaning = "receipt가 맞은 호출 \(reads.receiptMatched)번에서 이미 보낸 본문 \(reads.bodiesElided)개를 다시 보내지 않았습니다."
+        }
+        lines += ["", "해석: " + meaning]
+        return lines.joined(separator: "\n")
+    }
+
+    private static func percent(_ part: Int, of whole: Int) -> String {
+        whole > 0 ? "\(Int((Double(part) / Double(whole) * 100).rounded()))%" : "해당 없음"
+    }
+}
