@@ -42,7 +42,7 @@ struct SlidingSegments<Option: Hashable>: View {
                 let isOn = option == selection
                 Button {
                     guard selection != option else { return }
-                    withAnimation(PanelMotion.response(reduced: reduced)) { selection = option }
+                    withAnimation(PanelMotion.rubber(reduced: reduced)) { selection = option }
                 } label: {
                     Text(label(option))
                         .font(.system(size: 11.5, weight: isOn ? .semibold : .medium))

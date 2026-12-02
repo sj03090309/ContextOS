@@ -5,6 +5,7 @@ import ContextOSUsage
 /// The popover's first page: today's usage as a sentence, three rows that lead
 /// somewhere, and the last seven days.
 struct PopoverHome: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
     let workTime: WorkTimeController
@@ -20,9 +21,9 @@ struct PopoverHome: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-                hero
-                rows
-                week
+                hero.panelEntrance(0)
+                rows.panelEntrance(1)
+                week.panelEntrance(2)
                 updated
             }
             .padding(.horizontal, 12)
@@ -52,6 +53,7 @@ struct PopoverHome: View {
                 Text(headline)
                     .font(.system(size: compact ? 22 : 26, weight: .bold)).tracking(-0.5).monospacedDigit()
                     .multilineTextAlignment(.leading).lineLimit(2).minimumScaleFactor(0.7)
+                    .rollingFigure(headline, reduced: reduced)
                 if !collecting {
                     Text("설정에서 켤 수 있어요. 로그에는 대화와 도구 출력이 포함될 수 있어요.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -218,34 +220,47 @@ private struct PopoverDevelopmentRow: View {
 }
 
 private struct PopoverWeekBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let days: [TodayDashboardData.Day]
     let height: CGFloat
+    @State private var grown = false
+    private static let weekdays = ["일", "월", "화", "수", "목", "금", "토"]
 
     var body: some View {
         let top = max(1, days.compactMap(\.total).max() ?? 1)
         HStack(alignment: .bottom, spacing: 8) {
-            ForEach(days) { day in
-                let today = Calendar.current.isDateInToday(day.date)
-                let weekday = Calendar.current.component(.weekday, from: day.date)
-                let label = today ? "오늘" : ["일", "월", "화", "수", "목", "금", "토"][(weekday - 1) % 7]
-                let total = day.total ?? 0
-                let spoken = day.total == nil ? "기록 없음" : TodayDashboardData.tokens(day.total) + " 토큰"
-                VStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(today ? Brand.accent : Brand.accent.opacity(0.14))
-                        .frame(maxWidth: 26)
-                        .frame(height: total > 0 ? max(5, height * CGFloat(Double(total) / Double(top))) : 2)
-                    Text(label).font(.system(size: 10.5, weight: today ? .semibold : .regular))
-                        .foregroundStyle(today ? Color.primary : .secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .help("\(day.date.formatted(date: .abbreviated, time: .omitted)) · \(spoken)")
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(day.date.formatted(date: .abbreviated, time: .omitted))
-                .accessibilityValue(spoken)
+            ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
+                bar(day, top: top, index: index)
             }
         }
         .frame(height: height + 19, alignment: .bottom)
+        .onAppear { grown = true }
+    }
+
+    private func bar(_ day: TodayDashboardData.Day, top: Int64, index: Int) -> some View {
+        let calendar = Calendar.current
+        let today = calendar.isDateInToday(day.date)
+        let label = today ? "오늘" : Self.weekdays[(calendar.component(.weekday, from: day.date) - 1) % 7]
+        let total = day.total ?? 0
+        let target = total > 0 ? max(5, height * CGFloat(Double(total) / Double(top))) : 2
+        let date = day.date.formatted(date: .abbreviated, time: .omitted)
+        let spoken = day.total == nil ? "기록 없음" : TodayDashboardData.tokens(day.total) + " 토큰"
+        return VStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(today ? Brand.accent : Brand.accent.opacity(0.14))
+                .frame(maxWidth: 26)
+                .frame(height: target)
+                .scaleEffect(y: grown || reduced ? 1 : 0.05, anchor: .bottom)
+                .animation(PanelMotion.growth(reduced: reduced, index: index), value: grown)
+                .animation(PanelMotion.meter(reduced: reduced), value: target)
+            Text(label).font(.system(size: 10.5, weight: today ? .semibold : .regular))
+                .foregroundStyle(today ? Color.primary : .secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .help("\(date) · \(spoken)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(date)
+        .accessibilityValue(spoken)
     }
 }
 
@@ -254,6 +269,7 @@ struct PanelDock: View {
     @EnvironmentObject private var ui: DashboardUIState
     @Environment(\.accessibilityReduceMotion) private var reduced
     @FocusState private var focused: DashboardUIState.Page?
+    @Namespace private var highlight
 
     private static let items: [(page: DashboardUIState.Page, title: String, symbol: String)] = [
         (.overview, "홈", "house.fill"), (.usage, "사용량", "chart.bar.fill"), (.time, "시간", "clock.fill")]
@@ -281,7 +297,8 @@ struct PanelDock: View {
                     .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .animation(PanelMotion.navigation(reduced: reduced), value: ui.page)
+        .animation(PanelMotion.rubber(reduced: reduced), value: ui.page)
+        .animation(PanelMotion.rubber(reduced: reduced), value: ui.showSettings)
         .onMoveCommand { direction in
             let pages = DashboardUIState.Page.primary
             guard let current = pages.firstIndex(of: ui.page) else { return }
@@ -303,7 +320,13 @@ struct PanelDock: View {
             // Secondary text fades into the glass; keep inactive tabs readable.
             .foregroundStyle(selected ? Brand.accent : Color.primary.opacity(0.72))
             .frame(maxWidth: .infinity, minHeight: 40)
-            .background(selected ? Brand.surface : .clear, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .fill(Brand.surface)
+                        .matchedGeometryEffect(id: "dock-highlight", in: highlight)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(PanelPressStyle())

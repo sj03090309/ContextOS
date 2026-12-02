@@ -52,6 +52,51 @@ enum PanelMotion {
     static func overlay(reduced: Bool) -> AnyTransition {
         reduced ? .identity : .opacity.combined(with: .offset(y: 4))
     }
+    /// A selection highlight that overshoots a little and lands (rubber dock).
+    static func rubber(reduced: Bool) -> Animation? {
+        reduced ? nil : .spring(response: 0.42, dampingFraction: 0.64)
+    }
+    /// Figures rolling to a new value.
+    static func roll(reduced: Bool) -> Animation? {
+        reduced ? nil : .spring(response: 0.5, dampingFraction: 0.9)
+    }
+    /// Bars that resize when their data changes (storage meter).
+    static func meter(reduced: Bool) -> Animation? {
+        reduced ? nil : .spring(response: 0.6, dampingFraction: 0.84)
+    }
+    /// One-shot growth on appearance, staggered from the leading item.
+    static func growth(reduced: Bool, index: Int) -> Animation? {
+        reduced ? nil : .spring(response: 0.55, dampingFraction: 0.74).delay(Double(index) * 0.035)
+    }
+}
+
+/// Fades a block up into place once, after the ones before it.
+struct PanelEntrance: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let index: Int
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        let visible = shown || reduced
+        content
+            .opacity(visible ? 1 : 0)
+            .offset(y: visible ? 0 : 10)
+            .onAppear {
+                guard !shown else { return }
+                if reduced { shown = true; return }
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.82).delay(Double(index) * 0.05)) { shown = true }
+            }
+    }
+}
+
+extension View {
+    func panelEntrance(_ index: Int) -> some View { modifier(PanelEntrance(index: index)) }
+
+    /// Digits roll instead of cutting to the new text.
+    func rollingFigure<Value: Equatable>(_ value: Value, reduced: Bool) -> some View {
+        contentTransition(reduced ? .identity : .numericText())
+            .animation(PanelMotion.roll(reduced: reduced), value: value)
+    }
 }
 
 struct PanelPressStyle: ButtonStyle {
@@ -59,9 +104,12 @@ struct PanelPressStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(!isEnabled ? 0.42 : configuration.isPressed ? 0.76 : 1)
-            .scaleEffect(isEnabled && configuration.isPressed && !reduced ? 0.985 : 1)
-            .animation(PanelMotion.feedback(reduced: reduced), value: configuration.isPressed)
+            .opacity(!isEnabled ? 0.42 : configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(isEnabled && configuration.isPressed && !reduced ? 0.97 : 1)
+            // Sink quickly, then spring back with a small bounce.
+            .animation(reduced ? nil : configuration.isPressed ? .easeOut(duration: 0.1)
+                       : .spring(response: 0.32, dampingFraction: 0.55),
+                       value: configuration.isPressed)
     }
 }
 
