@@ -197,14 +197,28 @@ public struct ObservedSession: Sendable, Equatable, Identifiable {
     }
 }
 
+/// App-only seven-day totals, filled by the same pass as the widget's daily
+/// totals so a chart and its headline figure can never disagree.
+public struct WeekUsage: Sendable, Equatable {
+    /// local day start → provider → tokens
+    public var agentDays: [Date: [String: Int64]]
+    /// project folder name → provider → tokens
+    public var projects: [String: [String: Int64]]
+    public init(agentDays: [Date: [String: Int64]] = [:], projects: [String: [String: Int64]] = [:]) {
+        self.agentDays = agentDays; self.projects = projects
+    }
+}
+
 public struct ConcurrentUsageSnapshot: Sendable, Equatable {
     public var widget: WidgetUsageSnapshot
     public var sessions: [ObservedSession]
     public var aiExecution: AIExecutionSummary
     /// Complete app-only model totals. Widget rankings remain a top-three view.
     public var todayModels: [TodayModelUsage]
-    public init(widget: WidgetUsageSnapshot = .init(), sessions: [ObservedSession] = [], aiExecution: AIExecutionSummary = .init(), todayModels: [TodayModelUsage] = []) {
+    public var week: WeekUsage
+    public init(widget: WidgetUsageSnapshot = .init(), sessions: [ObservedSession] = [], aiExecution: AIExecutionSummary = .init(), todayModels: [TodayModelUsage] = [], week: WeekUsage = .init()) {
         self.widget = widget; self.sessions = sessions; self.aiExecution = aiExecution; self.todayModels = todayModels
+        self.week = week
     }
 }
 
