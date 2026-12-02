@@ -263,8 +263,11 @@ public struct ConnectionManager: Sendable {
             guard try !editor.hasChildSections,
                   try editor.ownedSection().map({ Data($0.utf8) }) == mutation.after else { throw SettingsSafetyError.conflict("config.toml") }
         case .instruction:
+            // A block the user removed whole is not an edit to keep (disconnect
+            // accepts it too); reconnecting adds it back, shown in the preview.
             let text = try SettingsTransaction.text(data, file: mutation.file)
-            guard try Self.instructionRange(text).map({ Data(text[$0].utf8) }) == mutation.after else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
+            let current = try Self.instructionRange(text).map { Data(text[$0].utf8) }
+            guard current == nil || current == mutation.after else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
         case .hook:
             var editor = try JSONSettingsEditor(data, file: "settings.json")
             try Self.updateHooks(&editor, event: mutation.path.last!, insert: mutation.after, expected: mutation.after)
