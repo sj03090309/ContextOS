@@ -160,6 +160,15 @@ struct MainDashboardTests {
         #expect(TodayDashboardData.tokens(nil) == "—" && TodayDashboardData.tokens(0) == "0")
     }
 
+    @Test func comparisonSentenceNeverInventsAYesterday() {
+        #expect(TodayDashboardData.comparisonSentence(today: 126, yesterday: 100) == "어제 전체보다 26% 많아요")
+        #expect(TodayDashboardData.comparisonSentence(today: 50, yesterday: 100) == "어제 전체보다 50% 적어요")
+        #expect(TodayDashboardData.comparisonSentence(today: 100, yesterday: 100) == "어제 전체와 비슷해요")
+        #expect(TodayDashboardData.comparisonSentence(today: .max, yesterday: 1) == "어제 전체보다 훨씬 많아요")
+        #expect(TodayDashboardData.comparisonSentence(today: 1, yesterday: nil) == "어제와 비교할 기록이 없어요")
+        #expect(TodayDashboardData.comparisonSentence(today: 1, yesterday: 0) == "어제는 기록이 0이었어요")
+    }
+
     @Test func todayProjectsRankAndFoldTheRest() {
         let projects: [String: [String: Int64]] = [
             "a": ["Codex": 60], "b": ["Claude Code": 20], "c": ["Codex": 10],

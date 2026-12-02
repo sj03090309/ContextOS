@@ -41,8 +41,7 @@ struct DevelopmentTimeCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(Brand.accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+        .dashboardCard(radius: 22, padding: 18)
         .help("지원 IDE의 활동으로 추정한 오늘의 개발 시간이에요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
         .accessibilityElement(children: .combine)
     }
@@ -111,7 +110,7 @@ struct EditorUsageCard: View {
                     }.accessibilityElement(children: .combine)
                 }
             }
-        }.dashboardCard(radius: 16, padding: 16)
+        }.dashboardCard(radius: 22, padding: 16)
     }
 }
 

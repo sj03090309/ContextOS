@@ -86,6 +86,17 @@ enum TodayDashboardData {
         return String(label[..<separator.lowerBound])
     }
 
+    /// Yesterday is a whole day, and the wording says so.
+    static func comparisonSentence(today: Int64?, yesterday: Int64?) -> String {
+        guard let today, let yesterday else { return "어제와 비교할 기록이 없어요" }
+        guard yesterday > 0 else { return today == 0 ? "어제와 같아요" : "어제는 기록이 0이었어요" }
+        let percent = (Double(today) / Double(yesterday) - 1) * 100
+        if percent > 999 { return "어제 전체보다 훨씬 많아요" }
+        let rounded = Int(percent.rounded())
+        if rounded == 0 { return "어제 전체와 비슷해요" }
+        return "어제 전체보다 \(abs(rounded))% \(rounded > 0 ? "많아요" : "적어요")"
+    }
+
     /// Nothing has ever been recorded here. A snapshot still loading is not this.
     static func isFirstRun(collection: Bool, fresh: Bool, snapshot: WidgetUsageSnapshot,
                            savingsKnown: Bool, optimizations: Int) -> Bool {
@@ -120,12 +131,7 @@ struct TodayDashboard: View {
             } else {
                 TodayStatusBanner(live: model.live, mascot: settings, sessions: model.concurrentUsage.sessions,
                                   collecting: collecting, hidePrivateDetails: ui.hidePrivateDetails)
-                HStack(alignment: .top, spacing: 10) {
-                    usageCard
-                    TodayDevelopmentCard(model: workTime)
-                    savingsCard
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                usageCard
                 if !collecting {
                     enableLogsCard
                 } else if !fresh {
@@ -149,33 +155,43 @@ struct TodayDashboard: View {
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) { content() }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .dashboardCard(radius: 12, padding: 13)
+            .dashboardCard(radius: 22, padding: 18)
     }
 
     // MARK: Figures
 
     private var usageCard: some View {
         let today = MainDashboardEvidence.tokenTotal(usage, collection: collecting, fresh: model.hasFreshConcurrentUsage())
+        let sentence: String = !collecting ? "로그 집계가 꺼져 있어요"
+            : !fresh ? "집계를 확인하고 있어요"
+            : today.map { "오늘 \(TodayDashboardData.tokens($0)) 토큰 썼어요" } ?? "아직 오늘 기록이 없어요"
         return card {
-            Text("AI 사용량").font(.subheadline).foregroundStyle(.secondary)
-            TodayFigure(text: TodayDashboardData.tokens(today), known: today != nil)
-            if !collecting {
-                note("로그 집계 꺼짐")
-            } else if !fresh {
-                note("최신 집계 확인 중")
-            } else {
-                note(reading ? "집계 중 · 더 늘 수 있어요" : usage.comparison)
-                if usage.health != "로컬 기록 집계" {
-                    Button { showCollection = true } label: {
-                        Label(usage.health, systemImage: "info.circle").font(.caption)
+            Text(Date().formatted(date: .complete, time: .omitted)).font(.subheadline).foregroundStyle(.secondary)
+            Text(sentence)
+                .font(.system(size: 28, weight: .bold)).tracking(-0.5).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
+            if fresh {
+                HStack(spacing: 10) {
+                    note(reading ? "집계 중 · 더 늘 수 있어요"
+                         : TodayDashboardData.comparisonSentence(today: usage.today, yesterday: usage.yesterday))
+                    if usage.health != "로컬 기록 집계" {
+                        Button { showCollection = true } label: {
+                            Label(usage.health, systemImage: "info.circle").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(usage.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
+                        .popover(isPresented: $showCollection, arrowEdge: .bottom) { collectionDetail }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(usage.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
-                    .popover(isPresented: $showCollection, arrowEdge: .bottom) { collectionDetail }
                 }
             }
+            HStack(alignment: .top, spacing: 8) {
+                savingsTile
+                TodayDevelopmentCard(model: workTime)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 6)
         }
-        .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
     }
 
     private var collectionDetail: some View {
@@ -192,22 +208,17 @@ struct TodayDashboard: View {
         .padding(14).frame(width: 300, alignment: .leading)
     }
 
-    private var savingsCard: some View {
-        card {
-            HStack {
-                Text("덜 전달한 토큰").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 2)
-                Text("추정").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 5).padding(.vertical, 1)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.2)))
-                    .fixedSize()
-            }
+    private var savingsTile: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("덜 전달한 토큰 · 추정").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                .minimumScaleFactor(0.8)
             TodayFigure(text: hasOptimizations ? TokenEstimator.korean(model.todaySaved) : "—",
                         known: hasOptimizations, color: Brand.positive)
             note(model.savingsStatus ?? (hasOptimizations
                  ? "누적 \(TokenEstimator.korean(model.totalSaved)) · \(model.queryCount.formatted())회" : "최적화 기록 없음"))
             note("청구액 아님")
         }
+        .todayTile()
         .help("ContextOS가 선택한 컨텍스트와 전체 파일 크기를 비교한 추정치예요.")
     }
 
@@ -220,11 +231,12 @@ struct TodayDashboard: View {
     private var projectsCard: some View {
         let shares = TodayDashboardData.projects(model.concurrentUsage.week)
         return card {
-            heading("프로젝트", trailing: "7일")
+            heading("어디에 썼는지", trailing: "7일")
             if shares.rows.isEmpty { note("확인 가능한 프로젝트 기록이 없어요") }
             ForEach(Array(shares.rows.enumerated()), id: \.element.id) { index, project in
-                TodayShareRow(name: ui.hidePrivateDetails ? "프로젝트 \(index + 1)" : project.name,
-                              value: "\(project.percent)%",
+                TodayShareRow(rank: index + 1,
+                              name: ui.hidePrivateDetails ? "프로젝트 \(index + 1)" : project.name,
+                              value: project.percent == 0 ? "<1%" : "\(project.percent)%",
                               parts: [(project.claude, Brand.claude), (project.codex, Brand.codex)],
                               fraction: Double(project.percent) / 100,
                               spoken: "Claude \(TodayDashboardData.tokens(project.claude)), Codex \(TodayDashboardData.tokens(project.codex))")
@@ -344,6 +356,15 @@ struct TodayDashboard: View {
     }
 }
 
+private extension View {
+    /// A quieter block inside a card.
+    func todayTile() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(13)
+            .background(Brand.soft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
 private struct TodayFigure: View {
     let text: String
     let known: Bool
@@ -388,7 +409,7 @@ private struct TodayStatusBanner: View {
                     ForEach(others, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 }
             }
-            .dashboardCard(radius: 12, padding: 12)
+            .dashboardCard(radius: 22, padding: 16)
         }
         .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverOpened)) {
             if $0.object as? DashboardSurface == .window { hidden = false }
@@ -427,8 +448,7 @@ private struct TodayDevelopmentCard: View {
                 Button("기록 켜기") { model.setForegroundEnabled(true) }.controlSize(.small)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .dashboardCard(radius: 12, padding: 13)
+        .todayTile()
         .help("IDE에서 활동한 시간을 추정해요. 5분간 입력이 없거나 잠금·절전 중이면 쉬어요. 입력 내용과 문서 제목은 읽지 않아요.")
     }
 }
@@ -444,9 +464,9 @@ private struct TodayWeekChart: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("최근 7일").font(.headline).accessibilityAddTraits(.isHeader)
                     Text(TodayDashboardData.headline(days, reading: reading) ?? "확인 가능한 기록이 없어요")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("최근 7일").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 legend("Claude", Brand.claude)
@@ -457,7 +477,7 @@ private struct TodayWeekChart: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .dashboardCard(radius: 12, padding: 13)
+        .dashboardCard(radius: 22, padding: 18)
     }
 
     private func legend(_ name: String, _ color: Color) -> some View {
@@ -485,8 +505,8 @@ private struct TodayWeekChart: View {
                 if height - claude > 0 { Rectangle().fill(Brand.codex).frame(height: height - claude) }
                 if claude > 0 { Rectangle().fill(Brand.claude).frame(height: claude) }
             }
-            .frame(maxWidth: 40)
-            Divider()
+            .frame(maxWidth: 30)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(label).font(.caption2).foregroundStyle(isToday ? Color.primary : .secondary)
         }
         .frame(maxWidth: .infinity)
@@ -498,6 +518,7 @@ private struct TodayWeekChart: View {
 }
 
 private struct TodayShareRow: View {
+    var rank: Int? = nil
     let name: String
     let value: String
     let parts: [(Int64, Color)]
@@ -506,6 +527,21 @@ private struct TodayShareRow: View {
     let spoken: String
 
     var body: some View {
+        HStack(spacing: 10) {
+            if let rank {
+                Text("\(rank)").font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            bars
+        }
+        .help(spoken)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue("\(value), \(spoken)")
+    }
+
+    private var bars: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
@@ -522,9 +558,5 @@ private struct TodayShareRow: View {
             }
             .frame(height: 5)
         }
-        .help(spoken)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
-        .accessibilityValue("\(value), \(spoken)")
     }
 }

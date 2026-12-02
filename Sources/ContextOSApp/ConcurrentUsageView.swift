@@ -33,7 +33,7 @@ struct UsageOverviewCard: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(UsageNumbers.compact(data.today))
+                Text(TodayDashboardData.tokens(data.today))
                     .font(.system(size: 31, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -53,9 +53,7 @@ struct UsageOverviewCard: View {
             TodayModelsList(models: snapshot.todayModels, expanded: $expanded)
             if data.isSample { Text("검증용 예시 · 실제 사용량이 아닙니다").font(.system(size: 9)).foregroundStyle(Brand.caution) }
         }
-        .padding(13)
-        .background(Brand.accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 17))
-        .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Brand.accent.opacity(0.09), lineWidth: 1))
+        .dashboardCard(radius: 22, padding: 16)
     }
 }
 
@@ -84,7 +82,7 @@ struct TodayModelsList: View {
                     withAnimation(PanelMotion.response(reduced: reduced)) { expanded.toggle() }
                 } label: {
                     HStack {
-                        Text(expanded ? "접기" : "추가 \(preview.hiddenCount)항목 · \(UsageNumbers.compact(preview.hiddenTokens)) 토큰")
+                        Text(expanded ? "접기" : "추가 \(preview.hiddenCount)항목 · \(TodayDashboardData.tokens(preview.hiddenTokens)) 토큰")
                         Spacer()
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     }.font(.system(size: 9.5)).foregroundStyle(.secondary).contentShape(Rectangle())
@@ -96,7 +94,7 @@ struct TodayModelsList: View {
         HStack(spacing: 8) {
             Text(model.key.provider + " · " + model.key.model).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
-            Text(UsageNumbers.compact(model.tokens)).monospacedDigit().fixedSize()
+            Text(TodayDashboardData.tokens(model.tokens)).monospacedDigit().fixedSize()
         }.font(.system(size: 10.5)).help(model.key.provider + " · " + model.key.model)
     }
 }
@@ -157,7 +155,7 @@ struct ModelSessionsDisclosure: View {
                             HStack {
                                 Text("세션 \(index + 1) · " + session.state.label).lineLimit(1)
                                 Spacer()
-                                Text(UsageNumbers.compact(session.todayTokens)).monospacedDigit()
+                                Text(TodayDashboardData.tokens(session.todayTokens)).monospacedDigit()
                             }.font(.system(size: 9.5))
                         }
                     }
