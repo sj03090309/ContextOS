@@ -25,8 +25,18 @@ class Usage(ctypes.Structure):
         "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten"]]
 
 
+class Timebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
 LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
 LIBPROC.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+# The kernel reports process times in Mach time units, not nanoseconds: one
+# unit is 125/3 ns on Apple silicon. Reports written before 2026-12-03 read
+# them as nanoseconds, so their CPU figures there are about 41.7 times too low.
+_TIMEBASE = Timebase()
+ctypes.CDLL("/usr/lib/libSystem.B.dylib").mach_timebase_info(ctypes.byref(_TIMEBASE))
+NANOSECONDS_PER_TICK = _TIMEBASE.numer / _TIMEBASE.denom
 
 
 def usage(pid):
@@ -88,7 +98,7 @@ def run(binary, seconds):
                     samples.append({"second": i + 1, "physical_footprint_bytes": current["phys_footprint"]})
                 elapsed = time.monotonic() - start
                 last = usage(process.pid)
-                cpu_ns = last["user_time"] + last["system_time"] - first["user_time"] - first["system_time"]
+                cpu_ns = (last["user_time"] + last["system_time"] - first["user_time"] - first["system_time"]) * NANOSECONDS_PER_TICK
                 with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
                     final_cache_size = db.execute("SELECT MAX(size) FROM session_cache").fetchone()[0]
                 assert final_cache_size > initial_cache_size, "App did not collect the appended workload"
