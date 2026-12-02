@@ -12,7 +12,7 @@ Windows용은 **빌드 준비 단계**입니다. 같은 Swift 순수 로직·CLI
 
 - 파일·심볼·import 관계를 프로젝트별 SQLite에 인덱싱하고 변경 파일만 재파싱합니다. 쿼리마다 크기·수정 시간뿐 아니라 파일 식별자·변경 시간도 확인해, 수정 시간을 보존한 파일 복원·교체를 반영합니다.
 - 파일명·심볼·경로·import의 어휘 매칭, IDF, import 그래프와 선택적 Git 신호로 관련 파일을 고릅니다. 규칙 기반 휴리스틱이며 정확도나 작업 성공을 보장하는 판정은 아닙니다.
-- 함수 단위 슬라이싱, 예산에 맞는 주변 심볼 목차, MCP 세션 안의 중복 전달 제거를 제공합니다. `fresh=true`로 다시 받을 수 있습니다.
+- 함수 단위 슬라이싱, 예산에 맞는 주변 심볼 목차, 같은 대화 안의 중복 전달 제거를 제공합니다. 중복 생략은 직전 응답의 `receipt`를 돌려준 호출에만 적용되므로, 같은 MCP 연결을 쓰는 서브에이전트나 `/clear`·압축 뒤의 대화는 본문을 다시 받습니다. `fresh=true`는 receipt를 무시하고 모두 다시 보냅니다.
 - `.env`, 자격증명·개인 키 파일 등은 기본 제외합니다. 중첩 `.gitignore`를 적용하고 심볼릭 링크·루트 밖 본문 읽기를 제한합니다. 허용된 소스에 하드코딩한 비밀을 완전히 탐지하지는 못합니다.
 - Claude Code·Codex 연결/해제/복구는 미리보기 후 적용합니다. 사용자 키·다른 MCP·혼합 훅·주석을 보존하고 변경 전 private 백업을 남깁니다. 형식 오류·동시 수정이 감지되면 중단합니다.
 - Claude의 `UserPromptSubmit` 훅은 관련 파일·심볼 힌트를 제공합니다. Codex는 MCP 등록과 지침을 제공합니다. 에이전트가 실제로 도구를 호출하는지는 해당 도구에서 확인해야 합니다.
@@ -77,10 +77,10 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 | MCP 도구 | 역할 |
 |---|---|
 | `get_relevant_context` | 관련 파일과 선택 이유 |
-| `read_optimized` | 관련 본문·시그니처, 세션 중복 제거, 예산 제한 |
+| `read_optimized` | 관련 본문·시그니처, receipt 기반 중복 제거, 예산 제한 |
 | `index_project` | 강제 재인덱싱 |
 | `project_stats` | 인덱스 통계 |
-| `get_project_rules` | 프로젝트의 규칙 파일 |
+| `get_project_rules` | 루트의 규칙 파일(`.contextos/rules.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Copilot·Cursor·Windsurf 규칙) |
 | `restore_session` | 브랜치·미커밋 변경·최근 활동 요약 |
 
 ### 모델별 컨텍스트 예산
