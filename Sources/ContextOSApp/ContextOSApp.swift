@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
     private let popover = NSPopover()
     private lazy var model = DashboardModel()
     private let usageWindow = UsageWindowController()
-    private lazy var dashboardWindow = DashboardWindowController(model: model)
+    private lazy var dashboardWindow = DashboardWindowController(model: model, ui: DashboardUIState())
     private var didLaunch = false
     private var pendingPage: DashboardUIState.Page?
     private var pendingDashboardWindow = false
