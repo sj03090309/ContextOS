@@ -3,6 +3,7 @@
 import argparse
 import json
 import pathlib
+import re
 import select
 import tempfile
 from benchmark_context import MCP
@@ -16,8 +17,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="contextos-wire-audit-") as directory:
         root = pathlib.Path(directory)
         # Each initialization starts a new transport, as real clients do.
-        # Unknown revisions must select the server's actual supported revision.
-        for requested in ["2024-11-05", "2099-01-01", "1999-01-01"]:
+        # Supported revisions are echoed; an unsupported one selects a revision
+        # the server implements, never newer than the client's when avoidable.
+        for requested, expected in [("2024-11-05", "2024-11-05"), ("2025-06-18", "2025-06-18"),
+                                    ("2025-03-26", "2024-11-05"), ("2099-01-01", "2025-06-18"),
+                                    ("1999-01-01", "2025-06-18")]:
             negotiation = MCP(args.binary, cwd=directory)
             try:
                 response, _ = negotiation.request("initialize", {
@@ -25,11 +29,17 @@ def main():
                     "capabilities": {},
                     "clientInfo": {"name": "ContextOS Wire Fixture", "version": "1"},
                 })
-                assert response["protocolVersion"] == "2024-11-05", response
+                assert response["protocolVersion"] == expected, response
                 checks.append("supported revision negotiated from " + requested)
                 if requested == "2024-11-05":
                     assert response.get("capabilities", {}).get("tools", {}).get("listChanged") is True, response
                     checks.append("tool-list change notifications advertised")
+                    tools, _ = negotiation.request("tools/list", {})
+                    by_name = {tool["name"]: tool for tool in tools["tools"]}
+                    assert by_name["read_optimized"]["annotations"]["readOnlyHint"] is True
+                    assert by_name["index_project"]["annotations"]["readOnlyHint"] is False
+                    assert "receipt" in by_name["read_optimized"]["inputSchema"]["properties"]
+                    checks.append("tool annotations and receipt input advertised")
             finally:
                 negotiation.close()
         server = MCP(args.binary, cwd=directory, environment={"CONTEXTOS_MODEL": "gpt-4"})
@@ -97,16 +107,26 @@ def main():
             # A host may route adjacent turns to different models on one transport.
             source = "def selected():\n    return '" + "변경된 파일만 🧑‍💻 " * 60 + "CURRENT_BODY'\n"
             (root / "entry.py").write_text(source)
+            def code(text):
+                return re.sub(r"\n// receipt: [a-z0-9]+ [^\n]*\n$", "", text)
+
             full, raw = context(model="gpt-4o", fresh=True)
             assert "CURRENT_BODY" in full and raw["estimated_tokens"] == raw["unscaled_tokens"]
             first_cost = raw["estimated_tokens"]
-            repeated, _ = context(model="gpt-4o")
-            assert "이미 전달됨" in repeated
-            switched, new = context(model="vendor/future-model")
-            assert switched == full and new["profile"] != raw["profile"]
-            context(model="vendor/future-model", fresh=True)
-            assert "이미 전달됨" in context(model="vendor/future-model")[0]
-            checks.append("per-call model selection, new context after model change or compaction")
+            receipt = raw["receipt"]
+            assert f"// receipt: {receipt} " in full
+            # A subagent or a cleared conversation shares this transport but
+            # holds no receipt: it must receive the body, not a marker.
+            unreceipted, _ = context(model="gpt-4o")
+            assert "CURRENT_BODY" in unreceipted and "이미 전달됨" not in unreceipted
+            repeated, again = context(model="gpt-4o", receipt=receipt)
+            assert "이미 전달됨" in repeated and "CURRENT_BODY" not in repeated and again["receipt"] == receipt
+            assert "CURRENT_BODY" in context(model="gpt-4o", receipt="not-a-receipt")[0]
+            assert "CURRENT_BODY" in context(model="gpt-4o", receipt=receipt, fresh=True)[0]
+            switched, new = context(model="vendor/future-model", receipt=receipt)
+            assert code(switched) == code(full) and new["profile"] != raw["profile"]
+            assert "이미 전달됨" in context(model="vendor/future-model", receipt=new["receipt"])[0]
+            checks.append("elision only for the receipt holder; new context after model change, fresh or no receipt")
 
             for tool in ["get_relevant_context", "read_optimized"]:
                 empty, usage = context(tool, remaining_context_tokens=128, reserved_tokens=200)
@@ -123,8 +143,10 @@ def main():
 
             scaled, adjusted = context(model="gpt-4o", fresh=True, token_scale=2, token_budget=first_cost)
             assert "CURRENT_BODY" not in scaled and adjusted["status"] == "incomplete"
-            complete, adjusted = context(model="gpt-4o", fresh=True, token_scale=2, token_budget=2 * first_cost)
-            assert complete == full and adjusted["unscaled_tokens"] == first_cost
+            # The body and its receipt line are each rounded up when fitted, so
+            # doubling the whole-text count can fall short by a token.
+            complete, adjusted = context(model="gpt-4o", fresh=True, token_scale=2, token_budget=2 * first_cost + 2)
+            assert code(complete) == code(full) and adjusted["unscaled_tokens"] == first_cost
             assert abs(adjusted["estimated_tokens"] - 2 * first_cost) <= 1
             (root / "another.py").write_text(source)
             _, huge = context(query="selected", token_scale=1e100, fresh=True)

@@ -26,6 +26,18 @@ final class ProjectFileAccessTests: XCTestCase {
         XCTAssertEqual(rules.components(separatedBy: "\n\n").map { String($0.split(separator: "\n")[0]) }, headers)
     }
 
+    func testCursorRuleDirectoryIsReadInOrderWithoutFollowingLinks() throws {
+        let base = try fixture(); defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("project")
+        try write(".cursor/rules/b.mdc", "SECOND", root: root)
+        try write(".cursor/rules/a.mdc", "FIRST", root: root)
+        try write(".cursor/rules/notes.txt", "IGNORED_EXTENSION", root: root)
+        try write("outside.mdc", "DUMMY_OUTSIDE_RULE", root: base)
+        try link(".cursor/rules/c.mdc", to: base.appendingPathComponent("outside.mdc"), root: root)
+        XCTAssertEqual(ContextService().projectRules(projectRoot: root),
+                       "===== .cursor/rules/a.mdc =====\nFIRST\n\n===== .cursor/rules/b.mdc =====\nSECOND")
+    }
+
     func testRuleLinksOutsidePrefixSiblingAndChainsAreNotRead() throws {
         let base = try fixture(); defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("project")

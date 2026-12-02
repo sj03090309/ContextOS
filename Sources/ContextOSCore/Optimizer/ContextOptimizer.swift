@@ -345,6 +345,22 @@ public struct ContextOptimizer: Sendable {
         return Int((100 * (0.6 * coverage + 0.4 * concentration)).rounded())
     }
 
+    /// What the agent should do when either half of the score is weak. The
+    /// score itself is only a selection heuristic, so the advice is the action.
+    public static func scoreGuidance(included: [ScoredFile], excluded: [ScoredFile]) -> String? {
+        guard let top = included.first else { return nil }
+        let includedMass = included.reduce(0) { $0 + $1.score }
+        let totalMass = includedMass + excluded.reduce(0) { $0 + $1.score }
+        var advice: [String] = []
+        if totalMass > 0, includedMass / totalMass < 0.5 {
+            advice.append("most ranked relevance did not fit: raise token_budget or name the function/file")
+        }
+        if top.score / symbolExactScore < 0.5 {
+            advice.append("no exact symbol or file match: name the function, type or file before relying on this selection")
+        }
+        return advice.isEmpty ? nil : "Low selection score — " + advice.joined(separator: "; ") + "."
+    }
+
     // MARK: - Helpers
 
     private func dedupe(_ items: [String]) -> [String] {

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import statistics
 import subprocess
@@ -127,12 +128,16 @@ def main():
                 "response_tokens": estimate(text), "whole_source_tokens": estimate(large),
                 "response_bytes": len(text.encode()), "elapsed_ms": round(elapsed, 2)}
             first, _ = server.call("read_optimized", root, query="target", token_budget=8000, fresh=True)
-            # Establish a served body even on a baseline that missed the small-budget request.
-            server.call("read_optimized", root, query="target", token_budget=8000)
-            repeat, _ = server.call("read_optimized", root, query="target", token_budget=8000)
-            fresh, _ = server.call("read_optimized", root, query="target", token_budget=8000, fresh=True)
+            receipt = re.search(r"// receipt: ([a-z0-9]+) ", first)
+            receipt = {"receipt": receipt.group(1)} if receipt else {}
+            # A caller holding the receipt skips the body; another context on the
+            # same transport (no receipt) still receives it.
+            repeat, _ = server.call("read_optimized", root, query="target", token_budget=8000, **receipt)
+            other, _ = server.call("read_optimized", root, query="target", token_budget=8000)
+            fresh, _ = server.call("read_optimized", root, query="target", token_budget=8000, fresh=True, **receipt)
             report["session_dedup"] = {"first_tokens": estimate(first), "repeat_tokens": estimate(repeat),
                                        "repeat_body_present": "NEEDED_BODY" in repeat,
+                                       "other_context_body_present": "NEEDED_BODY" in other,
                                        "fresh_body_present": "NEEDED_BODY" in fresh}
 
             root = project("budget", {f"module{i}.py": "def target():\n" + "    print('payload')\n" * 10 for i in range(10)})
@@ -222,6 +227,7 @@ def main():
         assert report["session_dedup"]["repeat_tokens"] < report["session_dedup"]["first_tokens"]
         assert not report["session_dedup"]["repeat_body_present"]
         assert report["session_dedup"]["fresh_body_present"]
+        assert report["session_dedup"]["other_context_body_present"]
         assert all(item["response_tokens"] <= item["budget"] for item in report["complete_response_budgets"])
         assert "symbols: 10" in report["forced_reindex"]["second"]
         matrix_tests = pathlib.Path(__file__).with_name("test_verify_context_matrix.py")

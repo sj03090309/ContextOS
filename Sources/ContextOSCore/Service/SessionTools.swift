@@ -12,17 +12,33 @@ public extension ContextService {
     static let ruleFileCandidates = [
         ".contextos/rules.md",
         "CLAUDE.md",
+        ".claude/CLAUDE.md",
         "AGENTS.md",
-        ".cursorrules"
+        "GEMINI.md",
+        ".github/copilot-instructions.md",
+        ".cursorrules",
+        ".windsurfrules"
     ]
+    /// Cursor's per-rule files; listed by name, then read through the same
+    /// no-follow boundary as every other rule.
+    static let ruleDirectories = [(path: ".cursor/rules", extensions: ["mdc", "md"])]
+    static let ruleFileLimit = 256 * 1024
+    static let ruleDirectoryFileLimit = 16
 
     /// Concatenate every rule file present in the project, each under a header
     /// naming its source. Returns nil when no rule file exists.
     func projectRules(projectRoot: URL) -> String? {
         guard let access = try? ProjectFileAccess(root: projectRoot) else { return nil }
+        var candidates = Self.ruleFileCandidates
+        for directory in Self.ruleDirectories {
+            let names = (try? FileManager.default.contentsOfDirectory(
+                atPath: access.root.appendingPathComponent(directory.path).path)) ?? []
+            candidates += names.filter { directory.extensions.contains(($0 as NSString).pathExtension.lowercased()) }
+                .sorted().prefix(Self.ruleDirectoryFileLimit).map { directory.path + "/" + $0 }
+        }
         var sections: [String] = []
-        for candidate in Self.ruleFileCandidates {
-            guard let data = try? access.read(candidate),
+        for candidate in candidates {
+            guard let data = try? access.read(candidate, maximumBytes: Self.ruleFileLimit),
                   let content = String(data: data, encoding: .utf8),
                   !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
@@ -76,7 +92,7 @@ public extension ContextService {
         }
 
         if let s = try? summary(projectRoot: projectRoot) {
-            out.append("Index: \(s.files) files, \(s.symbols) symbols, ~\(TokenEstimator.humanReadable(s.estimatedTotalTokens)) if sent whole")
+            out.append("Index: \(s.files) files, \(s.symbols) symbols, \(TokenEstimator.humanReadable(s.estimatedTotalTokens)) if sent whole")
         }
 
         return out.joined(separator: "\n")
