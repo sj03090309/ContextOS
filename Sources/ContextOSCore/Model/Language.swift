@@ -17,6 +17,10 @@ public enum Language: String, Sendable, CaseIterable {
     case cpp
     case ruby
     case objectiveC
+    case csharp
+    case php
+    case dart
+    case scala
     case unknown
 
     /// Best-effort detection from a file extension (without the leading dot).
@@ -34,8 +38,64 @@ public enum Language: String, Sendable, CaseIterable {
         case "h", "hpp", "hh", "cc", "cpp", "cxx": return .cpp
         case "rb": return .ruby
         case "m", "mm": return .objectiveC
+        case "cs": return .csharp
+        case "php": return .php
+        case "dart": return .dart
+        case "scala", "sc": return .scala
         default: return .unknown
         }
+    }
+
+    /// `.h` is shared by C, C++ and Objective-C, so it is classified from the
+    /// already-read source. Every other extension keeps the cheap mapping above.
+    public static func detect(fromExtension ext: String, source: String) -> Language {
+        ext.lowercased() == "h" ? header(source) : detect(fromExtension: ext)
+    }
+
+    private static let objectiveCMarkers = ["@interface", "@protocol", "@implementation", "@class"].map { Array($0.utf8) }
+    private static let cppMarkers = ["class ", "namespace ", "template<", "template <", "public:"].map { Array($0.utf8) }
+
+    /// Markers outside comments and literals: Objective-C first (ObjC++ headers
+    /// stay Objective-C), then C++, otherwise plain C. One linear byte pass.
+    static func header(_ source: String) -> Language {
+        let bytes = Array(source.utf8)
+        var cpp = false, i = 0, lineStart = true
+        func at(_ offset: Int) -> UInt8 { i + offset < bytes.count ? bytes[i + offset] : 0 }
+        func word(_ c: UInt8) -> Bool { (65...90).contains(c) || (97...122).contains(c) || (48...57).contains(c) || c == 95 }
+        func matches(_ pattern: [UInt8]) -> Bool {
+            guard i + pattern.count <= bytes.count, bytes[i..<(i + pattern.count)].elementsEqual(pattern) else { return false }
+            return !word(pattern[pattern.count - 1]) || !word(at(pattern.count))
+        }
+        while i < bytes.count {
+            let c = bytes[i]
+            if c == 10 { lineStart = true; i += 1; continue }
+            if c == 32 || c == 9 || c == 13 { i += 1; continue }
+            if c == 47 && at(1) == 47 { while i < bytes.count && bytes[i] != 10 { i += 1 }; continue }
+            if c == 47 && at(1) == 42 {
+                i += 2
+                while i < bytes.count && !(bytes[i] == 42 && at(1) == 47) { i += 1 }
+                i += 2; continue
+            }
+            if c == 34 || c == 39 {
+                i += 1
+                while i < bytes.count && bytes[i] != c && bytes[i] != 10 { i += bytes[i] == 92 ? 2 : 1 }
+                i += 1; lineStart = false; continue
+            }
+            if c == 35 && lineStart {
+                i += 1
+                while at(0) == 32 || at(0) == 9 { i += 1 }
+                if matches(Array("import".utf8)) { return .objectiveC }
+                lineStart = false; continue
+            }
+            if c == 64 && objectiveCMarkers.contains(where: matches) { return .objectiveC }
+            if !cpp && (c == 99 || c == 110 || c == 116 || c == 112) && (i == 0 || !word(bytes[i - 1])) {
+                cpp = cppMarkers.contains(where: matches)
+            }
+            if c == 58 && at(1) == 58 { cpp = true }
+            lineStart = false
+            i += 1
+        }
+        return cpp ? .cpp : .c
     }
 
     /// Whether this is source code (denser tokenization) vs prose/markup.
@@ -57,6 +117,10 @@ public enum Language: String, Sendable, CaseIterable {
         case .cpp: return "C++"
         case .ruby: return "Ruby"
         case .objectiveC: return "Objective-C"
+        case .csharp: return "C#"
+        case .php: return "PHP"
+        case .dart: return "Dart"
+        case .scala: return "Scala"
         case .unknown: return "Unknown"
         }
     }

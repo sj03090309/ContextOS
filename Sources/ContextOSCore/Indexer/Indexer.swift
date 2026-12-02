@@ -93,7 +93,6 @@ public struct Indexer: Sendable {
 
         for scanned in files {
             seenPaths.insert(scanned.relativePath)
-            stats.byLanguage[scanned.language, default: 0] += 1
             stats.filesIndexed += 1
 
             // ctime and file identity catch copies/restores that preserve size
@@ -102,12 +101,14 @@ public struct Indexer: Sendable {
                prior.byteSize == scanned.byteSize,
                prior.modifiedAt == scanned.modifiedAt,
                let id = prior.id, let stamp = scanned.changeStamp, stamps[id] == stamp {
+                stats.byLanguage[prior.language, default: 0] += 1 // content-derived for `.h`
                 continue
             }
 
             guard let data = try? access.read(scanned.relativePath, maximumBytes: scanner.filter.maxFileSize),
                   let source = String(data: data, encoding: .utf8)
             else {
+                stats.byLanguage[scanned.language, default: 0] += 1
                 stats.filesSkipped += 1
                 stats.filesIndexed -= 1
                 if let prior = existing[scanned.relativePath], let id = prior.id {
@@ -117,6 +118,8 @@ public struct Indexer: Sendable {
             }
 
             let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let language = Language.detect(fromExtension: scanned.absoluteURL.pathExtension, source: source)
+            stats.byLanguage[language, default: 0] += 1
 
             // Content identical (mtime-only touch): just refresh metadata.
             if !refreshParser, let prior = existing[scanned.relativePath], prior.contentHash == hash, let id = prior.id {
@@ -132,13 +135,13 @@ public struct Indexer: Sendable {
 
             let lineCount = source.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } }
             let fileID = try store.insertFile(IndexedFile(
-                relativePath: scanned.relativePath, language: scanned.language,
+                relativePath: scanned.relativePath, language: language,
                 byteSize: scanned.byteSize, lineCount: lineCount,
                 contentHash: hash, modifiedAt: scanned.modifiedAt))
             try store.setChangeStamp(scanned.changeStamp, fileID: fileID)
 
-            guard parser.supports(scanned.language) else { continue }
-            let parsed = parser.parse(source: source, language: scanned.language)
+            guard parser.supports(language) else { continue }
+            let parsed = parser.parse(source: source, language: language)
             for symbol in parsed.symbols {
                 try store.insertSymbol(symbol, fileID: fileID)
                 stats.symbolsIndexed += 1

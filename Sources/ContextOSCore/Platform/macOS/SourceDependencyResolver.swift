@@ -9,12 +9,16 @@ final class SourceDependencyResolver {
     }
 
     let files: [String: IndexedFile]
-    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys))
+    // Root tsconfig/jsconfig/go.mod are read at most once per resolver.
+    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys), configuration: access.map { access in
+        ModuleConfiguration.load(access: access) { self.files[$0] != nil }
+    } ?? .none)
     let store: IndexStore
+    let access: ProjectFileAccess?
     let wantsTests: Bool
 
-    init(files: [String: IndexedFile], store: IndexStore, wantsTests: Bool) {
-        self.files = files; self.store = store; self.wantsTests = wantsTests
+    init(files: [String: IndexedFile], store: IndexStore, access: ProjectFileAccess? = nil, wantsTests: Bool) {
+        self.files = files; self.store = store; self.access = access; self.wantsTests = wantsTests
     }
 
     private static let jsFrom = try! NSRegularExpression(pattern: #"^\s*(import|export)\s+([\s\S]*?)\s+from\s*['"]([^'"]+)['"]"#)
@@ -23,6 +27,7 @@ final class SourceDependencyResolver {
     private static let pythonImport = try! NSRegularExpression(pattern: #"^\s*import\s+(.+)"#)
     private static let member = try! NSRegularExpression(pattern: #"\b[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+"#)
     private static let call = try! NSRegularExpression(pattern: #"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^;\n{}]*>)?\s*\("#)
+    private static let goAlias = try! NSRegularExpression(pattern: #"([A-Za-z_.][A-Za-z0-9_]*)\s+""#)
     private static let typedValue = try! NSRegularExpression(pattern: #"\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z_][A-Za-z0-9_]*)|=\s*(?:try[?!]?\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\()"#)
 
     private static let signatureStart = try! NSRegularExpression(pattern: #"\b(?:func\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>{}]*>)?|init[?!]?|subscript)\s*\("#)
@@ -90,7 +95,8 @@ final class SourceDependencyResolver {
         func add(_ module: String, names: Set<String>) {
             if let target = resolveModule(module, from: path, language: document.language), target != path {
                 result.files[target, default: []].formUnion(names)
-            } else if module.hasPrefix(".") || module.hasPrefix("@/") || module.hasPrefix("~/") {
+            } else if module.hasPrefix(".") || module.hasPrefix("@/") || module.hasPrefix("~/")
+                        || modules.isLocal(module, language: document.language) {
                 result.issues.append("로컬 의존 파일 확인 필요: \(path) → \(module)")
             }
         }
@@ -200,6 +206,38 @@ final class SourceDependencyResolver {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // A Go import names a package directory. `pkg.Name` resolves to the
+        // package file that declares Name; never another directory's file.
+        if document.language == .go {
+            var uses: [(module: String, package: (directory: String, files: [String]), names: Set<String>)] = []
+            for edge in document.parsed.imports {
+                guard let package = modules.goPackage(edge.module), document.lexicon.lines.indices.contains(edge.line - 1) else { continue }
+                let alias = captures(Self.goAlias, document.lexicon.lines[edge.line - 1])?.first.flatMap { $0 == "import" ? nil : $0 }
+                if alias == "_" { continue }
+                if alias == "." {
+                    if !package.files.isEmpty { result.issues.append("로컬 의존 파일 확인 필요: \(path) → \(edge.module)") }
+                    continue
+                }
+                let local = alias ?? String(edge.module.split(separator: "/").last ?? "")
+                bound.insert(local)
+                if let names = members[local], !names.isEmpty { uses.append((edge.module, package, names)) }
+            }
+            let definitions = try store.definitions(named: uses.reduce(into: Set<String>()) { $0.formUnion($1.names) })
+            for use in uses {
+                for name in use.names.sorted() {
+                    let declared = Set(definitions.filter { definition in
+                        definition.name == name && files[definition.path]?.language == .go
+                            && (definition.path as NSString).deletingLastPathComponent == use.package.directory
+                            && (wantsTests || !Self.isTest(definition.path))
+                    }.map(\.path)).filter { availableNames($0).contains(name) }
+                    if declared.count == 1, let target = declared.first { result.files[target, default: []].insert(name) }
+                    else if declared.count > 1 { result.issues.append("동명 의존 구현 확인 필요: \(name) (\(declared.sorted().joined(separator: ", ")))") }
+                    else if use.package.files.count == 1 { result.files[use.package.files[0], default: []].insert(name) }
+                    else { result.issues.append("로컬 의존 파일 확인 필요: \(path) → \(use.module).\(name)") }
                 }
             }
         }

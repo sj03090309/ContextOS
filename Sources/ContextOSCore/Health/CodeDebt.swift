@@ -244,7 +244,8 @@ public enum CodeDebtReader {
             return findings
         }
 
-        let parsed = parser.parse(source: source, language: file.language)
+        let language = Language.detect(fromExtension: file.absoluteURL.pathExtension, source: source)
+        let parsed = parser.parse(source: source, language: language)
         findings.declared = Set(parsed.symbols.map(\.name))
         let lines = source.components(separatedBy: "\n")
 
@@ -253,7 +254,7 @@ public enum CodeDebtReader {
             guard symbol.endLine <= lines.count, symbol.endLine >= symbol.line else { continue }
             let span = symbol.endLine - symbol.line + 1
             let body = lines[(symbol.line - 1)..<symbol.endLine].joined(separator: "\n")
-            let branches = branchCount(in: body, language: file.language)
+            let branches = branchCount(in: body, language: language)
 
             if span > thresholds.largeFunctionLines || branches > thresholds.complexBranches {
                 findings.large.append(DebtItem(
@@ -558,7 +559,8 @@ public enum CodeDebtReader {
     /// Blank out string literals and comments so their contents can't be counted
     /// as code — a `"if you see this"` message is not a branch.
     static func stripLiteralsAndComments(_ source: String, language: Language) -> String {
-        let hashComments = (language == .python || language == .ruby)
+        let hashComments = language == .python || language == .ruby || language == .php
+        let slashComments = language != .python && language != .ruby
         var out = ""
         var inString: Character?
         var inLineComment = false
@@ -582,12 +584,12 @@ public enum CodeDebtReader {
             }
             if character == "\"" || character == "'" { inString = character; previous = character; continue }
             if hashComments, character == "#" { inLineComment = true; continue }
-            if !hashComments, previous == "/", character == "/" {
+            if slashComments, previous == "/", character == "/" {
                 inLineComment = true
                 out.removeLast()          // drop the first slash already emitted
                 continue
             }
-            if !hashComments, previous == "/", character == "*" {
+            if slashComments, previous == "/", character == "*" {
                 inBlockComment = true
                 out.removeLast()
                 continue
