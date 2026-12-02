@@ -45,7 +45,7 @@ final class ContextBundleBuilder {
         access = try ProjectFileAccess(root: projectRoot)
         store = try Indexer.openStore(forProjectRoot: projectRoot)
         let files = Dictionary(uniqueKeysWithValues: try store.allFiles().map { ($0.relativePath, $0) })
-        resolver = SourceDependencyResolver(files: files, store: store,
+        resolver = SourceDependencyResolver(files: files, store: store, access: access,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
         queryNames = Set(TextTokens.withoutFileReferences(selection.query).split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
         let candidates = selection.included + selection.excluded

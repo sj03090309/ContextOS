@@ -35,7 +35,8 @@ struct SourceLexicon {
         for i in start..<min(codeLines.count, start + 32) {
             let trimmed = codeLines[i].trimmingCharacters(in: .whitespaces)
             if i > start && parentheses == 0 && brackets == 0
-                && ["func ", "def ", "function ", "class ", "struct ", "export ", "const "].contains(where: trimmed.hasPrefix) {
+                && (["func ", "def ", "function ", "class ", "struct ", "export ", "const "].contains(where: trimmed.hasPrefix)
+                    || (language == .scala && Self.scalaDeclarationStarts.contains(where: trimmed.hasPrefix))) {
                 return start + 1
             }
             for (column, c) in codeLines[i].utf8.enumerated() {
@@ -59,12 +60,18 @@ struct SourceLexicon {
                     }
                     return braceEnds[lineOffsets[i] + column] ?? codeLines.count
                 }
-                if (c == 59 || c == 125) && parentheses == 0 && brackets == 0 { return start + 1 }
+                // A multiline `=> expr;` or prototype ends on its `;` line.
+                if c == 59 && parentheses == 0 && brackets == 0 { return i + 1 }
+                if c == 125 && parentheses == 0 && brackets == 0 { return start + 1 }
                 if c != 32 && c != 9 { previous = c }
             }
         }
         return codeLines.count // unresolved signature/body boundary: retain it
     }
+
+    /// Scala case classes, traits and objects often have no body braces.
+    private static let scalaDeclarationStarts = ["object ", "trait ", "case ", "sealed ", "abstract ", "final ", "implicit ",
+                                                 "private ", "protected ", "override ", "val ", "var ", "lazy ", "type ", "enum ", "given ", "@"]
 
     /// Python's parameter list can close at the declaration's indentation.
     /// Establish that boundary before looking for a dedented next declaration.
@@ -244,7 +251,7 @@ struct SourceLexicon {
                         else { hide() }
                     }
                     if depth > 0 { uncertain = true }
-                } else if c == 35 && (language == .python || language == .ruby) {
+                } else if c == 35 && (language == .python || language == .ruby || (language == .php && n != 91)) {
                     while i < bytes.count && at() != 10 { hide() }
                 } else if c == 35 && language == .swift {
                     var hashes = 0
