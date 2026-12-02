@@ -1,0 +1,150 @@
+import Foundation
+import XCTest
+@testable import ContextOSCore
+
+/// Fake secrets are assembled at runtime so no secret-shaped literal is committed.
+enum FakeSecrets {
+    static let aws = "AK" + "IA" + String(repeating: "Z7", count: 8)
+    static let awsSession = "AS" + "IA" + String(repeating: "Q4", count: 8)
+    static let github = "gh" + "p_" + String(repeating: "a1", count: 18)
+    static let githubPAT = "github" + "_pat_" + String(repeating: "B2_", count: 10)
+    static let slack = "xo" + "xb-" + "1234567890-abcdefABCDEF"
+    static let anthropic = "sk-" + "ant-" + "api03-" + String(repeating: "x9", count: 15)
+    static let openAI = "sk-" + "proj-" + String(repeating: "Q_8", count: 10)
+    static let google = "AI" + "za" + String(repeating: "Gk7-", count: 8) + "abc"
+    static let stripe = "sk" + "_live_" + String(repeating: "4eC", count: 8)
+    static let stripeRestricted = "rk" + "_live_" + String(repeating: "9Zp", count: 8)
+    static let all = [aws, awsSession, github, githubPAT, slack, anthropic, openAI, google, stripe, stripeRestricted]
+
+    static let begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    static let end = "-----END " + "RSA PRIVATE KEY-----"
+    static func pemBody(lines: Int) -> [String] {
+        (0..<lines).map { String(repeating: "Ab\($0 % 10)+", count: 16) } + ["Zm9v"]
+    }
+}
+
+final class SecretMaskerTests: XCTestCase {
+    private let marker = SecretMasker.marker
+
+    func testEachTokenPatternIsMaskedInPlace() {
+        for secret in FakeSecrets.all {
+            let result = SecretMasker.mask("let key = \"\(secret)\" // keep\nnext()")
+            XCTAssertEqual(result.text, "let key = \"\(marker)\" // keep\nnext()", String(secret.prefix(6)))
+            XCTAssertEqual(result.count, 1)
+        }
+        let line = FakeSecrets.all.joined(separator: " ")
+        XCTAssertEqual(SecretMasker.mask(line).count, FakeSecrets.all.count)
+        XCTAssertEqual(SecretMasker.masked("Authorization: Bearer \(FakeSecrets.github)"), "Authorization: Bearer \(marker)")
+    }
+
+    func testIdentifiersAndPatternSourceAreLeftWhole() {
+        // Intended behavior: only a complete, word-bounded value is masked; a
+        // near miss is left whole rather than half-masked.
+        let untouched = [
+            "let AKIA_PREFIX = \"AKIA\"  // AKIA and ASIA prefixes",
+            #"let pattern = "(AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36,}|sk-ant-[A-Za-z0-9_-]{20,}""#,
+            #"let pem = "-----BEGIN [A-Z ]*PRIVATE KEY-----""#,
+            "let tooLong = \"" + FakeSecrets.aws + "X\"",
+            "let embedded = x" + FakeSecrets.aws,
+            "let short = \"" + String(FakeSecrets.github.dropLast()) + "\"",
+            "let suffixed = \"" + FakeSecrets.github + "_v2\"",
+            "func ghp_helper() { github_pat_count += 1 }",
+            "if key.hasPrefix(\"sk_live_\") || key.hasPrefix(\"xoxb-\") { reject() }"
+        ]
+        for text in untouched {
+            let result = SecretMasker.mask(text)
+            XCTAssertEqual(result.text, text)
+            XCTAssertEqual(result.count, 0)
+        }
+    }
+
+    func testPEMBodyIsMaskedWithLineCountPreserved() {
+        let body = FakeSecrets.pemBody(lines: 4)
+        let source = (["func load() -> String {", "    return \"\"\"", FakeSecrets.begin] + body + [FakeSecrets.end, "\"\"\"", "}", ""])
+            .joined(separator: "\n")
+        let result = SecretMasker.mask(source)
+        XCTAssertEqual(result.count, 1)
+        let lines = result.text.components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, source.components(separatedBy: "\n").count)
+        XCTAssertEqual(Array(lines[0...2]), ["func load() -> String {", "    return \"\"\"", FakeSecrets.begin])
+        XCTAssertEqual(Array(lines[3...7]), Array(repeating: marker, count: 5))
+        XCTAssertEqual(Array(lines[8...]), [FakeSecrets.end, "\"\"\"", "}", ""])
+        for line in body { XCTAssertFalse(result.text.contains(line)) }
+    }
+
+    func testQuotedAndSingleLinePEMKeepSurroundingCode() {
+        let body = FakeSecrets.pemBody(lines: 2)
+        let concatenated = [
+            "KEY = (",
+            "    \"\(FakeSecrets.begin)\\n\"",
+            "    \"\(body[0])\\n\"",
+            "    b\"\(body[1])\\n\"",
+            "    \"\(body[2])\\n\"",
+            "    \"\(FakeSecrets.end)\\n\"",
+            ")"
+        ].joined(separator: "\r\n")
+        let result = SecretMasker.mask(concatenated)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result.text, [
+            "KEY = (",
+            "    \"\(FakeSecrets.begin)\\n\"",
+            "    \"\(marker)\\n\"",
+            "    b\"\(marker)\\n\"",
+            "    \"\(marker)\\n\"",
+            "    \"\(FakeSecrets.end)\\n\"",
+            ")"
+        ].joined(separator: "\r\n"))
+
+        let inline = "let k = \"\(FakeSecrets.begin)\\n\(body.joined(separator: "\\n"))\\n\(FakeSecrets.end)\"; use(k)"
+        XCTAssertEqual(SecretMasker.mask(inline).text, "let k = \"\(FakeSecrets.begin)\\n\(marker)\\n\(FakeSecrets.end)\"; use(k)")
+
+        let block = { (line: String) in "\"\(FakeSecrets.begin)\\n\(line)\\n\(FakeSecrets.end)\"" }
+        let twoKeys = SecretMasker.mask("keys = [\(block(body[0])), \(block(body[1]))]")
+        XCTAssertEqual(twoKeys.count, 2)
+        XCTAssertEqual(twoKeys.text, "keys = [\(block(marker)), \(block(marker))]")
+    }
+
+    func testPEMCutOffBySlicingIsStillMasked() {
+        let body = FakeSecrets.pemBody(lines: 3)
+        // Header kept, footer elided: masking stops at the first code line.
+        let headOnly = ["let pem = \"\"\"", FakeSecrets.begin, body[0], body[1], "// … (12줄 생략)", body[2], "func next() { run(pem) }"]
+        let head = SecretMasker.mask(headOnly.joined(separator: "\n")).text.components(separatedBy: "\n")
+        XCTAssertEqual(head, ["let pem = \"\"\"", FakeSecrets.begin, marker, marker, "// … (12줄 생략)", marker, "func next() { run(pem) }"])
+        // Footer kept, header elided.
+        let tailOnly = ["func load() {", body[1], body[2], body[3], FakeSecrets.end, "}"]
+        let tail = SecretMasker.mask(tailOnly.joined(separator: "\n")).text.components(separatedBy: "\n")
+        XCTAssertEqual(tail, ["func load() {", marker, marker, marker, FakeSecrets.end, "}"])
+    }
+
+    func testPEMAssemblyCodeIsNotMasked() {
+        let code = [
+            "var lines = [\"\(FakeSecrets.begin)\"]",
+            "lines.append(contentsOf: chunks)",
+            "lines.append(\"\(FakeSecrets.end)\")",
+            "let pem = \"\(FakeSecrets.begin)\\n\\(body)\\n\(FakeSecrets.end)\"",
+            "if pem.hasPrefix(\"\(FakeSecrets.begin)\") {",
+            "}",
+            "    return decodeKeyMaterial(pem)"
+        ].joined(separator: "\n")
+        let result = SecretMasker.mask(code)
+        XCTAssertEqual(result.text, code)
+        XCTAssertEqual(result.count, 0)
+    }
+
+    func testFastPathReturnsSameStorageAndMaskingIsDeterministic() {
+        var plain = String(repeating: "func value() -> Int { return 42 } // high weight light\n", count: 2000)
+        var same = SecretMasker.mask(plain).text
+        XCTAssertEqual(same, plain)
+        let shared = plain.withUTF8 { a in same.withUTF8 { b in a.baseAddress == b.baseAddress } }
+        XCTAssertTrue(shared, "fast path must not copy or rebuild the text")
+        // A candidate prefix without a full match also keeps the original.
+        var near = plain + "let AKIA_PREFIX = 1\n"
+        var nearResult = SecretMasker.mask(near).text
+        XCTAssertTrue(near.withUTF8 { a in nearResult.withUTF8 { b in a.baseAddress == b.baseAddress } })
+
+        let mixed = "a = \"\(FakeSecrets.aws)\"\n" + ([FakeSecrets.begin] + FakeSecrets.pemBody(lines: 2) + [FakeSecrets.end]).joined(separator: "\n")
+        XCTAssertEqual(SecretMasker.mask(mixed).text, SecretMasker.mask(mixed).text)
+        XCTAssertEqual(SecretMasker.mask(mixed).count, 2)
+        XCTAssertEqual(SecretMasker.mask(SecretMasker.mask(mixed).text).count, 0)
+    }
+}
