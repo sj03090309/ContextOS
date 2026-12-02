@@ -140,13 +140,14 @@ final class MCPServer {
             try RuntimeSupport.require(.projectFiles)
             #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
             let result: [String: Any]
+            var count = ToolCallCount(tool: name, project: projectRoot(from: args).path)
             switch name {
             case "index_project":
                 result = toolResult(try toolIndexProject(args))
             case "get_relevant_context":
-                result = try contextResult(args, planOnly: true)
+                result = try contextResult(args, planOnly: true, count: &count)
             case "read_optimized":
-                result = try contextResult(args, planOnly: false)
+                result = try contextResult(args, planOnly: false, count: &count)
             case "project_stats":
                 result = toolResult(try toolProjectStats(args))
             case "get_project_rules":
@@ -158,6 +159,9 @@ final class MCPServer {
                 return
             }
             reply(id: id, result: result)
+            // Counted only for a call that succeeded, and after its reply, so
+            // the local counters can never fail, change or delay an answer.
+            UsageStore.recordToolCall(count)
             #endif
         } catch let error as PlatformSupportError {
             reply(id: id, result: toolResult(error.localizedDescription, isError: true))
@@ -183,8 +187,10 @@ final class MCPServer {
         return lines.joined(separator: "\n")
     }
 
-    private func contextResult(_ args: [String: Any], planOnly: Bool) throws -> [String: Any] {
+    private func contextResult(_ args: [String: Any], planOnly: Bool, count: inout ToolCallCount) throws -> [String: Any] {
         guard let query = string(args, "query"), !query.isEmpty else { throw ToolError.missing("query") }
+        let suppliedReceipt = planOnly ? nil : string(args, "receipt")
+        count.receiptSent = suppliedReceipt?.isEmpty == false
         let request = MCPContextRequest(
             model: string(args, "model") ?? ProcessInfo.processInfo.environment["CONTEXTOS_MODEL"],
             limit: integer(args, "token_budget"), remaining: integer(args, "remaining_context_tokens"),
@@ -201,11 +207,13 @@ final class MCPServer {
 
         // A model switch also starts a new history: the new reader may count
         // or hold the earlier text differently.
-        let lane = lanes.resolve(receipt: string(args, "receipt"), model: request.model, fresh: args["fresh"] as? Bool == true)
+        let lane = lanes.resolve(receipt: suppliedReceipt, model: request.model, fresh: args["fresh"] as? Bool == true)
+        count.receiptMatched = lane.continued
         let receipt = request.receiptLine(lane.receipt)
         let receiptCost = receipt.isEmpty ? 0 : request.estimator.estimate(text: receipt)
-        let (selection, bundle, _, full, delivered) = try service.optimizedBundle(
+        let (selection, bundle, elided, full, delivered) = try service.optimizedBundle(
             query: query, projectRoot: root, tokenBudget: request.budget - receiptCost, memory: lane.memory)
+        count.bodiesElided = elided
         guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
         // Optional lines, most useful first; each is kept only while the whole
         // text, counted as sent, still fits the budget.

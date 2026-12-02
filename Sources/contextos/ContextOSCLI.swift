@@ -8,7 +8,7 @@ struct ContextOS: ParsableCommand {
         commandName: "contextos",
         abstract: "Local context manager for Claude Code and Codex.",
         version: ContextOSVersion.current,
-        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, Context.self, Watch.self, Hook.self, Doctor.self, Contract.self],
+        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, Context.self, Watch.self, Hook.self, Usage.self, Doctor.self, Contract.self],
         defaultSubcommand: Connect.self
     )
 }
@@ -200,6 +200,11 @@ struct Hook: ParsableCommand {
         ]
         if let out = try? JSONSerialization.data(withJSONObject: payload) {
             FileHandle.standardOutput.write(out)
+            // Counted only when a hint really went out, after it is written, so
+            // injected hints can be compared with read_optimized calls. One
+            // short best-effort write: this runs on every prompt.
+            UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),
+                                      maxWaitMilliseconds: 100)
         }
     }
 
@@ -235,6 +240,40 @@ struct Hook: ParsableCommand {
         }
     }
     #endif
+}
+
+// MARK: - contextos usage
+
+/// Prints the local daily counters. Opens no project, agent setting or session
+/// log, and creates nothing when no call was ever counted.
+struct Usage: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Show how often agents called ContextOS tools and returned read_optimized receipts."
+    )
+
+    @Option(help: "Days to include, ending today.")
+    var days: Int = 7
+
+    func run() throws {
+        #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+        guard (1...UsageStore.toolCallRetentionDays).contains(days) else {
+            throw ValidationError("--days는 1부터 \(UsageStore.toolCallRetentionDays)까지 지정할 수 있습니다.")
+        }
+        let period = ToolCallReport.period(days: days)
+        var totals: [String: ToolCallTotals] = [:]
+        let database = UsageStore.defaultURL().path
+        if FileManager.default.fileExists(atPath: database) {
+            guard let store = try? UsageStore(path: database),
+                  let counted = try? store.toolCallTotals(since: period.firstDay) else {
+                throw ValidationError("호출 기록을 읽지 못했습니다. 사용 기록 파일의 접근 권한을 확인해 주세요.")
+            }
+            totals = counted
+        }
+        print(ToolCallReport.text(totals: totals, days: days, firstDay: period.firstDay, lastDay: period.lastDay))
+        #else
+        try RuntimeSupport.require(.projectFiles)
+        #endif
+    }
 }
 
 // MARK: - contextos context

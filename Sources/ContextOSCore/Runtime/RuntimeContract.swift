@@ -9,7 +9,7 @@ public enum RuntimeContract {
     /// (no JSON-RPC batches, optional fields only), so a process resumed by hot
     /// reload needs no record of which revision its client negotiated.
     public static let mcpSupportedProtocolVersions = [mcpProtocolVersion, "2024-11-05"]
-    public static let cliCommands = ["connect", "disconnect", "restore-settings", "context", "watch", "hook", "doctor", "contract"]
+    public static let cliCommands = ["connect", "disconnect", "restore-settings", "context", "watch", "hook", "usage", "doctor", "contract"]
 
     /// Echo a supported request. Otherwise offer the newest revision not newer
     /// than the client's (an older client keeps a revision it can speak), or

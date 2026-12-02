@@ -12,10 +12,13 @@ struct DeliveryLanesTests {
         let resumed = lanes.resolve(receipt: parent.receipt, model: "m")
         #expect(resumed.receipt == parent.receipt)
         #expect(resumed.memory.isUnchanged(project: "p", path: "a.swift", bodyHash: "h"))
+        // Only the call that handed back a live receipt counts as continued.
+        #expect(!parent.continued && resumed.continued)
         // A subagent or a cleared conversation on the same process has no receipt.
         let other = lanes.resolve(receipt: nil, model: "m")
         #expect(other.receipt != parent.receipt)
         #expect(!other.memory.isUnchanged(project: "p", path: "a.swift", bodyHash: "h"))
+        #expect(!other.continued)
     }
 
     @Test("Unknown receipts, model changes and fresh start new histories")
@@ -28,6 +31,7 @@ struct DeliveryLanesTests {
                      lanes.resolve(receipt: first.receipt, model: "m", fresh: true)] {
             #expect(next.receipt != first.receipt)
             #expect(!next.memory.isUnchanged(project: "p", path: "a.swift", bodyHash: "h"))
+            #expect(!next.continued)
         }
     }
 
@@ -36,7 +40,8 @@ struct DeliveryLanesTests {
         let start = Date(timeIntervalSince1970: 1_000)
         let lanes = DeliveryLanes(limit: 2, ttl: 60)
         let old = lanes.resolve(receipt: nil, model: nil, now: start)
-        #expect(lanes.resolve(receipt: old.receipt, model: nil, now: start.addingTimeInterval(61)).receipt != old.receipt)
+        let expired = lanes.resolve(receipt: old.receipt, model: nil, now: start.addingTimeInterval(61))
+        #expect(expired.receipt != old.receipt && !expired.continued)
         let a = lanes.resolve(receipt: nil, model: nil, now: start.addingTimeInterval(100))
         let b = lanes.resolve(receipt: nil, model: nil, now: start.addingTimeInterval(101))
         _ = lanes.resolve(receipt: a.receipt, model: nil, now: start.addingTimeInterval(102))
