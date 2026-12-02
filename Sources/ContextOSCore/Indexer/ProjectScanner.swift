@@ -74,11 +74,13 @@ public struct ProjectScanner: Sendable {
                 let kind = info.st_mode & S_IFMT
                 guard kind != S_IFLNK else { continue }
                 let name = entry.lastPathComponent
-                // Indexed paths have always been in the file-system
-                // (decomposed) form a file URL's path takes, whatever form the
-                // name has on disk; an existing index is keyed by it.
+                // Indexed paths have always used the spelling a standardized
+                // file URL reports (decomposed on current systems), whatever
+                // form the name has on disk, and an existing index is keyed by
+                // it. Only a non-ASCII name can differ, so only it pays for the
+                // URL work the walk otherwise avoids.
                 let component = name.utf8.allSatisfy { $0 < 0x80 } ? name
-                    : String(cString: fm.fileSystemRepresentation(withPath: name))
+                    : Self.lastComponent(of: entry.standardizedFileURL.path, fallback: name)
                 let relative = dirRelative.isEmpty ? component : dirRelative + "/" + component
 
                 if kind == S_IFDIR {
@@ -119,5 +121,12 @@ public struct ProjectScanner: Sendable {
 
         results.sort { $0.relativePath < $1.relativePath }
         return results
+    }
+
+    private static func lastComponent(of path: String, fallback: String) -> String {
+        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+        guard let slash = trimmed.lastIndex(of: "/") else { return fallback }
+        let component = String(trimmed[trimmed.index(after: slash)...])
+        return component.isEmpty ? fallback : component
     }
 }
