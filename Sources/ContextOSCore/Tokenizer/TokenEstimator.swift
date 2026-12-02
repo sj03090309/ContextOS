@@ -2,14 +2,12 @@ import Foundation
 
 /// Local, **approximate** token counter.
 ///
-/// Uses a character-density heuristic without network calls. Accuracy varies
-/// with language and model; this is not a provider tokenizer or a billing
-/// measurement. Estimates are shown with a `~` prefix (never as exact).
-///
-/// The heart of it: token count correlates with character count, but code packs
-/// more distinct tokens per character than prose (punctuation, short idents), so
-/// code uses a smaller divisor.
+/// Text profiles use measurements from public tokenizers and disclosed English
+/// prose ratios. The original character-count initializer is retained for callers
+/// that supply custom divisors or consume historical estimates.
 public struct TokenEstimator: Sendable {
+    public let profile: TokenCountingProfile?
+    public let scale: Double
 
     /// Average characters per token for source code.
     public var charsPerTokenCode: Double
@@ -17,8 +15,23 @@ public struct TokenEstimator: Sendable {
     public var charsPerTokenProse: Double
 
     public init(charsPerTokenCode: Double = 3.6, charsPerTokenProse: Double = 4.0) {
+        profile = nil
+        scale = 1
         self.charsPerTokenCode = charsPerTokenCode
         self.charsPerTokenProse = charsPerTokenProse
+    }
+
+    public init(profile: TokenCountingProfile, scale: Double = 1) {
+        self.profile = profile
+        self.scale = scale.isFinite && scale > 0 ? scale : 1
+        charsPerTokenCode = 3.6
+        charsPerTokenProse = 4
+    }
+
+    private func roundedEstimate(_ count: Double) -> Int {
+        let scaled = (count * scale).rounded(.up)
+        guard scaled.isFinite, scaled < Double(Int.max) else { return Int.max }
+        return max(1, Int(scaled))
     }
 
     private func divisor(for language: Language) -> Double {
@@ -27,14 +40,24 @@ public struct TokenEstimator: Sendable {
 
     /// Estimate tokens from full text.
     public func estimate(text: String, language: Language = .unknown) -> Int {
-        estimate(characterCount: text.count, language: language)
+        guard !text.isEmpty else { return 0 }
+        if let profile { return roundedEstimate(profile.estimatedTextTokens(text)) }
+        return estimate(characterCount: text.count, language: language)
     }
 
     /// Estimate from a character count. Planning may use indexed byte sizes as
     /// a rough proxy; delivery accounting must count the actual text on both sides.
     public func estimate(characterCount: Int, language: Language) -> Int {
         guard characterCount > 0 else { return 0 }
-        return Int((Double(characterCount) / divisor(for: language)).rounded(.up))
+        let density = divisor(for: language)
+        return roundedEstimate(Double(characterCount) / (density.isFinite && density > 0 ? density : 4))
+    }
+
+    /// A planning estimate when only the indexed byte length is available.
+    public func estimate(byteCount: Int, language: Language) -> Int {
+        guard byteCount > 0 else { return 0 }
+        guard let profile else { return estimate(characterCount: byteCount, language: language) }
+        return roundedEstimate(Double(byteCount) / profile.planningBytesPerToken(for: language))
     }
 
     /// Abbreviated count with K/M/B suffixes, e.g. `97.6M`.

@@ -83,6 +83,18 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 | `get_project_rules` | 프로젝트의 규칙 파일 |
 | `restore_session` | 브랜치·미커밋 변경·최근 활동 요약 |
 
+### 모델별 컨텍스트 예산
+
+`get_relevant_context`와 `read_optimized`는 호출 시점의 `model`을 받아 계획과 전달에 같은 로컬 추정기를 사용합니다. 고정 모델로 실행하는 클라이언트는 MCP 서버 환경 변수 `CONTEXTOS_MODEL`을 설정할 수 있고, 호출에 지정한 모델이 우선합니다. 모델을 모르는 Auto 모드에서는 생략하세요. 기본값은 다국어 추정과 응답당 8,000토큰입니다.
+
+예를 들어 다음 호출은 대화에 남은 3,000토큰 중 추론·답변 등에 1,200토큰을 남기고, 파일 헤더·누락 안내·시그니처를 포함한 본문에 최대 1,800 **추정 토큰**을 사용합니다. `remaining_context_tokens`에는 기존 대화와 도구 정의를 반영한 잔량을 넣습니다. 호스트가 이미 답변 몫까지 제외했다면 `reserved_tokens`를 생략합니다.
+
+```json
+{"query":"AuthService.login","model":"claude-opus-5-5","token_budget":4000,"remaining_context_tokens":3000,"reserved_tokens":1200}
+```
+
+반환값의 `_meta["sj03090309.github.io/contextos"]`에서 적용된 프로필, 예산, 실제 반환 **텍스트의 추정치**와 상태를 확인할 수 있습니다. 비공개·신규 모델도 호출할 수 있습니다. 호스트에 해당 모델의 카운터가 있다면 대표적인 응답 본문의 측정값을 같은 응답의 `unscaled_tokens`로 나눈 값을 이후 비슷한 요청의 `token_scale`로 전달하세요. 예를 들어 본문이 250토큰으로 측정되고 기본 추정이 200이면 1.25입니다. 대화 전체의 입력·출력·캐시 토큰은 이 비율에 넣지 않습니다. 압축으로 이전 본문이 사라진 경우 `fresh: true`로 다시 받습니다. [모델별 조사, 추정 방법과 검증](docs/MODEL_CONTEXT.md)
+
 ```sh
 .build/release/contextos context "로그인 수정" --path /path/to/project
 .build/release/contextos watch /path/to/project

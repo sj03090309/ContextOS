@@ -11,11 +11,9 @@ final class ContextBundleBuilder {
     }
     struct Entry {
         var file: ScoredFile
-        var body: String
         var section: String
         var hash: String?
         var dedup: Bool
-        var fullCharacters: Int
     }
     struct Plan {
         var requests: [String: Request] = [:]
@@ -94,26 +92,30 @@ final class ContextBundleBuilder {
                                     requireAllNames: !request.names.isEmpty)
     }
 
+    private func section(path: String, body: String, note: String = "") -> String {
+        "// ===== FILE: \(path)\(note) =====\n" + body + (body.hasSuffix("\n") ? "\n" : "\n\n")
+    }
+
     private func entry(path: String, document: CodeSlicer.PreparedSource, slice: CodeSlicer.SliceResult,
                        compact: Bool, caller: String) -> Entry {
         let body = slice.content
         var note = ""
         if slice.sliced && !compact { note = "  (\(slice.totalLines)줄 중 \(slice.keptLines)줄, 관련 심볼만)" }
         if !slice.omittedLocalNames.isEmpty { note = "  (부분 코드; 필수 본문 미포함)" }
-        func section(_ text: String, note: String = "") -> String {
-            "// ===== FILE: \(path)\(note) =====\n" + text + (text.hasSuffix("\n") ? "\n" : "\n\n")
-        }
         let hash = memory.map { _ in SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined() }
         let marker = "// FILE: \(path) (이미 전달됨; fresh=true로 재요청)\n\n"
-        let fullSection = section(body, note: note)
-        let dedup = hash.map { memory?.isUnchanged(project: access.root.path, path: path, bodyHash: $0) == true } == true && marker.count < fullSection.count
+        let fullSection = section(path: path, body: body, note: note)
+        let estimator = service.optimizer.estimator
+        let fullCost = estimator.estimate(text: fullSection)
+        let dedup = hash.map { memory?.isUnchanged(project: access.root.path, path: path, bodyHash: $0) == true } == true
+            && estimator.estimate(text: marker) < fullCost
         var file = ranked[path] ?? ScoredFile(path: path, language: document.language,
             score: (ranked[caller]?.score ?? 1) * service.optimizer.linkDecay,
             estimatedTokens: 0, reasons: [])
         if path != caller { file.reasons.insert("required implementation from \(caller)", at: 0) }
         let output = dedup ? marker : fullSection
-        file.estimatedTokens = service.optimizer.estimator.estimate(text: output)
-        return Entry(file: file, body: body, section: output, hash: hash, dedup: dedup, fullCharacters: section(document.source).count)
+        file.estimatedTokens = dedup ? estimator.estimate(text: marker) : fullCost
+        return Entry(file: file, section: output, hash: hash, dedup: dedup)
     }
 
     private func expand(_ committed: Plan, root: ScoredFile, compact: Bool) -> Plan {
@@ -165,7 +167,7 @@ final class ContextBundleBuilder {
         return plan
     }
 
-    func build() -> (selection: ContextSelection, bundle: String, skipped: Int, deliveredFull: Int) {
+    func build(measureFullText: Bool) -> (selection: ContextSelection, bundle: String, skipped: Int, deliveredFull: Int) {
         let estimator = service.optimizer.estimator
         let candidates = roots
         var plan = Plan()
@@ -270,21 +272,23 @@ final class ContextBundleBuilder {
             if estimator.estimate(text: bundle + failureNotice) <= selection.tokenBudget { bundle += failureNotice }
             else if estimator.estimate(text: bundle + "// 필수 코드 누락: 예산/탐색 한도\n") <= selection.tokenBudget { bundle += "// 필수 코드 누락: 예산/탐색 한도\n" }
         }
-        bundle += service.signatureOutline(for: result.excluded, projectRoot: access.root,
-            tokenBudget: max(0, selection.tokenBudget - estimator.estimate(text: bundle)))
-        var fullCharacters = 0, skipped = 0
+        bundle = service.appendingSignatureOutline(to: bundle, for: result.excluded, projectRoot: access.root,
+            tokenBudget: selection.tokenBudget)
+        var fullText = "", skipped = 0
         for path in plan.order {
             guard let entry = plan.entries[path] else { continue }
             if entry.dedup { skipped += 1 }
             else {
-                fullCharacters += entry.fullCharacters
+                if measureFullText, requiredFailure.isEmpty, let source = documents[path]?.source {
+                    fullText += section(path: path, body: source)
+                }
                 if let hash = entry.hash { memory?.markServed(project: access.root.path, path: path, bodyHash: hash) }
             }
         }
         result.estimatedTokens = estimator.estimate(text: bundle)
         result.contextScore = ContextOptimizer.contextScore(included: result.included, excluded: result.excluded)
         // Missing required code is not a successful token saving.
-        let baseline = requiredFailure.isEmpty ? estimator.estimate(characterCount: fullCharacters, language: .unknown) : 0
+        let baseline = estimator.estimate(text: fullText)
         return (result, bundle, skipped, baseline)
     }
 }

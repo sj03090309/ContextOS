@@ -3,7 +3,8 @@
 
 Usage: python3 scripts/benchmark_context.py --binary /path/to/contextos-mcp
 Requires macOS sandbox-exec: benchmark deliveries must not change real analytics.
-Token figures use ContextOS's local text estimate, not a provider tokenizer.
+Legacy estimates keep the historical character-based comparison reproducible.
+For budget checks, use the MCP server's text estimate when available.
 """
 import argparse
 import json
@@ -36,6 +37,7 @@ class MCP:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1, cwd=cwd, env=child_environment)
         self.counter = 0
+        self.last_text_estimate = None
 
     def request(self, method, params):
         self.counter += 1
@@ -58,6 +60,7 @@ class MCP:
     def call(self, name, root, **args):
         result, elapsed = self.request("tools/call", {"name": name, "arguments": {"path": str(root), **args}})
         assert not result.get("isError"), result
+        self.last_text_estimate = result.get("_meta", {}).get("sj03090309.github.io/contextos", {}).get("estimated_tokens")
         return result["content"][0]["text"], elapsed
 
     def close(self):
@@ -135,7 +138,9 @@ def main():
             report["complete_response_budgets"] = []
             for budget in [1, 30, 100, 250, 500]:
                 text, _ = server.call("read_optimized", root, query="target", token_budget=budget, fresh=True)
-                report["complete_response_budgets"].append({"budget": budget, "response_tokens": estimate(text)})
+                reported = server.last_text_estimate
+                report["complete_response_budgets"].append({"budget": budget,
+                    "response_tokens": reported if reported is not None else estimate(text)})
 
             first, _ = server.call("index_project", root)
             second, _ = server.call("index_project", root)

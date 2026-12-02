@@ -4,12 +4,12 @@ import ContextOSCore
 
 /// A minimal MCP server over stdio (newline-delimited JSON-RPC 2.0).
 ///
-/// Exposes ContextOS to Claude Code as tools. Deliberately dependency-free and
+/// Exposes ContextOS to coding agents as tools. Deliberately dependency-free and
 /// synchronous: MCP requests arrive one line at a time and are handled in order.
 ///
 /// Protocol invariant: **stdout carries only JSON-RPC**. All logging goes to
 /// stderr via `log(_:)`.
-struct MCPServer {
+final class MCPServer {
 
     static let name = "contextos"
     static let version = ContextOSVersion.current
@@ -19,7 +19,8 @@ struct MCPServer {
     let service = ContextService()
     /// Per-session dedup: bodies already delivered aren't resent while this
     /// MCP process (i.e. this agent session) is alive.
-    let memory = SessionMemory()
+    private var memory = SessionMemory()
+    private var lastReadModel: String?
     /// Cross-process "an agent is using me right now" signal for the menu-bar
     /// mascot, throttled to one post per second.
     let heartbeat = Heartbeat()
@@ -140,25 +141,25 @@ struct MCPServer {
         do {
             try RuntimeSupport.require(.projectFiles)
             #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
-            let text: String
+            let result: [String: Any]
             switch name {
             case "index_project":
-                text = try toolIndexProject(args)
+                result = toolResult(try toolIndexProject(args))
             case "get_relevant_context":
-                text = try toolGetRelevantContext(args)
+                result = try contextResult(args, planOnly: true)
             case "read_optimized":
-                text = try toolReadOptimized(args)
+                result = try contextResult(args, planOnly: false)
             case "project_stats":
-                text = try toolProjectStats(args)
+                result = toolResult(try toolProjectStats(args))
             case "get_project_rules":
-                text = toolProjectRules(args)
+                result = toolResult(toolProjectRules(args))
             case "restore_session":
-                text = toolRestoreSession(args)
+                result = toolResult(toolRestoreSession(args))
             default:
                 reply(id: id, result: toolResult("Unknown tool: \(name)", isError: true))
                 return
             }
-            reply(id: id, result: toolResult(text))
+            reply(id: id, result: result)
             #endif
         } catch let error as PlatformSupportError {
             reply(id: id, result: toolResult(error.localizedDescription, isError: true))
@@ -184,63 +185,32 @@ struct MCPServer {
         return lines.joined(separator: "\n")
     }
 
-    private func toolGetRelevantContext(_ args: [String: Any]) throws -> String {
-        guard let query = string(args, "query"), !query.isEmpty else {
-            throw ToolError.missing("query")
-        }
+    private func contextResult(_ args: [String: Any], planOnly: Bool) throws -> [String: Any] {
+        guard let query = string(args, "query"), !query.isEmpty else { throw ToolError.missing("query") }
+        let request = MCPContextRequest(
+            model: string(args, "model") ?? ProcessInfo.processInfo.environment["CONTEXTOS_MODEL"],
+            limit: integer(args, "token_budget"), remaining: integer(args, "remaining_context_tokens"),
+            reserved: integer(args, "reserved_tokens"), scale: (args["token_scale"] as? NSNumber)?.doubleValue)
         let root = projectRoot(from: args)
-        let budget = integer(args, "token_budget") ?? 8000
-        // Planning call — points at files but delivers no content, so it records
-        // no saving (only read_optimized, the delivery, does).
-        let selection = try service.relevantContext(query: query, projectRoot: root, tokenBudget: budget)
+        let service = ContextService(optimizer: ContextOptimizer(estimator: request.estimator))
 
-        guard !selection.isEmpty else {
-            return "No relevant files found."
+        if !planOnly {
+            if args["fresh"] as? Bool == true || lastReadModel != request.model { memory = SessionMemory() }
+            lastReadModel = request.model
+        }
+        guard request.budget > 0 else { return request.result("", status: "no_budget") }
+        if planOnly {
+            let selection = try service.relevantContext(query: query, projectRoot: root, tokenBudget: request.budget)
+            guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
+            return request.result(request.plan(selection), status: selection.omissions.isEmpty ? "ok" : "incomplete")
         }
 
-        var out = """
-        Query: \(SensitiveFilePolicy.redactingReferences(in: query))
-        Context Score: \(selection.contextScore)/100  |  Budget: \(TokenEstimator.humanReadable(selection.tokenBudget))  |  Estimated: \(TokenEstimator.humanReadable(selection.estimatedTokens))
-
-        Suggested starting files within the estimated budget (\(selection.included.count)):
-        """
-        for file in selection.included {
-            let reason = file.reasons.first ?? ""
-            out += "\n  - \(file.path)  (\(TokenEstimator.humanReadable(file.estimatedTokens)))  — \(reason)"
-        }
-        if !selection.excluded.isEmpty {
-            let names = selection.excluded.prefix(8).map(\.path).joined(separator: ", ")
-            out += "\n\nAdditional ranked files outside this delivery budget: \(names)"
-        }
-        if !selection.omissions.isEmpty { out += "\n\nRequired code incomplete: " + selection.omissions.joined(separator: "; ") }
-        out += "\n\nTip: fetch these with `read_optimized` to get their contents inside the budget."
-        return out
-    }
-
-    private func toolReadOptimized(_ args: [String: Any]) throws -> String {
-        guard let query = string(args, "query"), !query.isEmpty else {
-            throw ToolError.missing("query")
-        }
-        let root = projectRoot(from: args)
-        let budget = integer(args, "token_budget") ?? 8000
-        // fresh=true bypasses the session dedup — the agent lost earlier
-        // context (compaction) and needs the bodies again.
-        let fresh = (args["fresh"] as? Bool) ?? false
-        let (selection, bundle, _, deliveredFull, deliveredTokens) = try service.optimizedBundle(
-            query: query, projectRoot: root, tokenBudget: budget, memory: fresh ? nil : memory
-        )
-        guard !selection.isEmpty else {
-            return "No relevant files found."
-        }
-        // Honest delivery saving: full size of the files actually delivered vs
-        // the complete sliced/deduped response, including any outline.
-        service.recordDelivery(
-            query: query, projectRoot: root,
-            fullTokens: deliveredFull, deliveredTokens: deliveredTokens,
+        let (selection, bundle, _, full, delivered) = try service.optimizedBundle(
+            query: query, projectRoot: root, tokenBudget: request.budget, memory: memory)
+        guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
+        service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: delivered,
             contextScore: selection.contextScore, fileCount: selection.included.count)
-        // Bundle framing and per-file dedup markers are already included in
-        // its budget. Adding another header here would exceed small budgets.
-        return bundle
+        return request.result(bundle, status: selection.omissions.isEmpty ? "ok" : "incomplete", estimatedTokens: delivered)
     }
 
     private func toolProjectStats(_ args: [String: Any]) throws -> String {
@@ -299,13 +269,18 @@ struct MCPServer {
               let properties = schema["properties"] as? [String: [String: Any]],
               let required = schema["required"] as? [String],
               required.allSatisfy({ args[$0] != nil }) else { return false }
+        if properties["reserved_tokens"] != nil, args["reserved_tokens"] != nil, args["remaining_context_tokens"] == nil { return false }
         for (key, value) in args {
             guard let property = properties[key] else { continue }
             switch property["type"] as? String {
             case "string":
                 guard let string = value as? String, !string.contains("\0"),
                       key != "query" || !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            case "integer": guard integer(args, key) != nil else { return false }
+            case "integer":
+                guard let number = integer(args, key), number >= (property["minimum"] as? Int ?? Int.min) else { return false }
+            case "number":
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      number.doubleValue.isFinite, number.doubleValue > 0 else { return false }
             case "boolean":
                 guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
             default: return false

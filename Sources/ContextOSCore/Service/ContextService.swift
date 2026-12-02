@@ -188,7 +188,7 @@ public struct ContextService: Sendable {
             query: query, projectRoot: projectRoot, tokenBudget: Int.max
         )
         selection.tokenBudget = max(0, tokenBudget)
-        let assembled = assembleBundle(selection, projectRoot: projectRoot, memory: memory)
+        let assembled = assembleBundle(selection, projectRoot: projectRoot, memory: memory, measureFullText: true)
         return (assembled.selection, assembled.bundle, assembled.skipped,
                 assembled.deliveredFull, assembled.selection.estimatedTokens)
     }
@@ -221,7 +221,8 @@ public struct ContextService: Sendable {
     private func assembleBundle(
         _ selection: ContextSelection,
         projectRoot: URL,
-        memory: SessionMemory?
+        memory: SessionMemory?,
+        measureFullText: Bool = false
     ) -> (selection: ContextSelection, bundle: String, skipped: Int, deliveredFull: Int) {
         guard let builder = try? ContextBundleBuilder(service: self, selection: selection, projectRoot: projectRoot, memory: memory) else {
             var failed = selection
@@ -231,36 +232,41 @@ public struct ContextService: Sendable {
             failed.omissions = ["프로젝트 코드 접근 실패"]
             return (failed, "", 0, 0)
         }
-        return builder.build()
+        return builder.build(measureFullText: measureFullText)
     }
 
     /// A signatures-only outline of relevant files that didn't fit the budget,
     /// built from the index (no file reads). A few tokens buy the agent the
     /// structure of what else exists, and the line numbers to ask for it.
-    func signatureOutline(for excluded: [ScoredFile], projectRoot: URL, tokenBudget: Int) -> String {
-        guard !excluded.isEmpty, tokenBudget > 0 else { return "" }
+    func appendingSignatureOutline(to body: String, for excluded: [ScoredFile], projectRoot: URL, tokenBudget: Int) -> String {
+        guard !excluded.isEmpty, tokenBudget > 0 else { return body }
+        let estimator = optimizer.estimator
+        let remaining = tokenBudget - estimator.estimate(text: body)
+        guard remaining > 0 else { return body }
         let shown = Array(excluded.prefix(5))
         guard let store = try? Indexer.openStore(forProjectRoot: projectRoot),
               // Targeted: only the shown files' symbols, not the whole table.
               let symbolsByPath = try? store.symbols(forPaths: shown.map(\.path))
-        else { return "" }
+        else { return body }
 
         var out = "// 시그니처 목차 (본문 예산 초과)\n"
         var hasFile = false
         for file in shown {
             let heading = "// \(file.path)\n"
-            guard optimizer.estimator.estimate(text: out + heading) <= tokenBudget else { break }
+            guard estimator.estimate(text: out + heading) <= remaining else { break }
             out += heading
             hasFile = true
             guard let symbols = symbolsByPath[file.path], !symbols.isEmpty else { continue }
             for sym in symbols.prefix(12) {
                 let line = "//   L\(sym.line)  \(sym.kind.rawValue) \(sym.name)\n"
-                guard optimizer.estimator.estimate(text: out + line) <= tokenBudget else { break }
+                guard estimator.estimate(text: out + line) <= remaining else { break }
                 out += line
             }
         }
         // Don't spend the last tokens on an empty outline heading.
-        return hasFile ? out : ""
+        guard hasFile else { return body }
+        let combined = body + out
+        return estimator.estimate(text: combined) <= tokenBudget ? combined : body
     }
 
     /// Record the **delivery** saving: the full-file size of what ContextOS
@@ -292,7 +298,7 @@ public struct ContextService: Sendable {
     public func summary(projectRoot: URL) throws -> ProjectSummary {
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
         let total = try store.allFiles().reduce(0) { sum, file in
-            sum + optimizer.estimator.estimate(characterCount: file.byteSize, language: file.language)
+            sum + optimizer.estimator.estimate(byteCount: file.byteSize, language: file.language)
         }
         return ProjectSummary(
             files: try store.fileCount(),
