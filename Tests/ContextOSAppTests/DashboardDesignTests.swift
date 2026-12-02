@@ -397,7 +397,7 @@ struct DashboardDesignTests {
                 phase: state == "populated" ? .active : duration == nil ? .notObserved : .paused,
                 partial: state == "missing")
             let status = state == "disabled" ? "자동 기록 꺼짐" : state == "populated" ? "기록 중"
-                : state == "missing" ? "IDE에서 작업을 시작해 보세요" : "작업 대기 중"
+                : state == "missing" ? "IDE나 터미널에서 작업을 시작해 보세요" : "작업 대기 중"
             for scheme in [ColorScheme.dark, .light] {
                 let view = VStack(spacing: 12) {
                     DevelopmentTimeCard(snapshot: activity, status: status, recording: state == "populated")

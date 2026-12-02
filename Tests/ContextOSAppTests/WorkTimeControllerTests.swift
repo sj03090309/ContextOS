@@ -201,7 +201,7 @@ struct WorkTimeControllerTests {
         controller.setForegroundEnabled(true)
         #expect(!controller.bridgeEnabled)
         #expect(controller.estimatedActivity.estimatedNanoseconds == nil)
-        #expect(controller.activityStatus == "지원 IDE 활동 대기 · 미관측")
+        #expect(controller.activityStatus == "지원 IDE·터미널 활동 대기 · 미관측")
 
         frontmost = "com.jetbrains.intellij"
         workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -289,6 +289,32 @@ struct WorkTimeControllerTests {
         #expect(ForegroundEditors.label(for: "com.jetbrains.webstorm") == "WebStorm")
         #expect(ForegroundEditors.label(for: "com.jetbrains.toolbox") == nil)
         #expect(ForegroundEditors.label(for: "com.jetbrains.pycharm.helper") == nil)
+    }
+
+    @Test("Terminals and further editors count under the same front-app and recent-input rule")
+    func terminalsAndEditors() {
+        let expected = ["com.apple.Terminal": "터미널", "com.googlecode.iterm2": "iTerm2",
+                        "dev.warp.Warp-Stable": "Warp", "dev.warp.Warp-Preview": "Warp", "com.mitchellh.ghostty": "Ghostty",
+                        "com.github.wez.wezterm": "WezTerm", "org.alacritty": "Alacritty", "net.kovidgoyal.kitty": "kitty",
+                        "dev.zed.Zed": "Zed", "dev.zed.Zed-Preview": "Zed", "com.sublimetext.4": "Sublime Text",
+                        "com.sublimetext.3": "Sublime Text", "com.exafunction.windsurf": "Windsurf", "com.panic.Nova": "Nova"]
+        for (bundleID, name) in expected { #expect(ForegroundEditors.label(for: bundleID) == name) }
+        #expect(ForegroundEditors.installedNames(isInstalled: ["com.apple.Terminal", "dev.zed.Zed-Preview"].contains) == ["Zed", "터미널"])
+        #expect(ForegroundEditors.label(for: "com.mitchellh.ghostty-dock-tile") == nil)
+        #expect(ForegroundEditors.label(for: "com.apple.Safari") == nil)
+
+        var idle: TimeInterval = 0
+        let controller = WorkTimeController(restoreConnections: false, workspaceNotifications: NotificationCenter(),
+                                            distributedNotifications: NotificationCenter(), applicationNotifications: NotificationCenter(),
+                                            frontmostBundleIdentifier: { "com.apple.Terminal" }, secondsSinceLastInput: { idle })
+        defer { controller.reset() }
+        controller.setForegroundEnabled(true)
+        controller.refreshActivity()
+        #expect(controller.editorLabel == "터미널")
+        #expect(controller.estimatedActivity.phase == .active)
+        idle = 301                                      // the unchanged 5-minute input window
+        controller.refreshActivity()
+        #expect(controller.estimatedActivity.phase == .paused)
     }
 
     @Test("IDE activation counts only one foreground interval and ignores background time")

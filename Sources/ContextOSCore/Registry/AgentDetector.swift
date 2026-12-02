@@ -1,4 +1,5 @@
 import Foundation
+import ContextOSUsage
 
 /// A locally-detected AI coding agent.
 public struct DetectedAgent: Sendable, Identifiable, Equatable {
@@ -58,7 +59,8 @@ public enum ContextOSConnectionStatus: Sendable, Equatable {
 /// Whether a local, agent-authored token total is available to display.
 public enum LocalUsageStatus: Sendable, Equatable {
     /// The token total is reconstructed from this agent's own local transcript.
-    case reported(tokens: Int)
+    /// `issues` names records it could not include, so the total is a floor.
+    case reported(tokens: Int, issues: [CollectionIssue] = [])
     /// The agent is supported, but no local token record exists yet.
     case noLocalRecord
     /// Collection is disabled; existing records have not been inspected.
@@ -68,7 +70,8 @@ public enum LocalUsageStatus: Sendable, Equatable {
 
     public var summary: String {
         switch self {
-        case .reported(let tokens): return "로컬 기록 \(TokenEstimator.korean(tokens)) 토큰"
+        case .reported(let tokens, let issues):
+            return (["로컬 기록 \(TokenEstimator.korean(tokens)) 토큰"] + issues.map(\.label)).joined(separator: " · ")
         case .noLocalRecord: return "로컬 사용 기록 없음"
         case .paused: return "로그 집계 꺼짐"
         case .unavailable: return "로컬 토큰 기록 미제공"
@@ -133,7 +136,9 @@ public enum AgentDetector {
         guard AgentLogCollectionPolicy.isEnabled else { return .paused }
         guard let snapshot else { return .noLocalRecord }
         guard snapshot.availableAgents.contains(agent) else { return .noLocalRecord }
-        return .reported(tokens: snapshot.byAgent[agent, default: 0])
+        let issues = snapshot.issues[agent] ?? []
+        return .reported(tokens: snapshot.byAgent[agent, default: 0],
+                         issues: CollectionIssue.allCases.filter(issues.contains))
     }
 
     private static func mcpStatus(in url: URL) -> ContextOSConnectionStatus {

@@ -53,7 +53,7 @@ final class WorkTimeController: ObservableObject {
         if observationSuspended { return "잠금·절전 중 · 자동 재개 대기" }
         if let activityStoreStatus { return activityStoreStatus }
         if estimatedActivity.phase != .notObserved { return estimatedActivity.label }
-        return "지원 IDE 활동 대기 · 미관측"
+        return "지원 IDE·터미널 활동 대기 · 미관측"
     }
     /// Short report status; collection diagnostics stay in settings and help.
     var developmentTimeStatus: String {
@@ -63,7 +63,7 @@ final class WorkTimeController: ObservableObject {
         switch estimatedActivity.phase {
         case .active: return "기록 중"
         case .paused: return "작업 대기 중"
-        case .notObserved: return "IDE에서 작업을 시작해 보세요"
+        case .notObserved: return "IDE나 터미널에서 작업을 시작해 보세요"
         }
     }
     private var activityFile: URL {

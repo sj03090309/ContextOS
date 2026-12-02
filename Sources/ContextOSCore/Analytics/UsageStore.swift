@@ -116,6 +116,9 @@ private struct CachedSessionAccounting: Codable {
     var fileIdentity: UInt64?
     var accounting: CodexSessionAccounting?
     var claude: ClaudeSessionAccounting?
+    // Optional so earlier saved states still decode.
+    var skipping: Bool?
+    var issues: [CollectionIssue]?
 }
 
 public struct SessionCacheRow: Sendable {
@@ -142,6 +145,10 @@ public struct SessionCacheRow: Sendable {
     public var projects: [String: SessionProjectUsage]
     public var codexAccounting: CodexSessionAccounting?
     public var claudeAccounting: ClaudeSessionAccounting?
+    /// `size` stops inside an over-long line; the next read skips to its end.
+    public var skippingLongLine = false
+    /// Why this parse is incomplete, e.g. a skipped over-long usage record.
+    public var issues: Set<CollectionIssue> = []
 
     public init(path: String, agent: String, mtime: Double, size: Int,
                 cursor: Double = 0, lastProject: String = "",
@@ -438,6 +445,8 @@ public final class UsageStore {
                 out[path]?.codexAccounting = cached.accounting
                 out[path]?.claudeAccounting = cached.claude
                 out[path]?.fileIdentity = cached.fileIdentity
+                out[path]?.skippingLongLine = cached.skipping ?? false
+                out[path]?.issues = Set(cached.issues ?? [])
             }
         }
         return out
@@ -501,7 +510,9 @@ public final class UsageStore {
                 }
                 do {
                     let data = try JSONEncoder().encode(CachedSessionAccounting(mtime: row.mtime, size: row.size,
-                        fileIdentity: row.fileIdentity, accounting: row.codexAccounting, claude: row.claudeAccounting))
+                        fileIdentity: row.fileIdentity, accounting: row.codexAccounting, claude: row.claudeAccounting,
+                        skipping: row.skippingLongLine ? true : nil,
+                        issues: row.issues.isEmpty ? nil : CollectionIssue.allCases.filter(row.issues.contains)))
                     sqlite3_reset(accountingStmt)
                     bindText(accountingStmt, 1, row.path)
                     bindText(accountingStmt, 2, String(decoding: data, as: UTF8.self))

@@ -110,6 +110,7 @@ final class TranscriptCache: @unchecked Sendable {
         var seenRequests = Set<String>()
         var claudeMessages: [String: ClaudeSessionAccounting.Message] = [:]
         for row in ordered {
+            if !row.issues.isEmpty { snapshot.issues[row.agent, default: []].formUnion(row.issues) }
             for (id, message) in row.claudeAccounting?.messages ?? [:] {
                 if let old = claudeMessages[id], old.tokens >= message.tokens { continue }
                 claudeMessages[id] = message
