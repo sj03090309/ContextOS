@@ -67,9 +67,25 @@ final class SourceDependencyResolver {
         return (1..<match.numberOfRanges).map { match.range(at: $0).location == NSNotFound ? "" : string.substring(with: match.range(at: $0)) }
     }
 
-    func resolve(path: String, document: CodeSlicer.PreparedSource, code: String,
-                 requested: Set<String>, availableNames: (String) -> Set<String>) throws -> Resolution {
-        guard !code.isEmpty else { return Resolution() }
+    /// What the text of a slice says by itself, before anything is looked up.
+    /// The same document is resolved again for each request merged into it
+    /// and for the compact retry, usually over the same lines.
+    private struct CodeFacts {
+        /// Identifiers outside import statements.
+        var identifiers: Set<String>
+        /// `a.b.c` chains: each prefix and the member that follows it.
+        var members: [String: Set<String>]
+    }
+
+    /// Swift-only readings of the same text, made the first time a Swift file needs them.
+    private struct SwiftCodeFacts {
+        /// Called names in source order, without `receiver.name(` calls.
+        var callNames: [String]
+        /// Declared or constructed types per local name.
+        var aliases: [String: Set<String>]
+    }
+
+    private func codeFacts(_ code: String) -> CodeFacts {
         var depth = 0
         let activeCode = code.components(separatedBy: "\n").filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -83,13 +99,39 @@ final class SourceDependencyResolver {
             }
             return !skip
         }.joined(separator: "\n")
-        let used = SourceLexicon.identifiers(activeCode).union(requested)
         let text = code as NSString
         var members: [String: Set<String>] = [:]
         for match in Self.member.matches(in: code, range: NSRange(location: 0, length: text.length)) {
             let parts = text.substring(with: match.range).split(separator: ".").map(String.init)
             for i in 1..<parts.count { members[parts[..<i].joined(separator: "."), default: []].insert(parts[i]) }
         }
+        return CodeFacts(identifiers: SourceLexicon.identifiers(activeCode), members: members)
+    }
+
+    private func swiftCodeFacts(_ code: String) -> SwiftCodeFacts {
+        let text = code as NSString
+        var callNames: [String] = []
+        for match in Self.call.matches(in: code, range: NSRange(location: 0, length: text.length)) {
+            let range = match.range(at: 1)
+            if range.location > 0 && text.substring(with: NSRange(location: range.location - 1, length: 1)) == "." { continue }
+            callNames.append(text.substring(with: range))
+        }
+        // Track straightforward local/property type annotations and
+        // constructor bindings. Do not guess the type of arbitrary values.
+        var aliases = parameterTypes(code)
+        for match in Self.typedValue.matches(in: code, range: NSRange(location: 0, length: text.length)) {
+            let typeRange = match.range(at: 2).location == NSNotFound ? match.range(at: 3) : match.range(at: 2)
+            aliases[text.substring(with: match.range(at: 1)), default: []].insert(text.substring(with: typeRange))
+        }
+        return SwiftCodeFacts(callNames: callNames, aliases: aliases)
+    }
+
+    func resolve(path: String, document: CodeSlicer.PreparedSource, code: String,
+                 requested: Set<String>, availableNames: (String) -> Set<String>) throws -> Resolution {
+        guard !code.isEmpty else { return Resolution() }
+        let facts: CodeFacts = document.derived.value(forCode: code) { codeFacts(code) }
+        let used = facts.identifiers.union(requested)
+        var members = facts.members
         var result = Resolution()
         var bound = Set<String>()
         func add(_ module: String, names: Set<String>) {
@@ -246,20 +288,10 @@ final class SourceDependencyResolver {
         // free calls and explicit `Type.member` uses using targeted index lookups.
         if document.language == .swift {
             let local = Set(document.parsed.symbols.map(\.name))
+            let swift: SwiftCodeFacts = document.derived.value(forCode: code) { swiftCodeFacts(code) }
             var calls = Set<String>()
-            for match in Self.call.matches(in: code, range: NSRange(location: 0, length: text.length)) {
-                let range = match.range(at: 1)
-                if range.location > 0 && text.substring(with: NSRange(location: range.location - 1, length: 1)) == "." { continue }
-                let name = text.substring(with: range)
-                if !local.contains(name) && !bound.contains(name) { calls.insert(name) }
-            }
-            // Track straightforward local/property type annotations and
-            // constructor bindings. Do not guess the type of arbitrary values.
-            var aliases = parameterTypes(code)
-            for match in Self.typedValue.matches(in: code, range: NSRange(location: 0, length: text.length)) {
-                let typeRange = match.range(at: 2).location == NSNotFound ? match.range(at: 3) : match.range(at: 2)
-                aliases[text.substring(with: match.range(at: 1)), default: []].insert(text.substring(with: typeRange))
-            }
+            for name in swift.callNames where !local.contains(name) && !bound.contains(name) { calls.insert(name) }
+            let aliases = swift.aliases
             let ambiguous = aliases.filter { alias, types in
                 types.count > 1 && !(members[alias] ?? []).union(members["self." + alias] ?? []).isEmpty
             }

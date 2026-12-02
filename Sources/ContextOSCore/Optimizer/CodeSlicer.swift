@@ -39,6 +39,54 @@ public struct CodeSlicer: Sendable {
         let lexicon: SourceLexicon
         let parsed: ParsedFile
         var goReceivers: [Int: (name: String, type: String, headerEnd: Int)] = [:]
+        /// Answers computed from this source alone. One query slices and
+        /// resolves the same document many times; these live exactly as long
+        /// as the document does, so dropping it drops them.
+        let derived = DerivedFacts()
+    }
+
+    /// Per-document memo for pure functions of the document's text.
+    final class DerivedFacts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var symbolsByPass: [Int: [Symbol]] = [:]
+        private var byCode: [ObjectIdentifier: [String: Any]] = [:]
+
+        fileprivate func symbols(afterPasses passes: Int) -> [Symbol]? {
+            lock.lock(); defer { lock.unlock() }
+            return symbolsByPass[passes]
+        }
+
+        fileprivate func store(_ symbols: [Symbol], afterPasses passes: Int) {
+            lock.lock(); defer { lock.unlock() }
+            symbolsByPass[passes] = symbols
+        }
+
+        /// A value of one kind that depends only on `code`, a piece of this
+        /// document's text. Computed outside the lock: the same answer twice
+        /// is harmless.
+        func value<Value>(forCode code: String, compute: () -> Value) -> Value {
+            let kind = ObjectIdentifier(Value.self)
+            lock.lock()
+            let cached = byCode[kind]?[code] as? Value
+            lock.unlock()
+            if let cached { return cached }
+            let value = compute()
+            lock.lock(); defer { lock.unlock() }
+            byCode[kind, default: [:]][code] = value
+            return value
+        }
+    }
+
+    /// `parsed.symbols` after `passes` rounds of `addBindings`. A round reads
+    /// only the symbols it is given and the lexicon, and `slice` runs a second
+    /// round over the first one's result, so each round's result is remembered.
+    func symbols(of document: PreparedSource, bindingPasses passes: Int) -> [Symbol] {
+        guard passes > 0 else { return document.parsed.symbols }
+        if let cached = document.derived.symbols(afterPasses: passes) { return cached }
+        var symbols = self.symbols(of: document, bindingPasses: passes - 1)
+        addBindings(to: &symbols, lexicon: document.lexicon, language: document.language)
+        document.derived.store(symbols, afterPasses: passes)
+        return symbols
     }
 
     func prepare(source: String, language: Language) -> PreparedSource {
@@ -58,8 +106,7 @@ public struct CodeSlicer: Sendable {
     }
 
     func implementationNames(_ document: PreparedSource) -> Set<String> {
-        var symbols = document.parsed.symbols
-        addBindings(to: &symbols, lexicon: document.lexicon, language: document.language)
+        let symbols = self.symbols(of: document, bindingPasses: 1)
         let types = symbols.filter { $0.kind == .type }
         return Set(symbols.map { qualifiedName($0, in: types, document: document) })
     }
@@ -95,6 +142,7 @@ public struct CodeSlicer: Sendable {
         guard parser.supports(language), !lexicon.uncertain, !terms.isEmpty || !exactNames.isEmpty else { return whole() }
         guard compact || total >= minLinesToSlice || !exactNames.isEmpty else { return whole() }
         var symbols = parsed.symbols
+        var bindingPasses = 0
         let typeSymbols = symbols.filter { $0.kind == .type }
         let scopedNames = exactNames.contains { $0.contains(".") }
         func matchesExact(_ symbol: Symbol) -> Bool {
@@ -103,7 +151,8 @@ public struct CodeSlicer: Sendable {
         var exact = exactNames.isEmpty ? [] : symbols.indices.filter { matchesExact(symbols[$0]) }
         // Imported constants and properties also have implementation bodies.
         if (exact.isEmpty || requireAllNames) && !exactNames.isEmpty {
-            addBindings(to: &symbols, lexicon: lexicon, language: language)
+            bindingPasses = 1
+            symbols = self.symbols(of: document, bindingPasses: bindingPasses)
             exact = symbols.indices.filter { matchesExact(symbols[$0]) }
         }
         let matched = exact.isEmpty ? symbols.indices.filter { Self.matches(symbols[$0], terms: terms) } : exact
@@ -142,7 +191,7 @@ public struct CodeSlicer: Sendable {
         // complete source before building dependency maps we would not use.
         if !compact && Double(keep.count) > maxKeepFraction * Double(total)
             && (!collectReferences || selected.count == symbols.count) { return whole() }
-        addBindings(to: &symbols, lexicon: lexicon, language: language)
+        symbols = self.symbols(of: document, bindingPasses: bindingPasses + 1)
 
         var byName: [String: [Int]] = [:]
         for (i, sym) in symbols.enumerated() { byName[sym.name, default: []].append(i) }
@@ -290,7 +339,7 @@ public struct CodeSlicer: Sendable {
         return result
     }
 
-    private func addBindings(to symbols: inout [Symbol], lexicon: SourceLexicon, language: Language) {
+    func addBindings(to symbols: inout [Symbol], lexicon: SourceLexicon, language: Language) {
         // Local bindings already live inside retained function bodies. Only
         // module/type bindings need separate dependency retention.
         var functionEnds: [Int] = []
