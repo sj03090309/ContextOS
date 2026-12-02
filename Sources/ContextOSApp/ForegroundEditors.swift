@@ -15,6 +15,18 @@ enum ForegroundEditors {
         ("RubyMine", ["com.jetbrains.rubymine"]),
         ("RustRover", ["com.jetbrains.rustrover"]),
         ("WebStorm", ["com.jetbrains.WebStorm"]),
+        ("Zed", ["dev.zed.Zed", "dev.zed.Zed-Preview"]),
+        ("Sublime Text", ["com.sublimetext.4", "com.sublimetext.3"]),
+        ("Windsurf", ["com.exafunction.windsurf"]),
+        ("Nova", ["com.panic.Nova"]),
+        // Terminals run Claude Code/Codex CLI sessions; same front-app + input rule.
+        ("터미널", ["com.apple.Terminal"]),
+        ("iTerm2", ["com.googlecode.iterm2"]),
+        ("Warp", ["dev.warp.Warp-Stable", "dev.warp.Warp-Preview"]),
+        ("Ghostty", ["com.mitchellh.ghostty"]),
+        ("WezTerm", ["com.github.wez.wezterm"]),
+        ("Alacritty", ["org.alacritty"]),
+        ("kitty", ["net.kovidgoyal.kitty"]),
     ].map { name, bundleIDs in
         (name, bundleIDs.flatMap { id in
             id.hasPrefix("com.jetbrains.") ? [id, id + "-EAP"] : [id]

@@ -42,7 +42,7 @@ struct DevelopmentTimeCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashboardCard(radius: 22, padding: 18)
-        .help("지원 IDE의 활동으로 추정한 오늘의 개발 시간이에요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
+        .help("지원 IDE·터미널의 활동으로 추정한 오늘의 개발 시간이에요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
         .accessibilityElement(children: .combine)
     }
 }
@@ -68,15 +68,15 @@ struct EditorUsageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("IDE 사용 시간").font(.system(size: 12, weight: .semibold))
+                Text("IDE·터미널 사용 시간").font(.system(size: 12, weight: .semibold))
                 Spacer()
                 Text("이번 실행").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            .help("ContextOS를 연 뒤 각 IDE가 화면 앞에 있었던 시간이에요. 쉬는 시간도 포함하며 오늘 개발 시간과는 별도로 집계해요. 앱을 다시 열면 새로 시작해요.")
+            .help("ContextOS를 연 뒤 각 IDE·터미널이 화면 앞에 있었던 시간이에요. 쉬는 시간도 포함하며 오늘 개발 시간과는 별도로 집계해요. 앱을 다시 열면 새로 시작해요.")
             if entries.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("아직 사용 기록이 없어요").font(.system(size: 11, weight: .medium))
-                    Text(recordingEnabled ? "IDE에서 작업하면 여기에 표시돼요." : "설정에서 자동 기록을 켜 보세요.")
+                    Text(recordingEnabled ? "IDE나 터미널에서 작업하면 여기에 표시돼요." : "설정에서 자동 기록을 켜 보세요.")
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }.padding(.vertical, 8)
             } else {
@@ -163,7 +163,7 @@ struct WorkTimeSettings: View {
             Text("개발 시간").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
             SettingsSwitchRow(title: "개발 시간 자동 기록", isOn: Binding(get: { model.foregroundEnabled }, set: { model.setForegroundEnabled($0) }))
-            Text("IDE에서 활동한 시간을 추정해요. 5분간 입력이 없거나 잠금·절전 중이면 쉬어요. 입력 내용과 문서 제목은 읽지 않아요.")
+            Text("IDE·터미널에서 활동한 시간을 추정해요. 5분간 입력이 없거나 잠금·절전 중이면 쉬어요. 입력 내용과 문서 제목은 읽지 않아요.")
                 .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let status = model.activityStoreStatus {
                 Label("시간 기록을 저장하지 못했어요", systemImage: "exclamationmark.circle")
@@ -208,7 +208,7 @@ struct WidgetDisplaySettings: View {
         case .tokens: "AI 사용량"
         case .activity: "개발 시간"
         case .workTimer: "작업 타이머"
-        case .editorForeground: "IDE 사용 시간"
+        case .editorForeground: "IDE·터미널 사용 시간"
         }
     }
 }

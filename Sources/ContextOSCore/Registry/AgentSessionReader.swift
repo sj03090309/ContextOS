@@ -40,6 +40,9 @@ public struct AgentUsageSnapshot: Sendable {
     /// agent → local `yyyy-MM-dd` → tokens, for a per-agent split of any range.
     public var byAgentDay: [String: [String: Int]] = [:]
     public var sessions: [AgentSession] = []
+    /// agent → why its figures are limited, e.g. a skipped over-long record.
+    /// Empty means every supported record was read.
+    public var issues: [String: Set<CollectionIssue>] = [:]
 
     public init() {}
 }
@@ -179,9 +182,14 @@ public enum AgentSessionReader {
 
     // MARK: - Incremental parsing
 
+    /// Longest JSONL record parsed, the same cap as `ConcurrentUsageReader`.
+    /// A longer one is skipped without being buffered whole and reported.
+    static let maximumLineBytes = 2 * 1024 * 1024
+
     /// Return an up-to-date parse of one transcript, doing as little work as the
     /// file's state allows: nothing if it is unchanged, tail-only if it grew.
-    static func row(for file: URL, agent: String, cached: SessionCacheRow?) -> SessionCacheRow? {
+    static func row(for file: URL, agent: String, cached: SessionCacheRow?,
+                    maximumLineBytes: Int = AgentSessionReader.maximumLineBytes) -> SessionCacheRow? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
@@ -220,7 +228,8 @@ public enum AgentSessionReader {
         if let cached, size > cached.size {
             var row = cached
             row.mtime = mtime
-            guard let consumed = accumulate(file, from: cached.size, agent: agent, into: &row)
+            guard let consumed = accumulate(file, from: cached.size, agent: agent,
+                                            maximumLineBytes: maximumLineBytes, into: &row)
             else { return nil }
             row.size = cached.size + consumed
             return row
@@ -229,7 +238,8 @@ public enum AgentSessionReader {
         // No cache, or the file shrank/was rewritten — parse it whole.
         var row = SessionCacheRow(path: file.path, agent: agent, mtime: mtime, size: 0)
         row.fileIdentity = identity.uint64Value
-        guard let consumed = accumulate(file, from: 0, agent: agent, into: &row) else { return nil }
+        guard let consumed = accumulate(file, from: 0, agent: agent,
+                                        maximumLineBytes: maximumLineBytes, into: &row) else { return nil }
         row.size = consumed
         return row
     }
@@ -241,17 +251,41 @@ public enum AgentSessionReader {
     /// peaked this app at ~295MB. Line by line it stays flat.
     ///
     /// - Returns: bytes of complete lines consumed, or nil if unreadable.
-    private static func accumulate(_ file: URL, from offset: Int, agent: String,
+    private static func accumulate(_ file: URL, from offset: Int, agent: String, maximumLineBytes: Int,
                                    into row: inout SessionCacheRow) -> Int? {
         switch agent {
-        case "Codex": return accumulateCodex(file, from: offset, into: &row)
-        default: return accumulateClaude(file, from: offset, into: &row)
+        case "Codex": return accumulateCodex(file, from: offset, maximumLineBytes: maximumLineBytes, into: &row)
+        default: return accumulateClaude(file, from: offset, maximumLineBytes: maximumLineBytes, into: &row)
         }
+    }
+
+    struct LineRead { var consumed: Int; var skipping: Bool; var oversized: Bool }
+
+    /// Every complete line from `offset` holding one of `needles`, as
+    /// `LineReader.forEachLine` hands them out, but never buffering more than
+    /// `maximumLineBytes` (+ one chunk) of a single line. A longer line is
+    /// dropped; `oversized` reports one that may carry usage, as in
+    /// `ConcurrentUsageReader`. `skipping` resumes inside a dropped line.
+    static func lines(of file: URL, from offset: Int, matching needles: [String], agent: String,
+                      maximumLineBytes: Int, skipping: Bool,
+                      _ handler: (UnsafeRawBufferPointer) -> Void) -> LineRead? {
+        let nonAccounting = agent == "Codex"
+            ? ["response_item", "world_state", "compacted", "inter_agent_communication_metadata"]
+            : ["user", "attachment", "system", "queue-operation", "file-history-snapshot", "file-history-delta"]
+        var skip = skipping, oversized = false
+        let result = LineReader.boundedLines(of: file, from: offset, maximumLineBytes: maximumLineBytes,
+            maximumReadBytes: .max, skippingOversizedLine: &skip, onSkipped: {},
+            onSkippedPrefix: { bytes in
+                if LineReader.envelopeType(in: bytes).map({ !nonAccounting.contains($0) }) ?? true { oversized = true }
+            }) { line in
+            if needles.contains(where: { LineReader.contains(line, $0) }) { handler(line) }
+        }
+        return result.map { LineRead(consumed: $0.consumed, skipping: skip, oversized: oversized) }
     }
 
     // MARK: - Claude Code
 
-    private static func accumulateClaude(_ file: URL, from offset: Int,
+    private static func accumulateClaude(_ file: URL, from offset: Int, maximumLineBytes: Int,
                                          into row: inout SessionCacheRow) -> Int? {
         var acc = row
         var accounting = row.claudeAccounting ?? ClaudeSessionAccounting()
@@ -264,8 +298,8 @@ public enum AgentSessionReader {
             : row.lastProject
 
         // Keep usage and cwd metadata; reject unrelated turns on the raw bytes.
-        let consumed = LineReader.forEachLine(of: file, from: offset,
-                                              containingAny: ["\"usage\"", "\"cwd\""]) { line in
+        let read = lines(of: file, from: offset, matching: ["\"usage\"", "\"cwd\""], agent: "Claude Code",
+                         maximumLineBytes: maximumLineBytes, skipping: row.skippingLongLine) { line in
             guard let obj = jsonObject(line) else { return }
             guard obj["isSidechain"] as? Bool != true else { return }
             let message = obj["message"] as? [String: Any]
@@ -298,10 +332,12 @@ public enum AgentSessionReader {
             accounting.messages[key] = event
             acc.add(tokens: tokens - (previous?.tokens ?? 0), at: event.timestamp, project: event.project)
         }
+        guard let read else { return nil }
         acc.lastProject = cwd
         acc.claudeAccounting = accounting
+        acc.record(read)
         row = acc
-        return consumed
+        return read.consumed
     }
 
     /// Turn Claude Code's encoded project directory name (a path with "/"
@@ -317,15 +353,15 @@ public enum AgentSessionReader {
 
     // MARK: - Codex
 
-    private static func accumulateCodex(_ file: URL, from offset: Int,
+    private static func accumulateCodex(_ file: URL, from offset: Int, maximumLineBytes: Int,
                                         into row: inout SessionCacheRow) -> Int? {
         var acc = row
         var cwd = row.lastProject          // set once, by session_meta
         var accounting = row.codexAccounting ?? CodexSessionAccounting()
         var previous = max(0, accounting.legacyCounter ?? Int(exactly: row.cursor) ?? 0)
 
-        let consumed = LineReader.forEachLine(of: file, from: offset,
-                                              containingAny: ["\"cwd\"", "token_count", "token_usage_record"]) { line in
+        let read = lines(of: file, from: offset, matching: ["\"cwd\"", "token_count", "token_usage_record"],
+                         agent: "Codex", maximumLineBytes: maximumLineBytes, skipping: row.skippingLongLine) { line in
             guard let obj = jsonObject(line),
                   let payload = obj["payload"] as? [String: Any]
             else { return }
@@ -380,12 +416,14 @@ public enum AgentSessionReader {
                 return
             }
         }
+        guard let read else { return nil }
         acc.cursor = Double(previous)
         accounting.legacyCounter = previous
         acc.lastProject = cwd
         acc.codexAccounting = accounting
+        acc.record(read)
         row = acc
-        return consumed
+        return read.consumed
     }
 
     /// One JSONL line as a dictionary, straight from its bytes.
@@ -400,5 +438,13 @@ public enum AgentSessionReader {
         guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               let value = Int(number.stringValue), value >= 0 else { return nil }
         return value
+    }
+}
+
+private extension SessionCacheRow {
+    /// Carry the skip cursor across passes; a dropped usage record stays reported.
+    mutating func record(_ read: AgentSessionReader.LineRead) {
+        skippingLongLine = read.skipping
+        if read.oversized { issues.insert(.oversizedRecord) }
     }
 }

@@ -215,7 +215,7 @@ private struct PopoverDevelopmentRow: View {
         PopoverRow(symbol: "clock", tint: .purple, title: "개발 시간",
                    value: value.map { $0 + (activity.partial ? " · 일부 기록" : "") } ?? model.developmentTimeStatus,
                    compact: compact, open: open)
-            .help("지원 IDE에서 활동한 시간의 추정치예요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
+            .help("지원 IDE·터미널에서 활동한 시간의 추정치예요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
     }
 }
 
