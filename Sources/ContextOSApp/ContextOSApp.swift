@@ -12,6 +12,8 @@ enum ContextOSApp {
         // opens a real default window on URL/reopen events; hiding guessed
         // scene identifiers cannot make that lifecycle reliable.
         let application = NSApplication.shared
+        // Keep the native Dock tile registered alongside the menu-bar status item.
+        application.setActivationPolicy(.regular)
         let delegate = AppDelegate()
         application.delegate = delegate
         withExtendedLifetime(delegate) {
@@ -41,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         if didLaunch { showUsage() } else { pendingPage = .usage }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if popover.isShown { popover.performClose(nil) }
         if didLaunch { openDashboardWindow() } else { pendingDashboardWindow = true }
         return false
     }
@@ -139,7 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         windowMenu.addItem(withTitle: "모두 앞으로 가져오기", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = windowMenu
         if isUsageReview {
-            NSApp.setActivationPolicy(.regular)
             let args = ProcessInfo.processInfo.arguments
             if let index = args.firstIndex(of: "--usage-render-dir"), args.indices.contains(index + 1) {
                 do { try UsageReviewRenderer.render(to: URL(fileURLWithPath: args[index + 1])) }
@@ -150,8 +152,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
             usageWindow.show(UsageReviewRoot(), title: reviewTitle)
             return
         }
-        // Keep the menu-bar presence independent of the optional main window.
-        NSApp.setActivationPolicy(.accessory)
         dashboardUI.openWindow = { [weak self] in self?.openDashboardWindow() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
