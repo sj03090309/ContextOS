@@ -161,8 +161,10 @@ struct MainDashboardTests {
     }
 
     @Test func todayProjectsRankAndFoldTheRest() {
-        let week = WeekUsage(projects: ["a": ["Codex": 60], "b": ["Claude Code": 20], "c": ["Codex": 10],
-                                        "d": ["Codex": 6], "e": ["Claude Code": 4], "empty": [:]])
+        let projects: [String: [String: Int64]] = [
+            "a": ["Codex": 60], "b": ["Claude Code": 20], "c": ["Codex": 10],
+            "d": ["Codex": 6], "e": ["Claude Code": 4], "empty": [:]]
+        let week = WeekUsage(projects: projects)
         let shares = TodayDashboardData.projects(week)
         #expect(shares.rows.map(\.name) == ["a", "b", "c"])
         #expect(shares.rows.map(\.percent) == [60, 20, 10])
@@ -214,10 +216,19 @@ struct MainDashboardTests {
         snapshot.widget.days = zip(dates, totals).map { UsageDay(date: $0, tokens: $1) }
         snapshot.widget.providers = [.init(name: "Codex", state: .partial, issues: [.fileLimit]),
                                      .init(name: "Claude Code", state: .ready)]
-        snapshot.week = .init(agentDays: Dictionary(uniqueKeysWithValues: zip(dates, totals).map {
-            ($0, ["Claude Code": $1 * 7 / 10, "Codex": $1 * 3 / 10])
-        }), projects: ["ContextOS": ["Claude Code": 440, "Codex": 180], "웹사이트": ["Claude Code": 280],
-                       "아주 긴 이름을 가진 실험용 프로젝트 폴더": ["Codex": 80], "x": ["Codex": 20]])
+        // Explicit types: Swift 6.1 on CI cannot infer these nested literals in time.
+        var agentDays: [Date: [String: Int64]] = [:]
+        for (date, total) in zip(dates, totals) {
+            let claude: Int64 = total * 7 / 10
+            let codex: Int64 = total * 3 / 10
+            agentDays[date] = ["Claude Code": claude, "Codex": codex]
+        }
+        var projects: [String: [String: Int64]] = [:]
+        projects["ContextOS"] = ["Claude Code": 440, "Codex": 180]
+        projects["웹사이트"] = ["Claude Code": 280]
+        projects["아주 긴 이름을 가진 실험용 프로젝트 폴더"] = ["Codex": 80]
+        projects["x"] = ["Codex": 20]
+        snapshot.week = WeekUsage(agentDays: agentDays, projects: projects)
         model.concurrentUsage = snapshot
         model.todaySaved = 96_200; model.totalSaved = 1_240_000; model.queryCount = 38
         model.lastUpdated = Date()
@@ -227,8 +238,9 @@ struct MainDashboardTests {
                        contextScore: 90, fileCount: 4)
         }
         let time = WorkTimeController(restoreConnections: false)
-        for (width, height, scheme, named) in [(880.0, 980.0, NSAppearance.Name.darkAqua, true),
-                                               (670.0, 1100.0, .aqua, false), (1470.0, 860.0, .darkAqua, false)] {
+        let windows: [(Double, Double, NSAppearance.Name, Bool)] = [
+            (880, 980, .darkAqua, true), (670, 1100, .aqua, false), (1470, 860, .darkAqua, false)]
+        for (width, height, scheme, named) in windows {
             let ui = DashboardUIState()
             ui.hidePrivateDetails = !named
             let view = MainDashboardView(workTime: time).environmentObject(model).environmentObject(ui)
