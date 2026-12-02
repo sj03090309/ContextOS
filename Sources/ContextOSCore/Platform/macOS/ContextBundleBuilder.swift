@@ -47,7 +47,7 @@ final class ContextBundleBuilder {
         let files = Dictionary(uniqueKeysWithValues: try store.allFiles().map { ($0.relativePath, $0) })
         resolver = SourceDependencyResolver(files: files, store: store,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
-        queryNames = Set(selection.query.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
+        queryNames = Set(TextTokens.withoutFileReferences(selection.query).split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
         let candidates = selection.included + selection.excluded
         ranked = Dictionary(uniqueKeysWithValues: candidates.map { ($0.path, $0) })
         let explicit = candidates.filter { $0.reasons.contains { $0.hasPrefix("requested file ") } }

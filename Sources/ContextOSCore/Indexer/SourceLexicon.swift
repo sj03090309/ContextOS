@@ -110,12 +110,54 @@ struct SourceLexicon {
         return result
     }
 
+    struct References {
+        var bare = Set<String>()
+        var members: [String: Set<String>] = [:]
+    }
+
+    /// A property named `get` is not a call to a module-level `get` function.
+    /// Keep receiver roots separately so the slicer can resolve self members
+    /// without following unrelated objects' same-named methods.
+    static func references(_ text: String) -> References {
+        let bytes = Array(text.utf8)
+        var result = References(), i = 0
+        var previousName = "", previousEnd = 0
+        while i < bytes.count {
+            let c = bytes[i]
+            guard (65...90).contains(c) || (97...122).contains(c) || c == 95 || c == 36 else { i += 1; continue }
+            let start = i
+            i += 1
+            while i < bytes.count {
+                let c = bytes[i]
+                guard (65...90).contains(c) || (97...122).contains(c) || (48...57).contains(c) || c == 95 || c == 36 else { break }
+                i += 1
+            }
+            let name = String(decoding: bytes[start..<i], as: UTF8.self)
+            let between = bytes[previousEnd..<start].filter { $0 != 32 && $0 != 9 && $0 != 10 && $0 != 13 }
+            if between == [46] || between == [63, 46] || between == [33, 46] {
+                result.members[previousName, default: []].insert(name)
+            } else {
+                // Spread and range operands are bare references (...args,
+                // 0...upper). Unknown selectors such as make().value are not.
+                if between.last != 46 || between.suffix(2).elementsEqual([46, 46]) {
+                    result.bare.insert(name)
+                }
+            }
+            previousName = name; previousEnd = i
+        }
+        return result
+    }
+
+    func literalEnd(startLine: Int) -> Int { literalEnds[startLine] ?? startLine }
+
     /// Inclusive, 1-based range of a variable initializer or expression-bodied
     /// arrow. Delimiters can span lines; an incomplete declaration keeps the
     /// remainder instead of inventing an early end.
     func declarationEnd(start: Int) -> Int {
         var depth = 0
         var literalEnd = 0
+        var nextContent = start
+        var nextContinuesDeclaration = false
         for i in start..<codeLines.count {
             literalEnd = max(literalEnd, literalEnds[i + 1] ?? 0)
             let line = codeLines[i]
@@ -125,9 +167,20 @@ struct SourceLexicon {
                 if c == 59 && depth <= 0 { return i + 1 }
             }
             let tail = line.trimmingCharacters(in: .whitespaces)
-            if depth <= 0 && literalEnd == i + 1 && tail.isEmpty { return i + 1 }
-            let nextArrow = i + 1 < codeLines.count && codeLines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("=>")
-            if depth <= 0 && i + 1 >= literalEnd && !nextArrow && !tail.isEmpty && !tail.hasSuffix("=") && !tail.hasSuffix("=>")
+            var continuation = false
+            if depth <= 0 && i + 1 >= literalEnd {
+                if nextContent <= i {
+                    nextContent = i + 1
+                    while nextContent < codeLines.count && codeLines[nextContent].trimmingCharacters(in: .whitespaces).isEmpty {
+                        nextContent += 1
+                    }
+                    let next = nextContent < codeLines.count ? codeLines[nextContent].trimmingCharacters(in: .whitespaces) : ""
+                    nextContinuesDeclaration = next.hasPrefix("=>") || ((language == .typescript || language == .javascript) && (next.hasPrefix("|") || next.hasPrefix("&")))
+                }
+                continuation = nextContinuesDeclaration
+            }
+            if depth <= 0 && literalEnd == i + 1 && tail.isEmpty && !continuation { return i + 1 }
+            if depth <= 0 && i + 1 >= literalEnd && !continuation && !tail.isEmpty && !tail.hasSuffix("=") && !tail.hasSuffix("=>")
                 && !tail.hasSuffix(",") && !tail.hasSuffix(".") && !tail.hasSuffix("\\")
                 && !tail.hasSuffix("+") && !tail.hasSuffix("?") && !tail.hasSuffix(":") {
                 return i + 1

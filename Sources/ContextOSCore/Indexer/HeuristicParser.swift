@@ -4,7 +4,7 @@ import Foundation
 /// lexical view for comments, literals and source ranges. It does not perform
 /// type checking or provide the guarantees of a full language parser.
 public struct HeuristicParser: LanguageParser {
-    static let cacheRevision = "lexical-declarations-4"
+    static let cacheRevision = "lexical-declarations-5"
 
     public init() {}
 
@@ -64,7 +64,7 @@ public struct HeuristicParser: LanguageParser {
                         end = lexicon.indentationBlockEnd(start: index)
                     } else if language == .ruby {
                         end = Self.blockEnd(lines: lines, startIndex: index, language: language)
-                    } else if (language == .typescript || language == .javascript) && trimmed.hasPrefix("type ") {
+                    } else if (language == .typescript || language == .javascript) && Self.typeAliasPattern.firstCaptured(in: line) != nil {
                         end = lexicon.declarationEnd(start: index)
                     } else { end = lexicon.blockEnd(start: index) }
                     symbols.append(Symbol(name: name, kind: kind, line: lineNumber, endLine: end))
@@ -196,6 +196,7 @@ public struct HeuristicParser: LanguageParser {
     private static func rules(for language: Language) -> [Rule] { cachedRules[language] ?? [] }
 
     static let boundValuePattern = rx(#"^\s*(?:(?:export|default|declare|public|private|protected|static|readonly|override|abstract)\s+)*(?:(?:const|let|var)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\??\s*:\s*[^=]+)?\s*="#)
+    private static let typeAliasPattern = rx(#"^\s*(?:(?:export|declare)\s+)*type\s+([A-Za-z_$][A-Za-z0-9_$]*)\b"#)
     private static let swiftInitializerPattern = rx(#"^\s*(?:(?:public|private|fileprivate|internal|package|required|convenience|override|nonisolated)\s+)*(init)[?!]?\s*\("#)
 
     private static func mayContainInitializer(_ line: String) -> Bool {

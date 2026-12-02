@@ -38,23 +38,34 @@ public struct CodeSlicer: Sendable {
         let language: Language
         let lexicon: SourceLexicon
         let parsed: ParsedFile
+        var goReceivers: [Int: (name: String, type: String, headerEnd: Int)] = [:]
     }
 
     func prepare(source: String, language: Language) -> PreparedSource {
         let lexicon = SourceLexicon(source: source, language: language)
         let parsed = (parser as? HeuristicParser)?.parse(lexicon: lexicon, language: language)
             ?? parser.parse(source: source, language: language)
-        return PreparedSource(source: source, language: language, lexicon: lexicon, parsed: parsed)
+        var document = PreparedSource(source: source, language: language, lexicon: lexicon, parsed: parsed)
+        if language == .go {
+            for symbol in parsed.symbols where symbol.kind == .function && lexicon.codeLines.indices.contains(symbol.line - 1) {
+                let header = lexicon.codeLines[symbol.line - 1] as NSString
+                guard let match = Self.goReceiver.firstMatch(in: header as String, range: NSRange(location: 0, length: header.length)) else { continue }
+                let name = match.range(at: 1).location == NSNotFound ? "" : header.substring(with: match.range(at: 1))
+                document.goReceivers[symbol.line] = (name, header.substring(with: match.range(at: 2)), NSMaxRange(match.range))
+            }
+        }
+        return document
     }
 
     func implementationNames(_ document: PreparedSource) -> Set<String> {
         var symbols = document.parsed.symbols
         addBindings(to: &symbols, lexicon: document.lexicon, language: document.language)
         let types = symbols.filter { $0.kind == .type }
-        return Set(symbols.map { qualifiedName($0, in: types) })
+        return Set(symbols.map { qualifiedName($0, in: types, document: document) })
     }
 
-    private func qualifiedName(_ symbol: Symbol, in types: [Symbol]) -> String {
+    private func qualifiedName(_ symbol: Symbol, in types: [Symbol], document: PreparedSource) -> String {
+        if let receiver = document.goReceivers[symbol.line] { return receiver.type + "." + symbol.name }
         let owner = types.filter { $0.line < symbol.line && $0.endLine >= symbol.endLine }
             .min { $0.endLine - $0.line < $1.endLine - $1.line }
         return owner.map { $0.name + "." + symbol.name } ?? symbol.name
@@ -87,7 +98,7 @@ public struct CodeSlicer: Sendable {
         let typeSymbols = symbols.filter { $0.kind == .type }
         let scopedNames = exactNames.contains { $0.contains(".") }
         func matchesExact(_ symbol: Symbol) -> Bool {
-            exactNames.contains(symbol.name.lowercased()) || (scopedNames && exactNames.contains(qualifiedName(symbol, in: typeSymbols).lowercased()))
+            exactNames.contains(symbol.name.lowercased()) || (scopedNames && exactNames.contains(qualifiedName(symbol, in: typeSymbols, document: document).lowercased()))
         }
         var exact = exactNames.isEmpty ? [] : symbols.indices.filter { matchesExact(symbols[$0]) }
         // Imported constants and properties also have implementation bodies.
@@ -97,10 +108,19 @@ public struct CodeSlicer: Sendable {
         }
         let matched = exact.isEmpty ? symbols.indices.filter { Self.matches(symbols[$0], terms: terms) } : exact
         guard !matched.isEmpty else { return whole() }
+        let prefixes = declarationPrefixes(lexicon, language: language)
+        func startLine(_ sym: Symbol) -> Int { prefixes[sym.line] ?? sym.line }
 
         // Lines to keep: imports, every signature, and relevant bodies in full.
         var keep = Set<Int>()
-        for imp in parsed.imports { keep.insert(imp.line) }
+        for imp in parsed.imports { keep.formUnion(imp.line...lexicon.declarationEnd(start: imp.line - 1)) }
+        // Multiline JS imports have `from` on a later line and therefore need
+        // not appear in the line-oriented parser's import edge list.
+        if language == .typescript || language == .javascript {
+            for i in lines.indices where lexicon.codeLines[i].trimmingCharacters(in: .whitespaces).hasPrefix("import ") {
+                keep.formUnion((i + 1)...lexicon.declarationEnd(start: i))
+            }
+        }
         if !compact { for sym in symbols { keep.insert(sym.line) } }
         // A matched enclosing type is structural context when the query also
         // names one of its methods. Keeping the entire type swallowed the
@@ -134,7 +154,6 @@ public struct CodeSlicer: Sendable {
         let owners = symbols.map(owner)
         var pending = Array(selected).sorted()
         var visited = Set<Int>()
-        var identifiersByLine: [Int: Set<String>] = [:]
         var dependencyLines = Set<Int>()
         var omitted = Set<String>()
         while let index = pending.popLast() {
@@ -149,38 +168,85 @@ public struct CodeSlicer: Sendable {
                 for child in symbols where child.line > sym.line && child.endLine <= sym.endLine && child.kind != .type {
                     keep.insert(child.line)
                     if child.endLine - child.line <= 6 { keep.formUnion(child.line...min(total, child.endLine)) }
-                    else { omitted.insert(qualifiedName(child, in: typeSymbols)) }
+                    else { omitted.insert(qualifiedName(child, in: typeSymbols, document: document)) }
                 }
                 continue
             }
-            var identifiers = Set<String>()
-            for l in sym.line...min(sym.endLine, total) {
+            let lineRange = (startLine(sym) - 1)..<min(sym.endLine, total)
+            let body = lexicon.codeLines[lineRange].joined(separator: "\n")
+            let goReceiver = document.goReceivers[sym.line]
+            // The method name in a Go declaration is not a call to a package
+            // function of that name. Leave same-line statements after it visible.
+            let references = SourceLexicon.references(goReceiver.map { (body as NSString).substring(from: $0.headerEnd) } ?? body)
+            var identifiers = references.bare
+            if let goReceiver { identifiers.insert(goReceiver.type) }
+            let ownType = goReceiver?.type ?? (sym.kind == .type ? sym.name : owners[index].map { symbols[$0].name })
+            var selfNames: Set<String> = language == .go ? [] : ["self", "cls", "this", "Self"]
+            if let goReceiver, !goReceiver.name.isEmpty { selfNames.insert(goReceiver.name) }
+            if let ownType {
+                selfNames.insert(ownType)
+                let text = body as NSString
+                for match in Self.typedReceiver.matches(in: body, range: NSRange(location: 0, length: text.length))
+                    where text.substring(with: match.range(at: 2)) == ownType {
+                    selfNames.insert(text.substring(with: match.range(at: 1)))
+                }
+                if language == .python {
+                    selfNames.formUnion(quotedPythonReceivers(of: ownType, in: lineRange, lexicon: lexicon))
+                }
+            }
+            let memberNames = selfNames.reduce(into: Set<String>()) { $0.formUnion(references.members[$1] ?? []) }
+            for l in startLine(sym)...min(sym.endLine, total) {
                 // On an explicitly requested large type, discard filler
                 // comments, not its implementation. Literal contents survive.
                 let commentOnly = sym.kind == .type && lexicon.codeLines[l - 1].trimmingCharacters(in: .whitespaces).isEmpty
                     && !lexicon.literalLines.contains(l)
                 if !commentOnly { keep.insert(l) }
                 if collectReferences { dependencyLines.insert(l) }
-                if let words = identifiersByLine[l] { identifiers.formUnion(words) }
-                else {
-                    let words = SourceLexicon.identifiers(lexicon.codeLines[l - 1])
-                    identifiersByLine[l] = words; identifiers.formUnion(words)
-                }
             }
             if let parent = owners[index] {
-                keep.insert(symbols[parent].line); keep.insert(min(total, symbols[parent].endLine))
+                keep.formUnion(startLine(symbols[parent])...symbols[parent].line)
+                // An indentation-delimited class has no closing line. Its
+                // parser end points into the last member's implementation.
+                if language != .python { keep.insert(min(total, symbols[parent].endLine)) }
+                for l in startLine(symbols[parent])...symbols[parent].line {
+                    identifiers.formUnion(SourceLexicon.references(lexicon.codeLines[l - 1]).bare.subtracting([symbols[parent].name]))
+                    if collectReferences { dependencyLines.insert(l) }
+                }
             }
-            for name in identifiers {
-                let candidates = (byName[name] ?? []).filter { $0 != index }
+            // A nested Python callback still needs its enclosing declaration
+            // (including multiline parameters) to explain captured arguments.
+            if language == .python {
+                for parent in symbols where parent.kind == .function && parent.line < sym.line && parent.endLine >= sym.endLine {
+                    let headerEnd = (parent.line...min(parent.endLine, sym.line - 1)).first {
+                        lexicon.codeLines[$0 - 1].trimmingCharacters(in: .whitespaces).hasSuffix(":")
+                    } ?? parent.line
+                    keep.formUnion(startLine(parent)...headerEnd)
+                    for l in startLine(parent)...headerEnd {
+                        identifiers.formUnion(SourceLexicon.references(lexicon.codeLines[l - 1]).bare.subtracting([parent.name]))
+                        if collectReferences { dependencyLines.insert(l) }
+                    }
+                }
+            }
+            for name in identifiers.union(memberNames) {
+                let candidates = (byName[name] ?? []).filter { candidate in
+                    guard language == .go else { return true }
+                    // Go methods live at file scope. Calls on the declared
+                    // receiver must not select another type's same-named method,
+                    // and a bare call resolves only to a package declaration.
+                    if let candidateReceiver = document.goReceivers[symbols[candidate].line] {
+                        return memberNames.contains(name) && candidateReceiver.type == goReceiver?.type
+                    }
+                    return identifiers.contains(name)
+                }
                 let local = candidates.filter { owners[$0] == owners[index] }
                 let resolved = local.isEmpty ? candidates.filter { owners[$0] == nil } : local
-                for dependency in resolved where !visited.contains(dependency) {
+                for dependency in resolved where dependency != index && !visited.contains(dependency) {
                     // An enclosing type name in a signature must not expand
                     // back into all of its unrelated methods.
                     if symbols[dependency].kind == .type && symbols[dependency].line <= sym.line
                         && symbols[dependency].endLine >= sym.endLine { continue }
                     if !includeLocalHelpers && symbols[dependency].kind != .variable && !selected.contains(dependency) {
-                        omitted.insert(qualifiedName(symbols[dependency], in: typeSymbols))
+                        omitted.insert(qualifiedName(symbols[dependency], in: typeSymbols, document: document))
                         continue
                     }
                     if selected.insert(dependency).inserted { pending.append(dependency) }
@@ -191,7 +257,9 @@ public struct CodeSlicer: Sendable {
         for l in (compact ? [] : Array(1...min(3, total))) {
             // A short first function can put an unrelated body in lines 2–3.
             // Preamble retention must not silently pull those lines back in.
-            if !parsed.symbols.contains(where: { $0.line < l && $0.endLine >= l }) { keep.insert(l) }
+            if !parsed.symbols.contains(where: { $0.line < l && $0.endLine >= l }) {
+                keep.formUnion(l...min(total, lexicon.literalEnd(startLine: l)))
+            }
         }
 
         // Not enough elided to be worth it.
@@ -226,6 +294,7 @@ public struct CodeSlicer: Sendable {
         // Local bindings already live inside retained function bodies. Only
         // module/type bindings need separate dependency retention.
         var functionEnds: [Int] = []
+        var bindingEnd = 0
         var declarationLines = Set(symbols.map(\.line))
         var symbolAtLine: [Int: [Symbol]] = [:]
         for sym in symbols { symbolAtLine[sym.line, default: []].append(sym) }
@@ -234,15 +303,41 @@ public struct CodeSlicer: Sendable {
             for sym in symbolAtLine[i + 1] ?? [] where sym.kind == .function || sym.kind == .method {
                 functionEnds.append(sym.endLine)
             }
-            guard functionEnds.isEmpty, !declarationLines.contains(i + 1),
+            guard i + 1 > bindingEnd, functionEnds.isEmpty, !declarationLines.contains(i + 1),
                   let name = Self.bindingName(lexicon.codeLines[i], language: language) else { continue }
-            symbols.append(Symbol(name: name, kind: .variable, line: i + 1, endLine: lexicon.declarationEnd(start: i)))
+            bindingEnd = lexicon.declarationEnd(start: i)
+            // Keyword arguments and object fields inside an initializer are
+            // not additional module variables with those same names.
+            symbols.append(Symbol(name: name, kind: .variable, line: i + 1, endLine: bindingEnd))
             declarationLines.insert(i + 1)
         }
 
     }
 
     // MARK: - Helpers
+
+    /// Decorators are executable parts of Python declarations. Keep symbol
+    /// locations at `def`/`class` for navigation while extending slice ranges.
+    private func declarationPrefixes(_ lexicon: SourceLexicon, language: Language) -> [Int: Int] {
+        guard language == .python else { return [:] }
+        var result: [Int: Int] = [:], first: Int?, indentation = "", i = 0
+        while i < lexicon.codeLines.count {
+            let line = lexicon.codeLines[i], trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { i += 1; continue }
+            let prefix = String(line.prefix { $0 == " " || $0 == "\t" })
+            if trimmed.hasPrefix("@") {
+                if first == nil || prefix != indentation { first = i + 1; indentation = prefix }
+                i = lexicon.declarationEnd(start: i)
+                continue
+            }
+            if let start = first, prefix == indentation,
+               trimmed.hasPrefix("def ") || trimmed.hasPrefix("async def ") || trimmed.hasPrefix("class ") {
+                result[i + 1] = start
+            }
+            first = nil; i += 1
+        }
+        return result
+    }
 
     static func matches(_ symbol: Symbol, terms: [String]) -> Bool {
         let words = TextTokens.subwords(of: symbol.name)
@@ -255,11 +350,35 @@ public struct CodeSlicer: Sendable {
 
     private static let swiftBinding = CompiledRegex(#"^\s*(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*(?:(?:public|private(?:\(set\))?|fileprivate|internal|package|static|class|lazy|final|nonisolated\(unsafe\)|nonisolated|weak|unowned|override)\s+)*(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b"#)
     private static let pythonBinding = CompiledRegex(#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?\s*="#)
+    private static let pythonAnnotation = CompiledRegex(#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^=\s]+"#)
+    private static let goReceiver = try! NSRegularExpression(pattern: #"^\s*func\s*\(\s*(?:([A-Za-z_]\w*)\s+)?\*?\s*([A-Za-z_]\w*)(?:\s*\[[^\]]+\])?\s*\)\s*\w+"#)
+    private static let quotedAnnotation = try! NSRegularExpression(pattern: #"\b([A-Za-z_]\w*)\s*(:)\s*(["'])([A-Za-z_]\w*)\3"#)
+    private static let typedReceiver = try! NSRegularExpression(pattern: #"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*)\b"#)
+
+    /// Read a quoted forward annotation only if its colon is live code.
+    /// Masking preserves UTF-8 offsets even for non-ASCII text before it.
+    private func quotedPythonReceivers(of type: String, in range: Range<Int>, lexicon: SourceLexicon) -> Set<String> {
+        var receivers = Set<String>()
+        for i in range where lexicon.literalLines.contains(i + 1) {
+            let source = lexicon.lines[i]
+            let text = source as NSString
+            for match in Self.quotedAnnotation.matches(in: source, range: NSRange(location: 0, length: text.length)) {
+                guard text.substring(with: match.range(at: 4)) == type,
+                      let colon = Range(match.range(at: 2), in: source)?.lowerBound else { continue }
+                let offset = source.utf8.distance(from: source.startIndex, to: colon)
+                let masked = lexicon.codeLines[i].utf8
+                if masked[masked.index(masked.startIndex, offsetBy: offset)] == 58 {
+                    receivers.insert(text.substring(with: match.range(at: 1)))
+                }
+            }
+        }
+        return receivers
+    }
 
     private static func bindingName(_ line: String, language: Language) -> String? {
         switch language {
         case .swift: return swiftBinding.firstCaptured(in: line)
-        case .python: return pythonBinding.firstCaptured(in: line)
+        case .python: return pythonBinding.firstCaptured(in: line) ?? pythonAnnotation.firstCaptured(in: line)
         case .typescript, .javascript: return HeuristicParser.boundValuePattern.firstCaptured(in: line)
         default: return nil
         }
