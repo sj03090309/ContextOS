@@ -108,6 +108,7 @@ enum TodayDashboardData {
 }
 
 struct TodayDashboard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
     @ObservedObject private var settings = AppSettings.shared
@@ -131,13 +132,15 @@ struct TodayDashboard: View {
             } else {
                 TodayStatusBanner(live: model.live, mascot: settings, sessions: model.concurrentUsage.sessions,
                                   collecting: collecting, hidePrivateDetails: ui.hidePrivateDetails)
-                usageCard
+                    .panelEntrance(0)
+                usageCard.panelEntrance(1)
                 if !collecting {
                     enableLogsCard
                 } else if !fresh {
                     card { Text("최신 집계를 확인하고 있어요.").foregroundStyle(.secondary) }
                 } else {
                     TodayWeekChart(days: TodayDashboardData.week(model.concurrentUsage), reading: reading)
+                        .panelEntrance(2)
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 10) {
                             projectsCard.frame(minWidth: 260)
@@ -146,8 +149,9 @@ struct TodayDashboard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         VStack(spacing: 10) { projectsCard; modelsCard }
                     }
+                    .panelEntrance(3)
                 }
-                recentCard
+                recentCard.panelEntrance(4)
             }
         }
     }
@@ -170,6 +174,7 @@ struct TodayDashboard: View {
             Text(sentence)
                 .font(.system(size: 28, weight: .bold)).tracking(-0.5).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)
+                .rollingFigure(sentence, reduced: reduced)
                 .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
             if fresh {
                 HStack(spacing: 10) {
@@ -366,6 +371,7 @@ private extension View {
 }
 
 private struct TodayFigure: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let text: String
     let known: Bool
     var color: Color = .primary
@@ -373,6 +379,7 @@ private struct TodayFigure: View {
         Text(text).font(.system(size: 25, weight: .semibold)).monospacedDigit()
             .foregroundStyle(known ? color : Color.secondary)
             .lineLimit(1).minimumScaleFactor(0.6)
+            .rollingFigure(text, reduced: reduced)
     }
 }
 
@@ -455,8 +462,10 @@ private struct TodayDevelopmentCard: View {
 
 /// Seven daily totals, split by provider, on one linear scale from zero.
 private struct TodayWeekChart: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let days: [TodayDashboardData.Day]
     let reading: Bool
+    @State private var grown = false
     private static let height: CGFloat = 84
 
     var body: some View {
@@ -473,8 +482,11 @@ private struct TodayWeekChart: View {
                 legend("Codex", Brand.codex)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                ForEach(days) { day in bar(day, top: top) }
+                ForEach(Array(days.enumerated()), id: \.element.id) { index, day in
+                    bar(day, top: top, index: index)
+                }
             }
+            .onAppear { grown = true }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashboardCard(radius: 22, padding: 18)
@@ -487,7 +499,7 @@ private struct TodayWeekChart: View {
         }
     }
 
-    private func bar(_ day: TodayDashboardData.Day, top: Int64) -> some View {
+    private func bar(_ day: TodayDashboardData.Day, top: Int64, index: Int) -> some View {
         let isToday = Calendar.current.isDateInToday(day.date)
         let parts = Calendar.current.dateComponents([.month, .day], from: day.date)
         let label = isToday ? "오늘" : "\(parts.month ?? 0)/\(parts.day ?? 0)"
@@ -507,6 +519,9 @@ private struct TodayWeekChart: View {
             }
             .frame(maxWidth: 30)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .scaleEffect(y: grown || reduced ? 1 : 0.04, anchor: .bottom)
+            .animation(PanelMotion.growth(reduced: reduced, index: index), value: grown)
+            .animation(PanelMotion.meter(reduced: reduced), value: height)
             Text(label).font(.caption2).foregroundStyle(isToday ? Color.primary : .secondary)
         }
         .frame(maxWidth: .infinity)
@@ -518,6 +533,8 @@ private struct TodayWeekChart: View {
 }
 
 private struct TodayShareRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var filled = false
     var rank: Int? = nil
     let name: String
     let value: String
@@ -552,11 +569,14 @@ private struct TodayShareRow: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08))
                     SplitBar(parts: parts.map { (value: Int($0.0), color: $0.1) })
-                        .frame(width: geometry.size.width * CGFloat(min(1, max(0, fraction))))
+                        .frame(width: geometry.size.width * CGFloat(filled || reduced ? min(1, max(0, fraction)) : 0))
                         .clipped()
+                        .animation(PanelMotion.meter(reduced: reduced), value: fraction)
+                        .animation(PanelMotion.meter(reduced: reduced), value: filled)
                 }
             }
             .frame(height: 5)
+            .onAppear { filled = true }
         }
     }
 }

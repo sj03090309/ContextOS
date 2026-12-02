@@ -36,6 +36,8 @@ struct MainDashboardView: View {
     let workTime: WorkTimeController
     @ObservedObject var settings = AppSettings.shared
     @State private var page: MainDashboardPage = .today
+    @Namespace private var sidebarHighlight
+    @Environment(\.accessibilityReduceMotion) private var reduced
     private var usage: WidgetUsageSnapshot { model.concurrentUsage.widget }
 
     var body: some View {
@@ -71,15 +73,20 @@ struct MainDashboardView: View {
             }.padding(.horizontal, 9).padding(.bottom, 18)
             ForEach(MainDashboardPage.allCases, id: \.self) { item in
                 Button {
-                    page = item
+                    withAnimation(PanelMotion.rubber(reduced: reduced)) { page = item }
                 } label: {
                     Label(item.rawValue, systemImage: item.icon)
                         .font(.system(size: 13, weight: page == item ? .semibold : .medium))
                         .foregroundStyle(page == item ? Brand.accent : Color.primary.opacity(0.72))
                         .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                         .padding(.horizontal, 10)
-                        .background(page == item ? Brand.surface : .clear,
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background {
+                            if page == item {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Brand.surface)
+                                    .matchedGeometryEffect(id: "sidebar-highlight", in: sidebarHighlight)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }.buttonStyle(PanelPressStyle())
                     .accessibilityAddTraits(page == item ? [.isSelected] : [])
