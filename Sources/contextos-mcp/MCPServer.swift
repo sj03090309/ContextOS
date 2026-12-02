@@ -13,14 +13,12 @@ final class MCPServer {
 
     static let name = "contextos"
     static let version = ContextOSVersion.current
-    static let defaultProtocolVersion = RuntimeContract.mcpProtocolVersion
-
     #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
     let service = ContextService()
-    /// Per-session dedup: bodies already delivered aren't resent while this
-    /// MCP process (i.e. this agent session) is alive.
-    private var memory = SessionMemory()
-    private var lastReadModel: String?
+    /// One process can serve several contexts (a parent and its subagents, or
+    /// a conversation before and after /clear). Bodies are elided only for the
+    /// caller holding the receipt of the earlier delivery.
+    private let lanes = DeliveryLanes()
     /// Cross-process "an agent is using me right now" signal for the menu-bar
     /// mascot, throttled to one post per second.
     let heartbeat = Heartbeat()
@@ -90,7 +88,7 @@ final class MCPServer {
 
         switch method {
         case "initialize":
-            reply(id: id, result: initializeResult())
+            reply(id: id, result: initializeResult(requested: params["protocolVersion"] as? String))
             return id == nil ? nil : .negotiated
         case "notifications/initialized", "initialized":
             return id == nil ? .ready : nil // notification, nothing to return
@@ -108,11 +106,11 @@ final class MCPServer {
         return nil
     }
 
-    private func initializeResult() -> [String: Any] {
+    private func initializeResult(requested: String?) -> [String: Any] {
         var result: [String: Any] = [
-            // This server implements one revision. Unsupported client versions
-            // must negotiate that revision instead of being echoed as supported.
-            "protocolVersion": Self.defaultProtocolVersion,
+            // Unsupported client revisions are answered with one this server
+            // implements instead of being echoed as supported.
+            "protocolVersion": RuntimeContract.negotiatedProtocolVersion(requested: requested),
             "capabilities": ["tools": ["listChanged": true]],
             "serverInfo": ["name": Self.name, "version": Self.version],
             "instructions": MCPToolContract.usageInstructions
@@ -194,10 +192,6 @@ final class MCPServer {
         let root = projectRoot(from: args)
         let service = ContextService(optimizer: ContextOptimizer(estimator: request.estimator))
 
-        if !planOnly {
-            if args["fresh"] as? Bool == true || lastReadModel != request.model { memory = SessionMemory() }
-            lastReadModel = request.model
-        }
         guard request.budget > 0 else { return request.result("", status: "no_budget") }
         if planOnly {
             let selection = try service.relevantContext(query: query, projectRoot: root, tokenBudget: request.budget)
@@ -205,12 +199,40 @@ final class MCPServer {
             return request.result(request.plan(selection), status: selection.omissions.isEmpty ? "ok" : "incomplete")
         }
 
+        // A model switch also starts a new history: the new reader may count
+        // or hold the earlier text differently.
+        let lane = lanes.resolve(receipt: string(args, "receipt"), model: request.model, fresh: args["fresh"] as? Bool == true)
+        let receipt = request.receiptLine(lane.receipt)
+        let receiptCost = receipt.isEmpty ? 0 : request.estimator.estimate(text: receipt)
         let (selection, bundle, _, full, delivered) = try service.optimizedBundle(
-            query: query, projectRoot: root, tokenBudget: request.budget, memory: memory)
+            query: query, projectRoot: root, tokenBudget: request.budget - receiptCost, memory: lane.memory)
         guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
-        service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: delivered,
+        // Optional lines, most useful first; each is kept only while the whole
+        // text, counted as sent, still fits the budget.
+        var text = bundle, cost = delivered, sentReceipt = false
+        var extras: [(line: String, isReceipt: Bool)] = []
+        if !bundle.isEmpty, !receipt.isEmpty { extras.append((receipt, true)) }
+        if !bundle.isEmpty, let guidance = ContextOptimizer.scoreGuidance(included: selection.included, excluded: selection.excluded) {
+            extras.append(((bundle.hasSuffix("\n") ? "" : "\n") + "// " + guidance + "\n", false))
+        }
+        for extra in extras {
+            let candidate = extra.isReceipt ? text + extra.line
+                : (sentReceipt ? String(text.dropLast(receipt.count)) + extra.line + receipt : text + extra.line)
+            let candidateCost = request.estimator.estimate(text: candidate)
+            guard candidateCost <= request.budget else { continue }
+            text = candidate; cost = candidateCost
+            if extra.isReceipt { sentReceipt = true }
+        }
+        service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: cost,
             contextScore: selection.contextScore, fileCount: selection.included.count)
-        return request.result(bundle, status: selection.omissions.isEmpty ? "ok" : "incomplete", estimatedTokens: delivered)
+        var result = request.result(text, status: selection.omissions.isEmpty ? "ok" : "incomplete", estimatedTokens: cost)
+        if sentReceipt, var meta = result["_meta"] as? [String: Any],
+           var ours = meta["sj03090309.github.io/contextos"] as? [String: Any] {
+            ours["receipt"] = lane.receipt
+            meta["sj03090309.github.io/contextos"] = ours
+            result["_meta"] = meta
+        }
+        return result
     }
 
     private func toolProjectStats(_ args: [String: Any]) throws -> String {

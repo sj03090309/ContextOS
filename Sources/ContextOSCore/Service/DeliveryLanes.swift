@@ -1,0 +1,55 @@
+import Foundation
+
+/// Delivery histories for the conversations sharing one MCP process.
+///
+/// A host may route several contexts through one server: Claude Code runs its
+/// subagents on the parent's connection, and `/clear` or compaction keeps the
+/// process while the model loses earlier tool results. A body may therefore be
+/// elided only for a caller that proves it received the earlier response, by
+/// returning that response's receipt. No receipt, an unknown or expired one, a
+/// different model or `fresh` starts a new history, so the worst case is a
+/// resend, never code withheld from a context that never saw it.
+public final class DeliveryLanes: @unchecked Sendable {
+    private struct Lane { let memory: SessionMemory; let model: String?; var used: Date }
+    private var lanes: [String: Lane] = [:]
+    private let lock = NSLock()
+    private let limit: Int
+    public let ttl: TimeInterval
+
+    public init(limit: Int = 32, ttl: TimeInterval = 15 * 60) {
+        self.limit = max(1, limit)
+        self.ttl = ttl
+    }
+
+    /// The history to deliver against, and the receipt that continues it.
+    public func resolve(receipt: String?, model: String?, fresh: Bool = false,
+                        now: Date = Date()) -> (receipt: String, memory: SessionMemory) {
+        lock.lock(); defer { lock.unlock() }
+        lanes = lanes.filter { let age = now.timeIntervalSince($0.value.used); return age >= 0 && age <= ttl }
+        if !fresh, let receipt, var lane = lanes[receipt], lane.model == model {
+            lane.used = now
+            lanes[receipt] = lane
+            return (receipt, lane.memory)
+        }
+        if lanes.count >= limit, let oldest = lanes.min(by: { $0.value.used < $1.value.used })?.key {
+            lanes.removeValue(forKey: oldest)
+        }
+        var id = Self.newReceipt()
+        while lanes[id] != nil { id = Self.newReceipt() }
+        let lane = Lane(memory: SessionMemory(ttl: ttl), model: model, used: now)
+        lanes[id] = lane
+        return (id, lane.memory)
+    }
+
+    public var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return lanes.count
+    }
+
+    /// Short, unguessable enough that one context cannot hit another's by chance.
+    /// Letters only, so every receipt line costs the same estimated tokens.
+    static func newReceipt() -> String {
+        let alphabet = Array("abcdefghijkmnpqrstuvwxyz")
+        return String((0..<10).map { _ in alphabet[Int.random(in: 0..<alphabet.count)] })
+    }
+}

@@ -71,7 +71,17 @@ struct MCPContextRequest {
                 selection.excluded.prefix(8).map(\.path).joined(separator: ", "))
         }
         append("Context Score: \(selection.contextScore)/100  |  Budget: ~\(budget)  |  Estimated delivery: ~\(selection.estimatedTokens)")
+        if let guidance = ContextOptimizer.scoreGuidance(included: selection.included, excluded: selection.excluded) { append(guidance) }
         return out
     }
+
+    /// The continuation line of a delivery. Small budgets carry none: their
+    /// bodies are cheap to resend and the line would crowd out code.
+    func receiptLine(_ receipt: String) -> String {
+        guard budget >= Self.receiptMinimumBudget else { return "" }
+        return "\n// receipt: \(receipt) — pass it as receipt on this conversation's next read_optimized to skip bodies you already have\n"
+    }
+
+    static let receiptMinimumBudget = 1000
 }
 #endif

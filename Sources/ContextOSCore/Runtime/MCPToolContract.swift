@@ -13,8 +13,11 @@ public enum MCPToolContract {
     same query. Describe the concrete task and include known symbols or paths. \
     Pass the active model ID and remaining context when known. Start with a \
     4000-8000 estimated token budget and narrow to functions when \
-    possible. Reuse returned code; unchanged bodies are elided automatically. \
-    Use fresh=true only when earlier context was lost or a full resend is needed. \
+    possible. A read_optimized result can end with a receipt: pass it as \
+    `receipt` on your next read_optimized call in the same conversation and \
+    bodies you already received are elided. Only pass a receipt from your own \
+    earlier result; a subagent, a new or cleared conversation, or a compacted \
+    context omits it to get full bodies. \
     A required-code omission means context is incomplete: request the listed \
     helper specifically or increase the budget before changing its caller. \
     Queries update the index automatically; index_project is for forced rebuilds.
@@ -57,13 +60,14 @@ public enum MCPToolContract {
             returns their actual concatenated contents \
             of the selected files, within a local estimated token budget \
             including headings and outlines — the minimal \
-            context to read for the task. Bodies identical to ones already sent in \
-            this session are elided; pass fresh=true to force full resend (e.g. \
-            after your context was compacted and earlier file contents were lost).
+            context to read for the task. Without a receipt every body is sent; \
+            with the receipt from your own previous result in this conversation, \
+            bodies you already received are elided.
             """,
             "inputSchema": object(
                 properties: contextProperties.merging([
-                    "fresh": boolean("Resend bodies after context loss or compaction.")
+                    "receipt": string("Receipt from your own previous read_optimized result in this conversation. Omit in a subagent, a new or cleared conversation, or after compaction."),
+                    "fresh": boolean("Ignore any receipt and resend every body.")
                 ]) { _, value in value },
                 required: ["query"]
             )
@@ -91,9 +95,10 @@ public enum MCPToolContract {
         [
             "name": "get_project_rules",
             "description": """
-            Read the project's rule/convention files (.contextos/rules.md, CLAUDE.md, \
-            AGENTS.md, .cursorrules) so you can follow project-specific rules. \
-            Returns every rule file found, labelled by source.
+            Read the project's root rule/convention files (.contextos/rules.md, \
+            CLAUDE.md, AGENTS.md, GEMINI.md, Copilot, Cursor and Windsurf rules) \
+            so you can follow project-specific rules. Returns every rule file \
+            found, labelled by source.
             """,
             "inputSchema": object(
                 properties: [
@@ -116,7 +121,22 @@ public enum MCPToolContract {
                 required: []
             )
         ]
-        ]
+        ].map(annotated)
+    }
+
+    /// MCP tool annotations (protocol 2025-03-26+, ignored by older clients).
+    /// Query tools only touch ContextOS's own derived index and usage records,
+    /// never project files or agent settings; index_project rebuilds that index.
+    private static func annotated(_ tool: [String: Any]) -> [String: Any] {
+        let name = tool["name"] as? String ?? ""
+        let titles = ["get_relevant_context": "Plan relevant files", "read_optimized": "Read relevant code",
+                      "index_project": "Rebuild project index", "project_stats": "Index statistics",
+                      "get_project_rules": "Project rules", "restore_session": "Session snapshot"]
+        var result = tool
+        result["title"] = titles[name] ?? name
+        result["annotations"] = ["title": titles[name] ?? name, "readOnlyHint": name != "index_project",
+                                 "destructiveHint": false, "idempotentHint": true, "openWorldHint": false]
+        return result
     }
 
     // MARK: - JSON Schema builders
