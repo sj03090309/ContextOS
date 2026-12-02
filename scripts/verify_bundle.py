@@ -55,7 +55,8 @@ def verify(app, distribution=False):
     require(info.get('CFBundleExecutable') == 'ContextOSApp', 'Incorrect host executable')
     require(info.get('CFBundlePackageType') == 'APPL', 'Incorrect host package type')
     require(info.get('LSMinimumSystemVersion') == '14.0', 'Unexpected minimum macOS version')
-    require(info.get('LSUIElement') is True, 'Host must remain a menu-bar app')
+    require(info.get('LSUIElement', False) is False and info.get('LSBackgroundOnly', False) is False,
+            'Host must be a regular Dock application')
     version, build = info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')
     require(isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Invalid release version')
     require(isinstance(build, str) and re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', build), 'Invalid build version')

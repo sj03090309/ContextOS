@@ -72,7 +72,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>ContextOSURLScheme</key><string>contextos</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.contextos.app.usage</string><key>CFBundleURLSchemes</key><array><string>contextos</string></array></dict></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 </dict></plist>

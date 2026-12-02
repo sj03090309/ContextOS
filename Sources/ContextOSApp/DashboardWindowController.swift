@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// A resizable main dashboard sharing the menu bar’s existing model. Available to
-/// everyone through the footer, app menu and reopening ContextOS from Finder.
+/// everyone through the footer, app menu, Dock and Finder.
 @MainActor
 final class DashboardWindowController: NSObject, NSWindowDelegate {
     private let model: DashboardModel

@@ -55,6 +55,14 @@ with tempfile.TemporaryDirectory(prefix='contextos-install-test-') as directory:
     info_path.write_bytes(plistlib.dumps(info))
     result=subprocess.run(['python3','-O',str(verifier),str(bad_executable)],capture_output=True,text=True,timeout=30)
     assert result.returncode!=0 and 'Incorrect host executable' in result.stderr,(result.stdout,result.stderr)
+    bad_dock_policy=root/'WrongDockPolicy.app'
+    shutil.copytree(source,bad_dock_policy)
+    info_path=bad_dock_policy/'Contents/Info.plist'
+    regular_info=plistlib.loads(info_path.read_bytes())
+    for flag in ('LSUIElement','LSBackgroundOnly'):
+        info_path.write_bytes(plistlib.dumps(regular_info | {flag: True}))
+        result=subprocess.run(['python3','-O',str(verifier),str(bad_dock_policy)],capture_output=True,text=True,timeout=30)
+        assert result.returncode!=0 and 'Host must be a regular Dock application' in result.stderr,(result.stdout,result.stderr)
     no_execute=root/'NotExecutable.app'
     shutil.copytree(source,no_execute)
     host=no_execute/'Contents/MacOS/ContextOSApp'
