@@ -52,26 +52,40 @@ GROUPS = {
 }
 
 
-def group_of(command):
-    if "/Contents/MacOS/ContextOSApp" in command:
+def group_of(executable, command):
+    """Classify by the program that is running, never by text in its arguments:
+    a shell whose command line merely mentions one of these is not one of them."""
+    if executable.endswith("/Contents/MacOS/ContextOSApp"):
         return "app"
-    if command.split(" ", 1)[0].endswith("/contextos-mcp"):
+    if executable.endswith("/contextos-mcp"):
         return "mcp"
-    if "/ContextOSWidgets.appex/" in command:
+    if executable.endswith("/ContextOSWidgets.appex/Contents/MacOS/ContextOSWidgets"):
         return "widgets"
-    if "dev_auto_update.py run" in command:
-        return "dev_updater"
+    if "python" in os.path.basename(executable).lower():
+        arguments = command.split()
+        scripts = [index for index, word in enumerate(arguments) if word.endswith("/dev_auto_update.py")]
+        if scripts and arguments[scripts[0] + 1:scripts[0] + 2] == ["run"]:
+            return "dev_updater"
     return None
 
 
-def processes():
-    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
-    found = {}
+def listing(column):
+    out = subprocess.run(["/bin/ps", "-axo", "pid=," + column + "="], capture_output=True, text=True, check=True).stdout
+    rows = {}
     for line in out.splitlines():
-        pid, _, command = line.strip().partition(" ")
-        group = group_of(command.strip())
-        if group and pid.isdigit() and int(pid) != os.getpid():
-            found[int(pid)] = group
+        pid, _, value = line.strip().partition(" ")
+        if pid.isdigit():
+            rows[int(pid)] = value.strip()
+    return rows
+
+
+def processes():
+    executables, commands = listing("comm"), listing("command")
+    found = {}
+    for pid, executable in executables.items():
+        group = group_of(executable, commands.get(pid, ""))
+        if group and pid != os.getpid():
+            found[pid] = group
     return found
 
 
