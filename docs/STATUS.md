@@ -13,7 +13,7 @@
 | 중복 전달 제거 | 같은 대화가 직전 응답의 `receipt`를 돌려줄 때만 이미 받은 본문을 생략합니다. 같은 MCP 프로세스를 쓰는 서브에이전트, `/clear`·압축 뒤의 대화는 receipt가 없으므로 본문을 다시 받습니다. |
 | MCP | 프로토콜 `2025-06-18`·`2024-11-05` 협상, 도구 6개, 도구 속성 표시(`readOnlyHint` 등), 실행 중 자동 교체(스키마가 같을 때만). |
 | 규칙 파일 | 루트의 `.contextos/rules.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules/*.mdc`(최대 16개). 심볼릭 링크는 따라가지 않습니다. |
-| 연결 | Claude Code·Codex 연결/해제/복구를 미리보기 후 적용하고 백업을 남깁니다. Claude 훅은 `"<경로> hook"` 한 줄로 등록합니다. |
+| 연결 | Claude Code·Codex 연결/해제/복구를 미리보기 후 적용하고 백업을 남깁니다. Claude 훅은 `"<경로> hook"` 한 줄로 등록합니다. Gemini·Cursor·Windsurf는 설치 여부만 탐지하고 설정은 바꾸지 않습니다(옛 연결 코드는 2026-12-03 삭제). |
 | 사용량·활동 | Claude Code·Codex 로컬 기록 집계(기본 꺼짐, 한 줄 2MiB 상한, 넘친 사용량 기록은 "큰 사용량 기록 누락"으로 표시), IDE·터미널(Terminal·iTerm2·Warp·Ghostty·WezTerm·Alacritty·kitty)·Zed·Sublime·Windsurf·Nova가 앞에 있을 때의 활동 시간, 메뉴바·대시보드·위젯. |
 | 비밀값 가림 | 전달 코드, 규칙 파일, 세션 요약, 저장되는 질의에서 PEM 개인 키와 AWS·GitHub·Slack·Anthropic·OpenAI(`sk-proj-`)·Google·Stripe 키 형식을 `[ContextOS: 비밀값 가림]`으로 바꿉니다. |
 
@@ -32,7 +32,6 @@
 
 ## 결정이 필요한 것
 
-- Gemini·Cursor·Windsurf의 옛 연결 코드(`AgentIntegration.connectAll`)는 앱에서 쓰지 않고 테스트에서만 호출됩니다. 지원할지 지울지 정해야 합니다.
 - `~/.contextos-backups/`(설정 원문 포함)와 `usage.sqlite`의 질의 기록에 보관 기간이 없습니다. 자동 정리 기준을 정해야 합니다.
 - "정의 찾기"·"호출하는 곳 찾기" 같은 정밀 도구를 추가할지.
 

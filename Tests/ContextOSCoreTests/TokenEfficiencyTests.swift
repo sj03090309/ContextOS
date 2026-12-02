@@ -142,7 +142,7 @@ final class TokenEfficiencyTests: XCTestCase {
     }
 }
 
-/// Multi-agent `connect`: config writers for Codex/Gemini/Cursor/Windsurf.
+/// Non-Claude `connect`: Codex only; Gemini/Cursor/Windsurf configs are never written.
 final class AgentIntegrationTests: XCTestCase {
 
     private func makeHome(dirs: [String]) throws -> URL {
@@ -155,12 +155,12 @@ final class AgentIntegrationTests: XCTestCase {
         return home
     }
 
-    func testConnectAllWiresEveryDetectedAgent() throws {
+    func testConnectAllWiresOnlyCodex() throws {
         let home = try makeHome(dirs: [".codex", ".gemini", ".cursor", ".codeium/windsurf"])
         defer { try? FileManager.default.removeItem(at: home) }
 
         let results = AgentIntegration.connectAll(mcpBinaryPath: "/opt/contextos-mcp", home: home)
-        XCTAssertEqual(Set(results.map(\.agent)), ["Codex", "Gemini CLI", "Cursor", "Windsurf"])
+        XCTAssertEqual(results.map(\.agent), ["Codex"])
 
         // Codex: TOML block + AGENTS.md instructions.
         let toml = try String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8)
@@ -169,30 +169,28 @@ final class AgentIntegrationTests: XCTestCase {
         let agentsMD = try String(contentsOf: home.appendingPathComponent(".codex/AGENTS.md"), encoding: .utf8)
         XCTAssertTrue(agentsMD.contains("ContextOS"))
 
-        // Gemini: JSON + GEMINI.md.
-        let gemini = try String(contentsOf: home.appendingPathComponent(".gemini/settings.json"), encoding: .utf8)
-        XCTAssertTrue(gemini.contains("\"contextos\""))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent(".gemini/GEMINI.md").path))
-
-        // Cursor + Windsurf: JSON MCP configs.
-        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent(".cursor/mcp.json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent(".codeium/windsurf/mcp_config.json").path))
+        // The removed legacy writers must not touch other agents' settings.
+        for path in [".gemini/settings.json", ".gemini/GEMINI.md", ".cursor/mcp.json", ".codeium/windsurf/mcp_config.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(path).path), path)
+        }
+        for agent in ["Gemini CLI", "Cursor", "Windsurf"] {
+            XCTAssertNil(try AgentIntegration.connect(agent: agent, mcpBinaryPath: "/opt/contextos-mcp", home: home))
+        }
     }
 
     func testUndetectedAgentsAreLeftAlone() throws {
         let home = try makeHome(dirs: [".gemini"])   // only Gemini installed
         defer { try? FileManager.default.removeItem(at: home) }
 
-        let results = AgentIntegration.connectAll(mcpBinaryPath: "/opt/contextos-mcp", home: home)
-        XCTAssertEqual(results.map(\.agent), ["Gemini CLI"])
+        XCTAssertTrue(AgentIntegration.connectAll(mcpBinaryPath: "/opt/contextos-mcp", home: home).isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".codex").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".cursor").path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent(".gemini").path), [])
     }
 
     func testJSONMergePreservesExistingConfig() throws {
-        let home = try makeHome(dirs: [".cursor"])
+        let home = try makeHome(dirs: ["project"])
         defer { try? FileManager.default.removeItem(at: home) }
-        let mcp = home.appendingPathComponent(".cursor/mcp.json")
+        let mcp = home.appendingPathComponent("project/.mcp.json") // project-local Claude config
         try #"{"mcpServers":{"other":{"command":"/bin/other"}},"theme":"dark"}"#
             .write(to: mcp, atomically: true, encoding: .utf8)
 
