@@ -63,6 +63,14 @@ struct DeliveryLanesTests {
         #expect(RuntimeContract.negotiatedProtocolVersion(requested: nil) == RuntimeContract.mcpProtocolVersion)
     }
 
+    @Test("The ASCII substring path answers exactly like String.contains")
+    func asciiContains() {
+        let words = ["", "a", "ab", "abc", "login", "loginsession", "session", "sess", "ion", "x", "로그인", "café", "e\u{301}"]
+        for haystack in words { for needle in words {
+            #expect(TextTokens.contains(haystack, needle) == haystack.contains(needle), "\(haystack) / \(needle)")
+        } }
+    }
+
     @Test("Score guidance names the weak half only")
     func scoreGuidance() {
         func file(_ score: Double) -> ScoredFile {
