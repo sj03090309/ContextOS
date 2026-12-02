@@ -187,13 +187,24 @@ public struct GitAnalyzer: Sendable {
         // same way before walking up; an unresolvable root is left to Git.
         guard let resolved = Darwin.realpath(root.path, nil) else { return true }
         defer { free(resolved) }
-        var directory = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
-        while true {
-            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) { return true }
-            let parent = directory.deletingLastPathComponent()
-            if parent.path == directory.path { return false }
-            directory = parent
+        return hasGitEntry(atOrAbovePath: String(cString: resolved))
+    }
+
+    /// Walks plain path strings: what a URL reports as the parent of `/`
+    /// differs between Foundation versions (`/` or `/..`), and the older
+    /// answer never reaches a fixed point.
+    static func hasGitEntry(atOrAbovePath start: String) -> Bool {
+        var path = start
+        // A path has at most one component per two bytes; the bound only
+        // guarantees termination whatever `deletingLastPathComponent` returns.
+        for _ in 0...(start.utf8.count / 2 + 1) {
+            let candidate = path.hasSuffix("/") ? path + ".git" : path + "/.git"
+            if FileManager.default.fileExists(atPath: candidate) { return true }
+            let parent = (path as NSString).deletingLastPathComponent
+            if parent.isEmpty || parent == path { return false }
+            path = parent
         }
+        return false
     }
 
     /// Parse `status --porcelain=v2 --branch -z` into HEAD's commit and the

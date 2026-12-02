@@ -207,6 +207,30 @@ struct QueryPathEfficiencyTests {
         #expect(signals.recentPaths == ["pkg/one.swift"])
     }
 
+    @Test("looking for a repository above a path always ends, including at the root")
+    func repositorySearchTerminates() throws {
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: "/") == FileManager.default.fileExists(atPath: "/.git"))
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: "relative/without/root") == false)
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: "") == FileManager.default.fileExists(atPath: "/.git"))
+        let root = try temporaryDirectory("walk")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = root.appendingPathComponent("a/b/c")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let resolved: String = try #require(Self.realPath(nested.path))
+        // Nothing above a fresh temporary directory is a repository.
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: resolved) == false)
+        #expect(GitAnalyzer().signals(nested).isEmpty)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("a/.git"), withIntermediateDirectories: true)
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: resolved))
+        #expect(GitAnalyzer.hasGitEntry(atOrAbovePath: resolved + "/"))
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = Darwin.realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
     @Test("porcelain v2 entries with spaces, renames and headers parse to paths")
     func parsesPorcelainV2() {
         let zero = "\0"
@@ -249,11 +273,6 @@ struct QueryPathEfficiencyTests {
         }
         let onDisk = try #require(Self.rawNames(in: root.path + "/a"))
         #expect(onDisk.contains(Array(composed.utf8)) && onDisk.contains(Array(decomposed.utf8)))
-        // Indexed paths use the file-system (decomposed) form for both.
-        func recorded(_ name: String) -> String {
-            String(cString: FileManager.default.fileSystemRepresentation(withPath: name))
-        }
-        #expect(Array(recorded(composed).utf8) != Array(composed.utf8))
         try write(".github/workflows/ci.yml", "name: ci\n", in: root)
         try write(".hidden/skipped.swift", "let hidden = 1\n", in: root)
         try write("node_modules/pkg/index.js", "module.exports = 1\n", in: root)
@@ -274,10 +293,13 @@ struct QueryPathEfficiencyTests {
 
         // A volume that folds case opens `.GITIGNORE` when asked for `.gitignore`.
         let foldsCase = FileManager.default.fileExists(atPath: root.appendingPathComponent("upper/.gitignore").path)
+        // Which files are found is compared as text; how a non-ASCII name is
+        // spelled is compared with the standardized URL further down, because
+        // that spelling belongs to the system's Foundation, not to this code.
         var expected: Set<String> = ["top.swift", "a/b/c/deep file.swift", ".github/workflows/ci.yml",
                                      "a/b/kept.log", "upper/.GITIGNORE"]
-        expected.insert("a/" + recorded(composed))
-        expected.insert("a/" + recorded(decomposed))
+        expected.insert("a/" + composed)
+        expected.insert("a/" + decomposed)
         if !foldsCase { expected.insert("upper/by-case.swift") }
 
         for scanRoot in [root, link] {
@@ -285,9 +307,8 @@ struct QueryPathEfficiencyTests {
             let paths = files.map(\.relativePath)
             #expect(paths == paths.sorted())
             // Compare bytes: Swift string equality would hide a changed normalization.
-            let scannedBytes: Set<[UInt8]> = Set(paths.map { Array($0.utf8) })
-            let expectedBytes: Set<[UInt8]> = Set(expected.map { Array($0.utf8) })
-            #expect(scannedBytes == expectedBytes, "\(paths) vs \(expected.sorted())")
+            #expect(Set(paths) == expected, "\(paths) vs \(expected.sorted())")
+            #expect(paths.count == expected.count)
             for file in files {
                 var info = stat()
                 #expect(lstat(file.absoluteURL.path, &info) == 0)
@@ -299,8 +320,8 @@ struct QueryPathEfficiencyTests {
                 #expect(file.language == Language.detect(fromExtension: file.absoluteURL.pathExtension))
             }
         }
-        // The recorded form is the one a standardized file URL reports, which
-        // is how these paths were derived before.
+        // The recorded spelling is the one a standardized file URL reports,
+        // byte for byte, which is how these paths were derived before.
         for file in try ProjectScanner().scan(root: root) {
             let viaURL: [UInt8] = Array(file.absoluteURL.standardizedFileURL.path.utf8)
             let relative: [UInt8] = Array(file.relativePath.utf8)
