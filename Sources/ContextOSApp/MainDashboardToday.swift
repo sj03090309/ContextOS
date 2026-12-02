@@ -399,7 +399,10 @@ private struct TodayStatusBanner: View {
             HStack(spacing: 12) {
                 MungchiFace(palette: MungchiPalette(hex: mascot.mascotTint, dark: colorScheme == .dark),
                             gaze: collecting && live.working ? 1 : 0)
-                    .frame(width: 38, height: 34)
+                    .frame(width: 34, height: 30)
+                    // A pale or white 뭉치 would vanish into the white card.
+                    .frame(width: 46, height: 42)
+                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
