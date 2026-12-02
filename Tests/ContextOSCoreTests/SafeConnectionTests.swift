@@ -109,6 +109,26 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertTrue(try hookEntries("Stop").isEmpty)
     }
 
+    func testRemovedInstructionBlockAllowsReconnectButEditedBlockStillBlocks() throws {
+        try write(".claude/CLAUDE.md", "# User rules\nkeep exactly\n")
+        try manager.apply(manager.previewConnect(.claudeCode))
+        let connected = try read(".claude/CLAUDE.md")
+        XCTAssertTrue(connected.contains("ContextOS:begin"))
+
+        try write(".claude/CLAUDE.md", "# User rules\nkeep exactly\n## my own ContextOS rule\n")
+        let reconnect = try manager.previewConnect(.claudeCode)
+        XCTAssertTrue(reconnect.files.contains(".claude/CLAUDE.md"))
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), "# User rules\nkeep exactly\n## my own ContextOS rule\n", "preview writes nothing")
+        try manager.apply(reconnect)
+        XCTAssertTrue(try read(".claude/CLAUDE.md").hasPrefix("# User rules\nkeep exactly\n## my own ContextOS rule\n"))
+        XCTAssertTrue(try read(".claude/CLAUDE.md").contains("ContextOS:begin"))
+
+        try write(".claude/CLAUDE.md", try read(".claude/CLAUDE.md").replacingOccurrences(of: "ContextOS:end", with: "user edit -->\n<!-- ContextOS:end"))
+        XCTAssertThrowsError(try manager.previewConnect(.claudeCode)) { error in
+            XCTAssertEqual(error as? SettingsSafetyError, .conflict("CLAUDE.md"))
+        }
+    }
+
     func testHookCommandQuotesPathAndLeavesLookalikeHooks() throws {
         let foreign = ["cd /tmp && /x/contextos", "/x/notcontextos hook"]
         try write(".claude/settings.json", #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cd /tmp && /x/contextos"},{"type":"command","command":"/x/notcontextos hook"}]}]}}"#)
