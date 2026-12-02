@@ -52,6 +52,13 @@ struct Connect: ParsableCommand {
 
     func run() throws {
         #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+        // A hook registered as `contextos` + `args: ["hook"]` reaches here as a bare
+        // `contextos` when Claude Code ignores or drops `args`. Serve the hook
+        // instead of failing the turn or printing a preview into the conversation.
+        if agent == nil, !apply, let input = Hook.pipedHookInput() {
+            Hook.handle(input)
+            return
+        }
         let manager = try Self.manager()
         let names = agent.map { [$0] } ?? AgentDetector.detect(home: manager.home).map(\.name)
         let agents = names.compactMap(ManagedAgent.init(rawValue:))
@@ -133,6 +140,26 @@ struct Hook: ParsableCommand {
         #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
         guard let data = try? FileHandle.standardInput.readToEnd(),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        Self.handle(obj)
+        #else
+        try RuntimeSupport.require(.projectFiles)
+        #endif
+    }
+
+    #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+    /// Claude Code's hook JSON on a non-terminal stdin, or nil. Waits at most a
+    /// second for input so a script whose stdin stays open still gets `connect`.
+    static func pipedHookInput() -> [String: Any]? {
+        guard isatty(STDIN_FILENO) == 0 else { return nil }
+        var ready = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        guard poll(&ready, 1, 1000) > 0,
+              let data = try? FileHandle.standardInput.readToEnd(),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["hook_event_name"] is String else { return nil }
+        return obj
+    }
+
+    static func handle(_ obj: [String: Any]) {
         let event = (obj["hook_event_name"] as? String) ?? "UserPromptSubmit"
 
         // Real-time mascot control: the turn just ended → stop eating now.
@@ -174,14 +201,10 @@ struct Hook: ParsableCommand {
         if let out = try? JSONSerialization.data(withJSONObject: payload) {
             FileHandle.standardOutput.write(out)
         }
-        #else
-        try RuntimeSupport.require(.projectFiles)
-        #endif
     }
 
     /// Fire a cross-process notification to the menu-bar app, giving the daemon
     /// a beat to deliver it before this short-lived process exits.
-    #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
     private static func post(_ name: Notification.Name) {
         DistributedNotificationCenter.default().postNotificationName(
             name, object: nil, userInfo: nil, deliverImmediately: true)
