@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -34,24 +35,40 @@ def log(message):
 
 
 def snapshot(root=ROOT):
-    """Only build inputs; generated products must never trigger another build."""
-    paths = [root / name for name in INPUT_FILES]
-    for name in INPUT_DIRS:
-        for directory, children, files in os.walk(root / name):
-            children[:] = sorted(c for c in children if c not in IGNORED and
-                                 not (Path(directory) / c).is_symlink())
-            paths.extend(Path(directory) / f for f in files if f not in IGNORED and
-                         not f.endswith(('.pyc', '.swp', '~')))
+    """Only build inputs; generated products must never trigger another build.
+
+    This runs twice a second for as long as the service is loaded, so it reads
+    each directory once and each file's metadata once instead of resolving a
+    path object several times per file.
+    """
+    root = os.fspath(root)
     result = {}
-    for path in sorted(paths):
+
+    def add(path, relative):
         try:
-            if path.is_symlink() or not path.is_file():
+            info = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return  # Editors may atomically replace a file during a scan.
+        if stat.S_ISREG(info.st_mode):  # never a link, directory or special file
+            result[relative] = (info.st_mtime_ns, info.st_size, info.st_ino, info.st_mode)
+
+    for name in INPUT_FILES:
+        add(os.path.join(root, name), name)
+    pending = list(INPUT_DIRS)
+    while pending:
+        relative = pending.pop()
+        try:
+            entries = list(os.scandir(os.path.join(root, relative)))
+        except OSError:
+            continue  # missing or unreadable: os.walk skipped these too
+        for entry in entries:
+            if entry.name in IGNORED or entry.is_symlink():
                 continue
-            stat = path.stat()
-            result[str(path.relative_to(root))] = (stat.st_mtime_ns, stat.st_size,
-                                                   stat.st_ino, stat.st_mode)
-        except FileNotFoundError:
-            continue  # Editors may atomically replace a file during a scan.
+            child = relative + '/' + entry.name
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(child)
+            elif not entry.name.endswith(('.pyc', '.swp', '~')):
+                add(entry.path, child)
     return result
 
 
