@@ -85,8 +85,15 @@ struct LiveHeader: View {
         }
     }
 
-    private var statusColor: Color {
-        guard agentLogCollectionEnabled else { return Color.secondary.opacity(0.55) }
+    private var statusColor: Color { Self.statusColor(live, enabled: agentLogCollectionEnabled) }
+    private var phaseTitle: String { Self.phaseTitle(live, enabled: agentLogCollectionEnabled) }
+    private func detail(now: Date) -> (status: String, project: String?) {
+        Self.detail(live, enabled: agentLogCollectionEnabled, hidePrivateDetails: hidePrivateDetails, now: now)
+    }
+
+    // The wording is shared with the main window's status banner.
+    static func statusColor(_ live: LiveStatus, enabled: Bool) -> Color {
+        guard enabled else { return Color.secondary.opacity(0.55) }
         switch live.phase {
         case .working: return Brand.positiveDot
         case .waiting: return Brand.caution
@@ -95,8 +102,8 @@ struct LiveHeader: View {
         }
     }
 
-    private var phaseTitle: String {
-        guard agentLogCollectionEnabled else { return "로그 집계 꺼짐" }
+    static func phaseTitle(_ live: LiveStatus, enabled: Bool) -> String {
+        guard enabled else { return "로그 집계 꺼짐" }
         let agent = live.agent ?? "AI"
         switch live.phase {
         case .working: return agent + " 작업 중"
@@ -107,8 +114,9 @@ struct LiveHeader: View {
         }
     }
 
-    private func detail(now: Date) -> (status: String, project: String?) {
-        guard agentLogCollectionEnabled else { return ("설정에서 AI 로그 집계를 켤 수 있어요", nil) }
+    static func detail(_ live: LiveStatus, enabled: Bool, hidePrivateDetails: Bool,
+                       now: Date) -> (status: String, project: String?) {
+        guard enabled else { return ("설정에서 AI 로그 집계를 켤 수 있어요", nil) }
         if live.snapshot.optimizing { return ("파일 최적화 호출 중", nil) }
         if live.snapshot.planning { return ("ContextOS 도구 호출 중", nil) }
 

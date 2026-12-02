@@ -143,6 +143,126 @@ struct MainDashboardTests {
         #expect(await awaitSheet(window, visible: false))
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
     }
+    @Test func todayWeekSplitsByProviderAndNeverOverstatesConcentration() {
+        let first = Date(timeIntervalSince1970: 1_000_000), second = first.addingTimeInterval(86_400)
+        let snapshot = ConcurrentUsageSnapshot(
+            widget: .init(days: [.init(date: first, tokens: nil), .init(date: second, tokens: 30)]),
+            week: .init(agentDays: [second: ["Claude Code": 20, "Codex": 10]]))
+        let days = TodayDashboardData.week(snapshot)
+        #expect(days.map(\.total) == [nil, 30])
+        #expect(days.last?.claude == 20 && days.last?.codex == 10)
+        #expect(TodayDashboardData.headline(days)?.hasPrefix("가장 많은 날") == true)
+        let heavy = [TodayDashboardData.Day(date: first, total: 90, claude: 90, codex: 0),
+                     TodayDashboardData.Day(date: second, total: 10, claude: 10, codex: 0)]
+        #expect(TodayDashboardData.headline(heavy)?.contains("몰렸어요") == true)
+        #expect(TodayDashboardData.headline([]) == nil)
+        #expect(TodayDashboardData.headline(heavy, reading: true)?.contains("집계 중") == true)
+        #expect(TodayDashboardData.tokens(nil) == "—" && TodayDashboardData.tokens(0) == "0")
+    }
+
+    @Test func todayProjectsRankAndFoldTheRest() {
+        let projects: [String: [String: Int64]] = [
+            "a": ["Codex": 60], "b": ["Claude Code": 20], "c": ["Codex": 10],
+            "d": ["Codex": 6], "e": ["Claude Code": 4], "empty": [:]]
+        let week = WeekUsage(projects: projects)
+        let shares = TodayDashboardData.projects(week)
+        #expect(shares.rows.map(\.name) == ["a", "b", "c"])
+        #expect(shares.rows.map(\.percent) == [60, 20, 10])
+        #expect(shares.otherCount == 2 && shares.otherPercent == 10)
+        #expect(TodayDashboardData.projects(.init()).rows.isEmpty)
+    }
+
+    @Test func todayProjectNamesDropThePathCodeOnlyWhenUnambiguous() {
+        let shares = TodayDashboardData.projects(.init(projects: [
+            "app · 1a2b": ["Codex": 3], "web · 3c4d": ["Codex": 2], "web · 5e6f": ["Codex": 1]]))
+        #expect(shares.rows.map(\.name) == ["app", "web · 3c4d", "web · 5e6f"])
+        #expect(TodayDashboardData.folderName("프로젝트 미상") == "프로젝트 미상")
+        #expect(TodayDashboardData.folderName("notes · draft") == "notes · draft")
+    }
+
+    @Test func firstRunIsNeverALoadingOrFailedRead() {
+        let empty = WidgetUsageSnapshot(days: [.init(date: Date(), tokens: nil)],
+                                        providers: [.init(name: "Codex", state: .noRecords)])
+        func firstRun(_ snapshot: WidgetUsageSnapshot, collection: Bool = true, fresh: Bool = true,
+                      known: Bool = true, count: Int = 0) -> Bool {
+            TodayDashboardData.isFirstRun(collection: collection, fresh: fresh, snapshot: snapshot,
+                                          savingsKnown: known, optimizations: count)
+        }
+        #expect(firstRun(empty))
+        #expect(firstRun(empty, collection: false, fresh: false))
+        #expect(!firstRun(empty, fresh: false))
+        #expect(!firstRun(empty, known: false))
+        #expect(!firstRun(empty, count: 1))
+        var failed = empty; failed.providers = [.init(name: "Codex", state: .unavailable)]
+        #expect(!firstRun(failed))
+        var recorded = empty; recorded.days = [.init(date: Date(), tokens: 0)]
+        #expect(!firstRun(recorded))
+    }
+
+    /// Renders the filled Today page from fixtures; PNGs are written only on request.
+    @Test func filledTodayPageRenders() throws {
+        _ = NSApplication.shared
+        let suite = "ContextOS.TodayTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.agentLogsEnabled = true
+        let model = DashboardModel(startServices: false, settings: settings)
+        let calendar = Calendar.current, today = calendar.startOfDay(for: Date())
+        let totals: [Int64] = [51_900_000, 31_600_000, 24_000_000, 1_600_000_000, 59_500_000, 175_200_000, 220_100_000]
+        let dates = (0..<7).map { calendar.date(byAdding: .day, value: $0 - 6, to: today)! }
+        var snapshot = UsagePreviewData.snapshot()
+        snapshot.widget.isSample = false
+        snapshot.widget.days = zip(dates, totals).map { UsageDay(date: $0, tokens: $1) }
+        snapshot.widget.providers = [.init(name: "Codex", state: .partial, issues: [.fileLimit]),
+                                     .init(name: "Claude Code", state: .ready)]
+        // Explicit types: Swift 6.1 on CI cannot infer these nested literals in time.
+        var agentDays: [Date: [String: Int64]] = [:]
+        for (date, total) in zip(dates, totals) {
+            let claude: Int64 = total * 7 / 10
+            let codex: Int64 = total * 3 / 10
+            agentDays[date] = ["Claude Code": claude, "Codex": codex]
+        }
+        var projects: [String: [String: Int64]] = [:]
+        projects["ContextOS"] = ["Claude Code": 440, "Codex": 180]
+        projects["웹사이트"] = ["Claude Code": 280]
+        projects["아주 긴 이름을 가진 실험용 프로젝트 폴더"] = ["Codex": 80]
+        projects["x"] = ["Codex": 20]
+        snapshot.week = WeekUsage(agentDays: agentDays, projects: projects)
+        model.concurrentUsage = snapshot
+        model.todaySaved = 96_200; model.totalSaved = 1_240_000; model.queryCount = 38
+        model.lastUpdated = Date()
+        model.recent = (0..<5).map {
+            UsageEvent(timestamp: Date().timeIntervalSince1970 - Double($0) * 60, project: "/fixture/ContextOS",
+                       query: "메뉴바 달력 클릭 동작 수정 \($0)", selectedTokens: 1_200, fullTokens: 41_000,
+                       contextScore: 90, fileCount: 4)
+        }
+        let time = WorkTimeController(restoreConnections: false)
+        let windows: [(Double, Double, NSAppearance.Name, Bool)] = [
+            (880, 980, .darkAqua, true), (670, 1100, .aqua, false), (1470, 860, .darkAqua, false)]
+        for (width, height, scheme, named) in windows {
+            let ui = DashboardUIState()
+            ui.hidePrivateDetails = !named
+            let view = MainDashboardView(workTime: time).environmentObject(model).environmentObject(ui)
+            let host = NSHostingView(rootView: view)
+            host.sizingOptions = []
+            host.frame = .init(x: 0, y: 0, width: width, height: height)
+            let win = NSWindow(contentRect: .init(x: -10000, y: -10000, width: width, height: height),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            win.appearance = NSAppearance(named: scheme)
+            win.contentView = host
+            win.layoutIfNeeded(); host.layoutSubtreeIfNeeded(); win.displayIfNeeded()
+            let bmp = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bmp)
+            let png = try #require(bmp.representation(using: .png, properties: [:]))
+            #expect(png.count > 1000)
+            if let folder = ProcessInfo.processInfo.environment["CONTEXTOS_MAIN_WINDOW_QA_DIR"] {
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("Filled-\(Int(width)).png"))
+            }
+            win.close()
+        }
+    }
     @Test func dashboardRendersLightAndDark() throws {
         _ = NSApplication.shared
         let model = DashboardModel(startServices: false)
