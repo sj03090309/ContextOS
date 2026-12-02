@@ -73,7 +73,7 @@ struct MainDashboardView: View {
             }.padding(.horizontal, 9).padding(.bottom, 18)
             ForEach(MainDashboardPage.allCases, id: \.self) { item in
                 Button {
-                    withAnimation(PanelMotion.rubber(reduced: reduced)) { page = item }
+                    page = item
                 } label: {
                     Label(item.rawValue, systemImage: item.icon)
                         .font(.system(size: 13, weight: page == item ? .semibold : .medium))
@@ -95,6 +95,8 @@ struct MainDashboardView: View {
             Label("이 Mac의 기록", systemImage: "internaldrive")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
         }
+        // Only the highlight springs; the page itself switches at once.
+        .animation(PanelMotion.rubber(reduced: reduced), value: page)
         .padding(.horizontal, 10).padding(.vertical, 16)
         .frame(width: 158)
         .frame(maxHeight: .infinity)
