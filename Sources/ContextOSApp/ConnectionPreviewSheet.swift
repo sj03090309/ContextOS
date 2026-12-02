@@ -4,6 +4,7 @@ import ContextOSCore
 struct ConnectionPreviewSheet: View {
     let preview: ConnectionPreview
     @EnvironmentObject var model: DashboardModel
+    @EnvironmentObject var ui: DashboardUIState
     private var title: String {
         switch preview.action {
         case "disconnect": return "연결 해제"
@@ -29,11 +30,11 @@ struct ConnectionPreviewSheet: View {
             Text("변경 전 백업은 이 Mac에만 저장됩니다. 설정에 개인정보가 있을 수 있으니 백업을 공유하지 마세요.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("취소") { model.cancelConnectionPreview() }
+                Button("취소") { if ui.connectionPreview?.id == preview.id { ui.connectionPreview = nil } }
                     .keyboardShortcut(.cancelAction).disabled(model.connectionBusy)
                 Spacer()
                 if model.connectionBusy { ProgressView().controlSize(.small) }
-                Button(preview.hasChanges ? "적용" : "확인") { model.applyConnectionPreview() }
+                Button(preview.hasChanges ? "적용" : "확인") { model.applyConnectionPreview(preview, in: ui) }
                     .keyboardShortcut(.defaultAction).disabled(model.connectionBusy)
             }
         }.padding(22).frame(width: 380)

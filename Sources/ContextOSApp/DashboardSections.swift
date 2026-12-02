@@ -326,25 +326,48 @@ struct CalendarCard: View {
     @EnvironmentObject var model: DashboardModel
     @EnvironmentObject var ui: DashboardUIState
     @Environment(\.accessibilityReduceMotion) private var reduced
+    var isOverview = false
 
     private static let weekdays = ["일", "월", "화", "수", "목", "금", "토"]
 
     var body: some View {
-        let month = Self.month(offset: ui.monthOffset)
+        let month = Self.month(offset: isOverview ? 0 : ui.monthOffset)
         let weeks = CalendarGrid.weeks(of: month)
+        let showCurrentWeek = isOverview && ui.panelHeight < 500
+        let visibleWeeks = showCurrentWeek ? weeks.filter { $0.contains { $0?.isToday == true } } : weeks
         let keys = Set(weeks.flatMap { $0 }.compactMap { $0?.key })
         let levels = MonthCalendarView.levels(weeks: weeks, tokensByDay: model.tokensByDay)
         let today = TimeKeys.localDay(Date().timeIntervalSince1970)
 
-        VStack(alignment: .leading, spacing: 7) {
-            header(month, total: keys.contains { model.tokensByDay[$0] != nil }
+        VStack(alignment: .leading, spacing: isOverview ? 4 : 7) {
+            if isOverview {
+                Button {
+                    openHistory(day: nil)
+                } label: {
+                    HStack(spacing: 7) {
+                        Text("기록").font(.system(size: 13, weight: .semibold))
+                        Text(showCurrentWeek ? "이번 주" : CalendarGrid.title(month))
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        Spacer()
+                        Label("전체 보기", systemImage: "chevron.right")
+                            .labelStyle(OverviewDisclosureLabel())
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PanelPressStyle())
+                .accessibilityLabel("전체 기록 보기")
+                .accessibilityValue(showCurrentWeek ? "이번 주" : CalendarGrid.title(month))
+            } else {
+                header(month, total: keys.contains { model.tokensByDay[$0] != nil }
                    ? CalendarGrid.total(month, model.tokensByDay) : nil)
+            }
             if !model.agentLogCollectionEnabled {
                 Text("저장된 기록 · 새 로그 집계 꺼짐")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
-            split(keys: keys)
+            if !isOverview { split(keys: keys) }
             HStack(spacing: 4) {
                 ForEach(Self.weekdays, id: \.self) { day in
                     Text(day)
@@ -353,19 +376,24 @@ struct CalendarCard: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            VStack(spacing: 4) {
-                ForEach(weeks.indices, id: \.self) { row in
+            VStack(spacing: isOverview ? 3 : 4) {
+                ForEach(visibleWeeks.indices, id: \.self) { row in
                     HStack(spacing: 4) {
                         ForEach(0..<7, id: \.self) { column in
-                            cell(weeks[row][column], levels: levels, today: today)
+                            cell(visibleWeeks[row][column], levels: levels, today: today)
                         }
                     }
                 }
             }
-            detailRow
-                .padding(.top, 3)
+            if !isOverview { detailRow.padding(.top, 3) }
         }
-        .dashboardCard(radius: 18, padding: 13)
+        .dashboardCard(radius: isOverview ? 15 : 18, padding: isOverview ? 10 : 13)
+    }
+
+    private func openHistory(day: String?) {
+        ui.monthOffset = 0
+        ui.selectedDay = day
+        ui.navigate(to: .history)
     }
 
     // MARK: Header and split
@@ -453,16 +481,23 @@ struct CalendarCard: View {
                     tokens: tokens,
                     level: Self.level(tokens, levels),
                     isFuture: day.key > today,
-                    isSelected: ui.selectedDay == day.key) {
+                    isSelected: !isOverview && ui.selectedDay == day.key,
+                    height: cellHeight) {
+                if isOverview {
+                    openHistory(day: day.key)
+                    return
+                }
                 withAnimation(PanelMotion.response(reduced: reduced)) {
                     ui.selectedDay = ui.selectedDay == day.key ? nil : day.key
                 }
                 if ui.selectedDay == day.key { model.loadDetail(for: day.key) }
             }
         } else {
-            Color.clear.frame(maxWidth: .infinity, minHeight: DayCell.height, maxHeight: DayCell.height)
+            Color.clear.frame(maxWidth: .infinity, minHeight: cellHeight, maxHeight: cellHeight)
         }
     }
+
+    private var cellHeight: CGFloat { isOverview ? 19 : 23 }
 
     /// 0 for nothing, then 1…4 by the month's quartiles.
     static func level(_ tokens: Int, _ levels: [Int]) -> Int {
@@ -573,17 +608,16 @@ struct DayCell: View {
     let level: Int
     let isFuture: Bool
     let isSelected: Bool
+    let height: CGFloat
     let onTap: () -> Void
     @State private var hovering = false
-
-    static let height: CGFloat = 23
 
     var body: some View {
         Button(action: onTap) {
             Text("\(day.number)")
                 .font(.system(size: 11, weight: day.isToday ? .bold : .medium).monospacedDigit())
                 .foregroundStyle(foreground)
-                .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height)
+                .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(isFuture ? Color.clear : Self.fill(level)))
                 // Today and the picked day are marked by a ring just outside
@@ -886,7 +920,7 @@ struct AgentsList: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
-            if let notice = model.notice {
+            if let notice = ui.notice {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle")
                     Text(ui.hidePrivateDetails ? "연결 안내가 있어요. 개인 정보 표시 후 내용을 확인할 수 있어요." : notice).lineLimit(2)
@@ -919,7 +953,7 @@ struct AgentsList: View {
                 ForEach(Self.ordered(model.agents)) { agent in row(agent) }
             }
         }
-        .animation(PanelMotion.response(reduced: reduced), value: model.notice)
+        .animation(PanelMotion.response(reduced: reduced), value: ui.notice)
     }
 
     private func row(_ agent: DetectedAgent) -> some View {
@@ -949,16 +983,16 @@ struct AgentsList: View {
             }
             if ManagedAgent(rawValue: agent.name) != nil, !ui.hidePrivateDetails {
                 HStack(spacing: 12) {
-                    Button("연결 설정") { model.connect(agent: agent.name) }
+                    Button("연결 설정") { model.connect(agent: agent.name, in: ui) }
                     if agent.connection.isConfigured {
-                        Button("해제") { model.disconnect(agent: agent.name) }
+                        Button("해제") { model.disconnect(agent: agent.name, in: ui) }
                     }
-                    Button("최근 백업 복구") { model.restoreSettings(agent: agent.name) }
+                    Button("최근 백업 복구") { model.restoreSettings(agent: agent.name, in: ui) }
                 }
                 .font(.system(size: 10.5))
                 .buttonStyle(.plain)
                 .foregroundStyle(Brand.accent)
-                .disabled(model.connectionBusy || model.connecting.contains(agent.name))
+                .disabled(model.connectionBusy || ui.preparingAgent != nil)
             }
         }
         .dashboardCard(radius: 14, padding: 11)
@@ -991,10 +1025,10 @@ struct AgentsList: View {
         case .notConfigured:
             if ManagedAgent(rawValue: agent.name) == nil {
                 Text("수동 설정 필요").font(.system(size: 11)).foregroundStyle(.secondary)
-            } else if model.connecting.contains(agent.name) {
+            } else if ui.preparingAgent == agent.name {
                 ProgressView().controlSize(.small)
             } else {
-                Button { model.connect(agent: agent.name) } label: {
+                Button { model.connect(agent: agent.name, in: ui) } label: {
                     Label("연결하기", systemImage: "link")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Brand.onAccent)
@@ -1004,7 +1038,7 @@ struct AgentsList: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PanelPressStyle())
-                .disabled(ui.hidePrivateDetails || model.connectionBusy)
+                .disabled(ui.hidePrivateDetails || model.connectionBusy || ui.preparingAgent != nil)
                 .help(ui.hidePrivateDetails
                       ? "개인 정보 표시를 켠 뒤 연결 설정을 확인하세요"
                       : "\(agent.name) 설정에 ContextOS MCP 서버를 등록해요")
