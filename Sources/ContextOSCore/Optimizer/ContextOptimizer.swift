@@ -259,7 +259,7 @@ public struct ContextOptimizer: Sendable {
         // 3. Rank + greedily fill the budget.
         let candidates: [ScoredFile] = scores.compactMap { id, score in
             guard let file = byID[id] else { return nil }
-            let tokens = estimator.estimate(characterCount: file.byteSize, language: file.language)
+            let tokens = estimator.estimate(byteCount: file.byteSize, language: file.language)
             return ScoredFile(
                 path: file.relativePath,
                 language: file.language,
@@ -289,7 +289,7 @@ public struct ContextOptimizer: Sendable {
         var excluded: [ScoredFile] = []
         var runningTokens = 0
         for candidate in candidates {
-            if runningTokens + candidate.estimatedTokens <= tokenBudget {
+            if runningTokens <= tokenBudget && candidate.estimatedTokens <= tokenBudget - runningTokens {
                 included.append(candidate)
                 runningTokens += candidate.estimatedTokens
             } else {

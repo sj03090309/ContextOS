@@ -11,8 +11,8 @@ import Foundation
 /// Entries expire after `ttl`: agents compact/summarize long conversations,
 /// and once that happens a body we sent earlier is no longer in their context.
 /// A bounded memory means the worst case after compaction is one resend, never
-/// a permanently withheld file. `read_optimized`'s `fresh` flag bypasses the
-/// memory entirely for the same reason.
+/// a permanently withheld file. `read_optimized`'s `fresh` flag bypasses the old
+/// delivery history and starts a new one for the current conversation.
 public final class SessionMemory: @unchecked Sendable {
 
     private var served: [String: (hash: String, at: Date)] = [:]

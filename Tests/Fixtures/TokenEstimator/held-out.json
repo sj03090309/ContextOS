@@ -1,0 +1,14 @@
+[
+  "Retrieve the smallest set of files that explains the change. Include any helper that the implementation calls.",
+  "파일을 저장하기 전에 경로를 확인하고 변경된 줄만 화면에 표시합니다. 오류가 발생하면 이전 상태로 복구합니다.",
+  "👨‍👩‍👧‍👦 ✅ 👩🏾‍💻 🧑🏻‍🚒 🚀",
+  "let result = values.compactMap(\\.ownerID).filter { !$0.isEmpty }.sorted()\n",
+  "{\"경로\":\"Sources/東京/例.swift\",\"ids\":[12,345,6789],\"ok\":true}",
+  "SELECT a.id,b.ts FROM refs a JOIN events b ON b.ref=a.id WHERE b.n>=64;",
+  "在发送上下文之前检查预算，如果空间不足请优先返回依赖函数。",
+  "更新したレコードの一覧を表示して、エラーの原因をログに記録します。",
+  "Сохраните исходный текст и покажите только изменения. احفظ التغييرات في الملف.",
+  "func merge(_ lhs: [Int], _ rhs: [Int]) -> [Int] {\n    // 중복을 제거하고 정렬합니다\n    Array(Set(lhs + rhs)).sorted()\n}",
+  "Zm9vL2Jhci9iYXo6OmRlZHVwLzI5LzA5LzIwMjY=",
+  "async function load(id) {\n  const value = await cache.get(id);\n  return value ?? { ok: false };\n}\n"
+]

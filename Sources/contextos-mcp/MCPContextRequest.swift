@@ -1,0 +1,77 @@
+#if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+import Foundation
+import ContextOSCore
+
+/// These limits describe one tool call. The host owns message framing, other
+/// tools, prior turns, reasoning and the effective window of its deployment.
+struct MCPContextRequest {
+    let model: String?
+    let profile: TokenCountingProfile
+    let estimator: TokenEstimator
+    let budget: Int
+
+    init(model: String?, limit: Int?, remaining: Int?, reserved: Int?, scale: Double?) {
+        self.model = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        profile = .resolve(model: self.model)
+        estimator = TokenEstimator(profile: profile, scale: scale ?? 1)
+        let limit = max(0, limit ?? 8000)
+        if let remaining {
+            budget = min(limit, max(0, remaining - (reserved ?? 0)))
+        } else {
+            budget = limit
+        }
+    }
+
+    func result(_ text: String, status: String, estimatedTokens: Int? = nil) -> [String: Any] {
+        // Some hosts only expose content to the model. Keep a short, visible
+        // status when the normal explanation or even a file heading cannot fit.
+        var body = text
+        if body.isEmpty && budget > 0 {
+            let fallback = status == "incomplete" ? "Incomplete" : status == "no_matches" ? "No matches" : ""
+            if estimator.estimate(text: fallback) <= budget { body = fallback }
+        }
+        let count = body == text ? (estimatedTokens ?? estimator.estimate(text: body)) : estimator.estimate(text: body)
+        let unscaled = estimator.scale == 1 ? count : TokenEstimator(profile: profile).estimate(text: body)
+        return [
+            "content": [["type": "text", "text": body]], "isError": false,
+            "_meta": ["sj03090309.github.io/contextos": [
+                "profile": profile.rawValue, "budget": budget, "estimated_tokens": count,
+                "unscaled_tokens": unscaled, "token_scale": estimator.scale, "status": status
+            ]]
+        ]
+    }
+
+    func noMatches() -> [String: Any] {
+        let message = "No relevant files found."
+        return result(estimator.estimate(text: message) <= budget ? message : "", status: "no_matches")
+    }
+
+    func plan(_ selection: ContextSelection) -> String {
+        var out = ""
+        @discardableResult
+        func append(_ line: String) -> Bool {
+            let next = out.isEmpty ? line : out + "\n" + line
+            guard estimator.estimate(text: next) <= budget else { return false }
+            out = next
+            return true
+        }
+
+        if !selection.omissions.isEmpty { append("Required code incomplete:") }
+        for file in selection.included {
+            let path = "  - \(file.path)"
+            let detail = "\(path)  (\(TokenEstimator.humanReadable(file.estimatedTokens)))  — \(file.reasons.first ?? "")"
+            if !append(detail) && !append(path) { break }
+        }
+        for omission in selection.omissions {
+            // A single list of dependent symbols can exceed the entire window.
+            if !append(omission) { break }
+        }
+        if !selection.excluded.isEmpty {
+            append("Additional ranked files outside this delivery budget: " +
+                selection.excluded.prefix(8).map(\.path).joined(separator: ", "))
+        }
+        append("Context Score: \(selection.contextScore)/100  |  Budget: ~\(budget)  |  Estimated delivery: ~\(selection.estimatedTokens)")
+        return out
+    }
+}
+#endif

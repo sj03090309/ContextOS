@@ -11,13 +11,29 @@ public enum MCPToolContract {
     them if already available. Use read_optimized directly when you need code; \
     get_relevant_context is for a file plan, so you need not call both for the \
     same query. Describe the concrete task and include known symbols or paths. \
-    Start with a 4000-8000 estimated token budget and narrow to functions when \
+    Pass the active model ID and remaining context when known. Start with a \
+    4000-8000 estimated token budget and narrow to functions when \
     possible. Reuse returned code; unchanged bodies are elided automatically. \
     Use fresh=true only when earlier context was lost or a full resend is needed. \
     A required-code omission means context is incomplete: request the listed \
     helper specifically or increase the budget before changing its caller. \
     Queries update the index automatically; index_project is for forced rebuilds.
     """
+
+    private static var contextProperties: [String: Any] {
+        [
+            "query": string("What you want to work on."),
+            "path": string("Project root. Defaults to the server's working directory."),
+            "token_budget": integer("Maximum estimated tool text tokens. Default 8000."),
+            "model": string("Active model ID for this turn. Omit if unknown."),
+            "remaining_context_tokens": ["type": "integer", "minimum": 0,
+                "description": "Free context after existing messages and tools, before the reserve."],
+            "reserved_tokens": ["type": "integer", "minimum": 0,
+                "description": "Part of remaining_context_tokens to keep for reasoning, output or other work."],
+            "token_scale": ["type": "number", "exclusiveMinimum": 0,
+                "description": "Optional measured text tokens / unscaled_tokens on representative tool text for this model."]
+        ]
+    }
 
     public static var all: [[String: Any]] {
         [
@@ -30,11 +46,7 @@ public enum MCPToolContract {
             use read_optimized directly instead. Auto-indexes on first use.
             """,
             "inputSchema": object(
-                properties: [
-                    "query": string("What you want to work on, e.g. 'fix login flow'."),
-                    "path": string("Project root. Defaults to the server's working directory."),
-                    "token_budget": integer("Max tokens of context to select. Default 8000.")
-                ],
+                properties: contextProperties,
                 required: ["query"]
             )
         ],
@@ -50,12 +62,9 @@ public enum MCPToolContract {
             after your context was compacted and earlier file contents were lost).
             """,
             "inputSchema": object(
-                properties: [
-                    "query": string("What you want to work on."),
-                    "path": string("Project root. Defaults to the server's working directory."),
-                    "token_budget": integer("Max tokens of content to return. Default 8000."),
-                    "fresh": boolean("Resend file bodies even if already sent this session. Use after context compaction.")
-                ],
+                properties: contextProperties.merging([
+                    "fresh": boolean("Resend bodies after context loss or compaction.")
+                ]) { _, value in value },
                 required: ["query"]
             )
         ],
