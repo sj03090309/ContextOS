@@ -60,7 +60,7 @@ def cases(project, python_project):
         ("swift-typo-disambiguation", project, f"QueryRefiner.closest in {refiner}", [
             (refiner, "static func closest("), (refiner, "static func editDistance(")]),
         ("swift-file-reference-detection", project, f"TextTokens.fileReferences in {tokens}", [
-            (tokens, "static func fileReferences("), (language, "public static func detect(")]),
+            (tokens, "static func fileReferences("), (language, "public static func detect(fromExtension ext: String) ->")]),
     ]
     if python_project:
         specs += [

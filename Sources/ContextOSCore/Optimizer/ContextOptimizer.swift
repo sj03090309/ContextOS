@@ -135,6 +135,7 @@ public struct ContextOptimizer: Sendable {
             for term in terms {
                 var best = 0.0
                 var reason: String? = nil
+                let partial = term.count >= 3
 
                 // Symbol matches (strongest signal).
                 for symbol in lexical.symbols {
@@ -145,7 +146,8 @@ public struct ContextOptimizer: Sendable {
                             reason = "symbol \(symbol.name)"
                         }
                         break // No later symbol can beat an exact match.
-                    } else if term.count >= 3, words.contains(where: { $0.contains(term) }) {
+                    } else if partial, best < Self.symbolPartialScore, // a later partial cannot change the result
+                              words.contains(where: { TextTokens.contains($0, term) }) {
                         if Self.symbolPartialScore > best {
                             best = Self.symbolPartialScore
                             reason = "symbol ~\(symbol.name)"

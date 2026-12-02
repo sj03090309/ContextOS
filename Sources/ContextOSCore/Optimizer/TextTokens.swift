@@ -48,6 +48,25 @@ enum TextTokens {
         fileReferences(in: text).reduce(text) { $0.replacingOccurrences(of: $1, with: " ") }
     }
 
+    /// `haystack.contains(needle)`, comparing bytes when both are ASCII (where
+    /// that is the same answer) instead of Foundation's Unicode-aware search,
+    /// which dominated ranking time on large projects.
+    static func contains(_ haystack: String, _ needle: String) -> Bool {
+        var haystack = haystack, needle = needle
+        let fast: Bool? = haystack.withUTF8 { h in needle.withUTF8 { n -> Bool? in
+            guard !n.isEmpty, h.allSatisfy({ $0 < 128 }), n.allSatisfy({ $0 < 128 }) else { return nil }
+            guard n.count <= h.count else { return false }
+            let first = n[0]
+            for start in 0...(h.count - n.count) where h[start] == first {
+                var i = 1
+                while i < n.count && h[start + i] == n[i] { i += 1 }
+                if i == n.count { return true }
+            }
+            return false
+        } }
+        return fast ?? haystack.contains(needle)
+    }
+
     /// Split any identifier / path / phrase into lowercased subwords.
     ///
     /// `"LoginService"` → `["login", "service"]`,
