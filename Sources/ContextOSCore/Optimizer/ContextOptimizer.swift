@@ -44,7 +44,7 @@ public struct ContextOptimizer: Sendable {
     ) -> ContextSelection {
         // Use actively-refined terms when provided, else derive from the query.
         let terms = overrideTerms ?? TextTokens.queryTerms(TextTokens.withoutFileReferences(query))
-        let identifiers = Set(query.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
+        let identifiers = Set(TextTokens.withoutFileReferences(query).split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
         let identifierLengths = Set(identifiers.map { $0.utf8.count })
         let wantsTests = !Set(terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"])
         let files = snapshot.files

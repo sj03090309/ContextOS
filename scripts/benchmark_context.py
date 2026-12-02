@@ -14,6 +14,7 @@ import pathlib
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -223,6 +224,8 @@ def main():
         assert report["session_dedup"]["fresh_body_present"]
         assert all(item["response_tokens"] <= item["budget"] for item in report["complete_response_budgets"])
         assert "symbols: 10" in report["forced_reindex"]["second"]
+        matrix_tests = pathlib.Path(__file__).with_name("test_verify_context_matrix.py")
+        subprocess.run([sys.executable, str(matrix_tests), "--binary", args.binary], check=True)
 
 
 if __name__ == "__main__":
