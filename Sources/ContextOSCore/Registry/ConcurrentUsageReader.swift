@@ -115,6 +115,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         let start = calendar.date(byAdding: .day, value: -6, to: today)!
         var dayTotals: [Date: Int64] = [:], agentTotals: [String: Int64] = [:]
         var modelTotals: [UsageModelKey: Int64] = [:], projectTotals: [String: Int64] = [:]
+        var week = WeekUsage()
         var providers: [UsageProvider] = [], sessions: [ObservedSession] = []
         let sources = [("Codex", ".codex/sessions", false), ("Claude Code", ".claude/projects", true)]
         let discoveries = sources.map { discover(root: home.appendingPathComponent($0.1), claude: $0.2, since: start) }
@@ -252,6 +253,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     if day >= start && day <= today {
                         dayTotals[day] = UsageNumbers.add(dayTotals[day] ?? 0, tokens)
                         projectTotals[metric.project] = UsageNumbers.add(projectTotals[metric.project] ?? 0, tokens)
+                        week.agentDays[day, default: [:]][agent] = UsageNumbers.add(week.agentDays[day]?[agent] ?? 0, tokens)
+                        week.projects[metric.project, default: [:]][agent] = UsageNumbers.add(week.projects[metric.project]?[agent] ?? 0, tokens)
                     }
                     if day == today {
                         todayTotal = UsageNumbers.add(todayTotal ?? 0, tokens)
@@ -300,7 +303,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             providers: providers),
             sessions: sessions.sorted { ($0.lastEvent ?? .distantPast) > ($1.lastEvent ?? .distantPast) },
             aiExecution: ExplicitAIRuns.summarize(runEvents, now: now, timeZone: timeZone,
-                incomplete: runIncomplete || readFailure, available: discoveries[0].state != .unavailable), todayModels: todayModels)
+                incomplete: runIncomplete || readFailure, available: discoveries[0].state != .unavailable), todayModels: todayModels, week: week)
         if !readFailure { memo = (key, value, phases) }
         return value
     }

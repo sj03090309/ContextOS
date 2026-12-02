@@ -72,6 +72,12 @@ import ContextOSUsage
         #expect(s.widget.today == 600)
         #expect(s.widget.agents.first { $0.name == "Codex" }?.tokens == 400)
         #expect(s.widget.models.reduce(0) { $0 + $1.tokens } == 600)
+        // The week breakdown comes from the same pass as the daily totals.
+        let day = try #require(s.widget.days.last)
+        #expect(s.week.agentDays[day.date] == ["Codex": 400, "Claude Code": 200])
+        let project = try #require(s.sessions.first?.project)
+        #expect(project.hasPrefix("project · "))
+        #expect(s.week.projects == [project: ["Codex": 400, "Claude Code": 200]])
     }
     @Test func collectionLimitsAndUnsupportedRecordsAreDistinctFromReadErrors() throws {
         let h=try home();defer { try? FileManager.default.removeItem(at:h) }
