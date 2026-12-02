@@ -17,7 +17,7 @@ struct MeltingMascot: View {
 
     private var staticMotion: Bool { reduced || settings.mascotMotion == .off }
     private var breathesAtRest: Bool { !staticMotion && settings.mascotMotion.breathes }
-    private var inactive: Bool { hidden || ui.showSettings || ui.showConnections }
+    private var inactive: Bool { hidden || ui.showConnections }
 
     private var schedule: MascotTimelineSchedule {
         let nodEnd = state.optimizationCompletedAt?.addingTimeInterval(MascotState.nodDuration)
@@ -128,8 +128,7 @@ final class PopoverContentController: NSViewController {
         mascotHost.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(dashboardHost)
         container.addSubview(mascotHost)
-        overlayVisibility = ui.$showSettings.combineLatest(ui.$showConnections)
-            .map { settings, connections in settings || connections }
+        overlayVisibility = ui.$showConnections
             .removeDuplicates()
             .sink { [weak mascotHost = self.mascotHost] obscured in mascotHost?.isHidden = obscured }
 

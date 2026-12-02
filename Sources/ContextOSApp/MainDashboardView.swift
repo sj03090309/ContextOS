@@ -40,10 +40,9 @@ struct MainDashboardView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Divider()
+            sidebar.padding([.leading, .vertical], 10)
             ScrollView {
-                VStack(alignment: .leading, spacing: 25) {
+                VStack(alignment: .leading, spacing: 16) {
                     header
                     switch page {
                     case .today:
@@ -56,7 +55,7 @@ struct MainDashboardView: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .background(Brand.canvas)
+        .background(SoftBackdrop())
         .tint(Brand.accent)
         .sheet(item: $ui.connectionPreview) { preview in
             ConnectionPreviewSheet(preview: preview).environmentObject(model).environmentObject(ui)
@@ -64,43 +63,47 @@ struct MainDashboardView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 9) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 22, height: 22).accessibilityHidden(true)
                 Text("ContextOS").font(.headline)
-            }.padding(.horizontal, 9).padding(.bottom, 20)
+            }.padding(.horizontal, 9).padding(.bottom, 18)
             ForEach(MainDashboardPage.allCases, id: \.self) { item in
                 Button {
                     page = item
                 } label: {
                     Label(item.rawValue, systemImage: item.icon)
-                        .font(.system(size: 13, weight: page == item ? .semibold : .regular))
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                        .padding(.horizontal, 9)
-                        .background(page == item ? Brand.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .font(.system(size: 13, weight: page == item ? .semibold : .medium))
+                        .foregroundStyle(page == item ? Brand.accent : Color.primary.opacity(0.72))
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .background(page == item ? Brand.surface : .clear,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(PanelPressStyle())
                     .accessibilityAddTraits(page == item ? [.isSelected] : [])
             }
             Spacer()
             Label("이 Mac의 기록", systemImage: "internaldrive")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
         }
-        .padding(.horizontal, 14).padding(.vertical, 23)
-        .frame(width: 165)
-        .background(Brand.accent.opacity(0.045))
+        .padding(.horizontal, 10).padding(.vertical, 16)
+        .frame(width: 158)
+        .frame(maxHeight: .infinity)
+        .glassPanel(radius: 22)
     }
 
     private var header: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(page.rawValue)
-                    .font(.system(size: 30, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text(page == .today ? Date().formatted(date: .complete, time: .omitted)
-                     : page == .history ? "최근 7일 동안 이 Mac에서 관측된 AI 사용량"
-                     : "도구 연결 설정과 로컬 기록 권한을 확인합니다.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+                if page != .today {
+                    Text(page == .history ? "최근 7일 동안 이 Mac에서 관측된 AI 사용량"
+                         : "도구 연결 설정과 로컬 기록 권한을 확인합니다.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 16)
             if page == .today {
@@ -122,30 +125,36 @@ struct MainDashboardView: View {
     }
 
     private var history: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             if usage.days.isEmpty || usage.isSample || !model.agentLogCollectionEnabled {
                 Text("새로 집계된 기록이 없어요. 기존 달력 기록은 메뉴바에서 확인할 수 있어요.").foregroundStyle(.secondary)
             } else {
                 Text(MainDashboardEvidence.collectionDetail(usage, collection: true, fresh: model.hasFreshConcurrentUsage()))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
                 ForEach(Array(usage.days.suffix(7).reversed())) { day in
                     HStack {
                         Text(day.date.formatted(date: .abbreviated, time: .omitted))
                         Spacer()
-                        Text(day.tokens.map { UsageNumbers.compact($0) + " 토큰" } ?? "기록 없음").monospacedDigit()
-                    }.padding(.vertical, 5)
-                    Divider()
+                        Text(day.tokens.map { TokenEstimator.korean(Int($0)) + " 토큰" } ?? "기록 없음")
+                            .fontWeight(.semibold).monospacedDigit()
+                    }.padding(.vertical, 10)
+                    if day.id != usage.days.suffix(7).first?.id { Divider().opacity(0.5) }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dashboardCard(radius: 22, padding: 18)
     }
 
     private var connections: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Toggle("AI 로컬 로그 집계", isOn: $settings.agentLogsEnabled)
-            Text("Codex·Claude Code의 로컬 세션 파일에는 대화와 도구 출력이 포함될 수 있어요. 끄면 새 기록을 읽지 않고 기존 집계는 보존해요.")
-                .font(.caption).foregroundStyle(.secondary)
-            Divider()
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("AI 로컬 로그 집계", isOn: $settings.agentLogsEnabled)
+                Text("Codex·Claude Code의 로컬 세션 파일에는 대화와 도구 출력이 포함될 수 있어요. 끄면 새 기록을 읽지 않고 기존 집계는 보존해요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dashboardCard(radius: 22, padding: 18)
             Button(ui.hidePrivateDetails ? "연결 정보 표시" : "연결 정보 숨기기") { ui.hidePrivateDetails.toggle() }
             AgentsList()
             Text("연결 설정이 보인다는 것만으로 AI 도구가 MCP를 실제 호출했다고 판단하지 않습니다.")
