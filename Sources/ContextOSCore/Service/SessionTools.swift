@@ -42,7 +42,8 @@ public extension ContextService {
                   let content = String(data: data, encoding: .utf8),
                   !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { continue }
-            sections.append("===== \(candidate) =====\n\(content.trimmingCharacters(in: .whitespacesAndNewlines))")
+            // Rule files are prose, but a pasted key in one must not reach the agent.
+            sections.append("===== \(candidate) =====\n\(SecretMasker.masked(content.trimmingCharacters(in: .whitespacesAndNewlines)))")
         }
         return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
     }
@@ -71,7 +72,7 @@ public extension ContextService {
             let commits = git.recentCommits(projectRoot, limit: 5)
             if !commits.isEmpty {
                 out.append("Recent commits:")
-                for c in commits { out.append("  \(c.shortHash) \(SensitiveFilePolicy.redactingReferences(in: c.subject))  (\(c.relativeDate))") }
+                for c in commits { out.append("  \(c.shortHash) \(SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(c.subject)))  (\(c.relativeDate))") }
             }
         } else {
             out.append("Not a git repository.")
@@ -85,7 +86,7 @@ public extension ContextService {
             if !mine.isEmpty {
                 out.append("Recent ContextOS queries here:")
                 for e in mine {
-                    let query = e.query.isEmpty ? "(proactive)" : SensitiveFilePolicy.redactingReferences(in: e.query)
+                    let query = e.query.isEmpty ? "(proactive)" : SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(e.query))
                     out.append("  • \(query)  — \(e.fileCount) files")
                 }
             }
