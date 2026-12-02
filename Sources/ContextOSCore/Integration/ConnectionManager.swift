@@ -103,7 +103,7 @@ public struct ConnectionManager: Sendable {
             changes.append(try snapshot.change(file, after: editor.data))
             let settingsFile = agent.files[1]
             var settings = try JSONSettingsEditor(snapshot.read(settingsFile), file: "settings.json")
-            let hook = try JSONSettingsEditor.encode(["type": "command", "command": cliBinaryPath, "args": ["hook"], "timeout": 20])
+            let hook = try Self.hookEntry(binary: cliBinaryPath)
             for event in ["UserPromptSubmit", "Stop"] {
                 try Self.updateHooks(&settings, event: event, insert: hook, expected: nil)
                 mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", event], after: hook))
@@ -305,15 +305,75 @@ public struct ConnectionManager: Sendable {
         return text
     }
 
-    private static func hookIdentity(_ entry: [String: Any]) -> Bool {
-        guard entry["type"] as? String == "command", let command = entry["command"] as? String,
-              (command as NSString).lastPathComponent == "contextos", entry["args"] as? [String] == ["hook"] else { return false }
-        return true
+    /// The subcommand lives in the command line itself. A separate `args` array
+    /// is ignored by older Claude Code releases and dropped when some releases
+    /// rewrite settings.json, leaving a bare `contextos` that runs `connect`.
+    static func hookEntry(binary: String) throws -> Data {
+        try JSONSettingsEditor.encode(["type": "command", "command": shellWord(binary) + " hook", "timeout": 20])
+    }
+
+    private static let shellSafe = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-+,:@%")
+
+    static func shellWord(_ text: String) -> String {
+        if !text.isEmpty, text.allSatisfy(shellSafe.contains) { return text }
+        return "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// Inverse of `shellWord` for one word: plain, single-quoted (with `'\''`
+    /// joins) or a double-quoted path without expansions. Anything else is not ours.
+    static func unshellWord(_ word: String) -> String? {
+        if word.count >= 2, word.hasPrefix("\""), word.hasSuffix("\"") {
+            let inner = word.dropFirst().dropLast()
+            return inner.contains(where: { "\"$`\\".contains($0) }) ? nil : String(inner)
+        }
+        var result = "", quoted = false, escaped = false
+        for character in word {
+            if quoted {
+                if character == "'" { quoted = false } else { result.append(character) }
+            } else if escaped {
+                result.append(character); escaped = false
+            } else if character == "'" {
+                quoted = true
+            } else if character == "\\" {
+                escaped = true
+            } else if shellSafe.contains(character) {
+                result.append(character)
+            } else { return nil }
+        }
+        return quoted || escaped || result.isEmpty ? nil : result
+    }
+
+    /// A ContextOS hook in any form it has been registered as: `<binary> hook`,
+    /// the earlier `command` + `args: ["hook"]`, or that entry after a settings
+    /// rewrite dropped `args`. Normalized so these compare equal.
+    private static func hookSignature(_ entry: [String: Any]) -> Data? {
+        guard entry["type"] as? String == "command", let command = entry["command"] as? String else { return nil }
+        let binary: String
+        if let args = entry["args"] {
+            guard args as? [String] == ["hook"], (command as NSString).lastPathComponent == "contextos" else { return nil }
+            binary = command
+        } else if command.hasPrefix("/"), command.allSatisfy({ $0 == " " || shellSafe.contains($0) }),
+                  (command as NSString).lastPathComponent == "contextos" {
+            binary = command
+        } else if command.hasSuffix(" hook"), let path = unshellWord(String(command.dropLast(5))),
+                  (path as NSString).lastPathComponent == "contextos" {
+            binary = path
+        } else { return nil }
+        var normalized = entry
+        normalized["args"] = nil
+        normalized["command"] = binary
+        return try? JSONSettingsEditor.encode(normalized)
     }
 
     static func updateHooks(_ editor: inout JSONSettingsEditor, event: String, insert: Data?, expected: Data?) throws {
         let path = ["hooks", event]
         let current = try editor.value(path)
+        var expectedSignature: Data?
+        if let expected {
+            guard let entry = try? JSONSerialization.jsonObject(with: expected) as? [String: Any],
+                  let signature = hookSignature(entry) else { throw SettingsSafetyError.invalid("관리 기록") }
+            expectedSignature = signature
+        }
         var groups: [[String: Any]] = []
         if let current {
             guard let decoded = try JSONSerialization.jsonObject(with: current) as? [[String: Any]] else { throw SettingsSafetyError.invalid("settings.json") }
@@ -325,10 +385,9 @@ public struct ConnectionManager: Sendable {
             guard let entries = group["hooks"] as? [[String: Any]] else { throw SettingsSafetyError.invalid("settings.json") }
             var kept: [[String: Any]] = []
             for entry in entries {
-                if hookIdentity(entry) {
-                    let encoded = try JSONSettingsEditor.encode(entry)
-                    if let expected {
-                        guard JSONSettingsEditor.equal(encoded, expected) else { throw SettingsSafetyError.conflict("settings.json") }
+                if let signature = hookSignature(entry) {
+                    if let expectedSignature {
+                        guard JSONSettingsEditor.equal(signature, expectedSignature) else { throw SettingsSafetyError.conflict("settings.json") }
                         foundExpected = true
                     } else {
                         guard Set(entry.keys).isSubset(of: ["type", "command", "args", "timeout"]) else { throw SettingsSafetyError.conflict("settings.json") }

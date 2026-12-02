@@ -72,6 +72,54 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertFalse(try manager.previewRestore(.claudeCode).hasChanges)
     }
 
+    private func hookEntries(_ event: String) throws -> [[String: Any]] {
+        let hooks = try json(".claude/settings.json")["hooks"] as? [String: Any]
+        return ((hooks?[event] as? [[String: Any]]) ?? []).flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
+    }
+
+    /// Claude Code may rewrite settings.json without `args`, and receipts from
+    /// earlier releases record the `args` form. Neither may block reconnecting.
+    func testHookOwnedAcrossArgsFormAndDroppedArgs() throws {
+        try write(".claude/CLAUDE.md", "# rules\n")
+        try manager.apply(manager.previewConnect(.claudeCode))
+        for event in ["UserPromptSubmit", "Stop"] {
+            let entries = try hookEntries(event)
+            XCTAssertEqual(entries.count, 1)
+            XCTAssertEqual(entries.first?["command"] as? String, "/audit/contextos hook")
+            XCTAssertNil(entries.first?["args"])
+        }
+        let receiptURL = home.appendingPathComponent(".contextos-backups/owners/claude.json")
+        var receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]
+        let legacy = try JSONSerialization.data(withJSONObject: ["type": "command", "command": "/audit/contextos", "args": ["hook"], "timeout": 20], options: .sortedKeys)
+        receipt["mutations"] = (receipt["mutations"] as! [[String: Any]]).map { mutation in
+            var mutation = mutation
+            if mutation["kind"] as? String == "hook" { mutation["after"] = legacy.base64EncodedString() }
+            return mutation
+        }
+        try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
+        try write(".claude/settings.json", try read(".claude/settings.json").replacingOccurrences(of: "/audit/contextos hook", with: "/audit/contextos"))
+
+        let reconnect = try manager.previewConnect(.claudeCode)
+        XCTAssertTrue(reconnect.hasChanges)
+        try manager.apply(reconnect)
+        XCTAssertEqual(try hookEntries("Stop").compactMap { $0["command"] as? String }, ["/audit/contextos hook"])
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
+        try manager.apply(manager.previewDisconnect(.claudeCode))
+        XCTAssertTrue(try hookEntries("UserPromptSubmit").isEmpty)
+        XCTAssertTrue(try hookEntries("Stop").isEmpty)
+    }
+
+    func testHookCommandQuotesPathAndLeavesLookalikeHooks() throws {
+        let foreign = ["cd /tmp && /x/contextos", "/x/notcontextos hook"]
+        try write(".claude/settings.json", #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cd /tmp && /x/contextos"},{"type":"command","command":"/x/notcontextos hook"}]}]}}"#)
+        let spaced = ConnectionManager(home: home, mcpBinaryPath: "/audit/contextos-mcp", cliBinaryPath: "/audit/My Apps/it's/contextos")
+        try spaced.apply(spaced.previewConnect(.claudeCode))
+        XCTAssertEqual(try hookEntries("Stop").compactMap { $0["command"] as? String }, foreign + [#"'/audit/My Apps/it'\''s/contextos' hook"#])
+        XCTAssertFalse(try spaced.previewConnect(.claudeCode).hasChanges)
+        try spaced.apply(spaced.previewDisconnect(.claudeCode))
+        XCTAssertEqual(try hookEntries("Stop").compactMap { $0["command"] as? String }, foreign)
+    }
+
     func testUnmarkedCodexTableIsUpdatedOnceAndUserKeysSurviveDisconnect() throws {
         let original = "# user top comment\nmodel = \"audit\"\n[mcp_servers.contextos] # keep header\ncommand = '/audit/user-server' # keep command comment\nargs = [\"--user-option\"]\nenabled = true\n[mcp_servers.contextos.env]\nUSER_KEY = \"DUMMY_PRIVATE_VALUE\"\n[mcp_servers.other]\ncommand = \"other\"\n"
         try write(".codex/config.toml", original)

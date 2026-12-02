@@ -76,8 +76,8 @@ final class PromptHookInstallTests: XCTestCase {
         for event in ["UserPromptSubmit", "Stop"] {   // both are installed
             let groups = hooks?[event] as? [[String: Any]]
             let entry = ((groups?.first?["hooks"]) as? [[String: Any]])?.first
-            XCTAssertEqual(entry?["command"] as? String, "/opt/ctx/contextos", "\(event) hook")
-            XCTAssertEqual(entry?["args"] as? [String], ["hook"], "\(event) hook")
+            XCTAssertEqual(entry?["command"] as? String, "/opt/ctx/contextos hook", "\(event) hook")
+            XCTAssertNil(entry?["args"], "Claude Code may drop args; the subcommand must be in the command")
         }
     }
 
@@ -99,7 +99,7 @@ final class PromptHookInstallTests: XCTestCase {
         let ups = hooks?["UserPromptSubmit"] as? [[String: Any]]
         XCTAssertEqual(ups?.count, 2, "existing UserPromptSubmit hook preserved + ours appended")
         let commands = ups?.compactMap { (($0["hooks"] as? [[String: Any]])?.first)?["command"] as? String }
-        XCTAssertEqual(Set(commands ?? []), ["/other/tool", "/opt/ctx/contextos"])
+        XCTAssertEqual(Set(commands ?? []), ["/other/tool", "/opt/ctx/contextos hook"])
     }
 
     func testReinstallIsIdempotent() throws {
@@ -114,6 +114,6 @@ final class PromptHookInstallTests: XCTestCase {
         let ups = ((root?["hooks"] as? [String: Any])?["UserPromptSubmit"]) as? [[String: Any]]
         XCTAssertEqual(ups?.count, 1, "must update in place, not stack duplicate ContextOS hooks")
         let cmd = (((ups?.first?["hooks"]) as? [[String: Any]])?.first)?["command"] as? String
-        XCTAssertEqual(cmd, "/new/path/contextos")
+        XCTAssertEqual(cmd, "/new/path/contextos hook")
     }
 }
