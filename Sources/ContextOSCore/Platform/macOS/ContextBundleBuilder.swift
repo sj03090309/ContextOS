@@ -98,7 +98,9 @@ final class ContextBundleBuilder {
 
     private func entry(path: String, document: CodeSlicer.PreparedSource, slice: CodeSlicer.SliceResult,
                        compact: Bool, caller: String) -> Entry {
-        let body = slice.content
+        // Mask before estimation and hashing so budgets and dedup see the sent text.
+        let masked = SecretMasker.mask(slice.content)
+        let body = masked.count == 0 ? masked.text : SecretMasker.notice(count: masked.count) + masked.text
         var note = ""
         if slice.sliced && !compact { note = "  (\(slice.totalLines)줄 중 \(slice.keptLines)줄, 관련 심볼만)" }
         if !slice.omittedLocalNames.isEmpty { note = "  (부분 코드; 필수 본문 미포함)" }

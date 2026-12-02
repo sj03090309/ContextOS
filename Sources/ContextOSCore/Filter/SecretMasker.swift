@@ -1,0 +1,173 @@
+import Foundation
+
+/// Masks high-confidence secret values in project text before it reaches an
+/// agent or the local usage log: PEM private key bodies and a few well-known
+/// token shapes. Line count and surrounding code are kept. Generic
+/// `password = ...` guesses are deliberately absent; this is not complete
+/// secret detection.
+public enum SecretMasker {
+    public static let marker = "[ContextOS: 비밀값 가림]"
+
+    public static func notice(count: Int) -> String {
+        "// ContextOS: 비밀로 보이는 값 \(count)개를 가렸습니다. 실제 값이 필요하면 파일을 직접 여세요.\n"
+    }
+
+    /// The masked text and the number of masked values. Text without any
+    /// candidate prefix is returned untouched, before any regex work.
+    public static func mask(_ text: String) -> (text: String, count: Int) {
+        let hit = text.utf8.withContiguousStorageIfAvailable(candidates) ?? Array(text.utf8).withUnsafeBufferPointer(candidates)
+        guard hit.pem || hit.token else { return (text, 0) }
+        var result = text, count = 0
+        if hit.pem { count += maskPEM(&result) }
+        if hit.token { count += maskTokens(&result) }
+        return count == 0 ? (text, 0) : (result, count)
+    }
+
+    public static func masked(_ text: String) -> String { mask(text).text }
+
+    // Every pattern below needs one of these literal prefixes.
+    private static func candidates(_ b: UnsafeBufferPointer<UInt8>) -> (pem: Bool, token: Bool) {
+        func has(_ literal: StaticString, _ i: Int) -> Bool {
+            let n = literal.utf8CodeUnitCount
+            return i + n <= b.count && literal.withUTF8Buffer { l in (0..<n).allSatisfy { b[i + $0] == l[$0] } }
+        }
+        func byte(_ i: Int, in set: StaticString) -> Bool {
+            i < b.count && set.withUTF8Buffer { $0.contains(b[i]) }
+        }
+        var pem = false, token = false, i = 0
+        while i < b.count && !(pem && token) {
+            switch b[i] {
+            case UInt8(ascii: "P"): pem = pem || has("PRIVATE KEY", i)
+            case UInt8(ascii: "A"): token = token || has("AKIA", i) || has("ASIA", i) || has("AIza", i)
+            case UInt8(ascii: "g"): token = token || has("github_pat_", i)
+                || (byte(i + 1, in: "h") && byte(i + 2, in: "pousr") && byte(i + 3, in: "_"))
+            case UInt8(ascii: "x"): token = token || (has("xox", i) && byte(i + 3, in: "abprs") && byte(i + 4, in: "-"))
+            case UInt8(ascii: "s"): token = token || has("sk-ant-", i) || has("sk-proj-", i)
+            case UInt8(ascii: "_"): token = token || has("_live_", i)
+            default: break
+            }
+            i += 1
+        }
+        return (pem, token)
+    }
+
+    private static let token = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])(?:" + [
+        "(?:AKIA|ASIA)[A-Z0-9]{16}", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{22,}",
+        "xox[abprs]-[A-Za-z0-9-]{10,}", "sk-ant-[A-Za-z0-9_-]{20,}", "sk-proj-[A-Za-z0-9_-]{20,}",
+        "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_[A-Za-z0-9]{20,}"
+    ].joined(separator: "|") + ")(?![A-Za-z0-9_])")
+
+    private static func maskTokens(_ text: inout String) -> Int {
+        let matches = token.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard !matches.isEmpty else { return 0 }
+        var out = "", last = text.startIndex
+        out.reserveCapacity(text.utf8.count)
+        for match in matches {
+            guard let range = Range(match.range, in: text) else { continue }
+            out.append(contentsOf: text[last..<range.lowerBound]); out.append(marker); last = range.upperBound
+        }
+        out.append(contentsOf: text[last...])
+        text = out
+        return matches.count
+    }
+
+    private static let pemMark = try! NSRegularExpression(pattern: "-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+    // Base64 runs; an escape such as `\n` splits a run and is skipped.
+    private static let base64Run = try! NSRegularExpression(pattern: #"\\.|[A-Za-z0-9+/=]+"#)
+
+    /// Masks key bodies line by line, so line count stays the same. A block
+    /// cut off by slicing is followed only across lines that look like key data.
+    private static func maskPEM(_ text: inout String) -> Int {
+        // One pass finds the header and footer lines; a mere mention of
+        // "PRIVATE KEY" costs no line split.
+        let starts = pemMark.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range.location)
+        guard !starts.isEmpty else { return 0 }
+        var markLines = Set<Int>(), row = 0, offset = 0, k = 0
+        for unit in text.utf16 {
+            while k < starts.count && starts[k] == offset { markLines.insert(row); k += 1 }
+            if k == starts.count { break }
+            if unit == 10 { row += 1 }
+            offset += 1
+        }
+        var lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String(Substring($0)) }
+        func marks(_ i: Int) -> [(begin: Bool, range: NSRange)] {
+            guard markLines.contains(i) else { return [] }
+            let line = lines[i] as NSString
+            return pemMark.matches(in: lines[i], range: NSRange(location: 0, length: line.length))
+                .map { (line.substring(with: $0.range(at: 1)) == "BEGIN", $0.range) }
+        }
+        func runs(_ i: Int, from: Int = 0, to: Int? = nil) -> [NSRange] {
+            let line = lines[i] as NSString
+            return base64Run.matches(in: lines[i], range: NSRange(location: from, length: (to ?? line.length) - from))
+                .map(\.range).filter { line.character(at: $0.location) != 0x5C }
+        }
+        // A full body line carries a digit, `+` or `/`; identifiers rarely do.
+        func payload(_ i: Int, _ run: NSRange, minimum: Int) -> Bool {
+            run.length >= minimum && (minimum < 16 || (lines[i] as NSString).substring(with: run).contains { $0.isNumber || $0 == "+" || $0 == "/" })
+        }
+        func body(_ i: Int, minimum: Int = 16) -> NSRange? {
+            let found = runs(i)
+            guard let best = found.max(by: { $0.length < $1.length }), payload(i, best, minimum: minimum),
+                  found.allSatisfy({ $0 == best || $0.length < 3 }) else { return nil }
+            return best
+        }
+        func filler(_ i: Int) -> Bool {
+            runs(i).allSatisfy { $0.length < 3 } || lines[i].contains("Proc-Type:") || lines[i].contains("DEK-Info:")
+        }
+        func replace(_ i: Int, _ range: NSRange) { lines[i] = (lines[i] as NSString).replacingCharacters(in: range, with: marker) }
+        // Key data beside a header or footer on the same line.
+        func span(_ i: Int, from: Int, to: Int, minimum: Int) -> Bool {
+            let kept = runs(i, from: from, to: to)
+            guard kept.contains(where: { payload(i, $0, minimum: minimum) }),
+                  let first = kept.first(where: { $0.length >= 3 }), let last = kept.last(where: { $0.length >= 3 }) else { return false }
+            replace(i, NSRange(location: first.location, length: NSMaxRange(last) - first.location))
+            return true
+        }
+        var count = 0, i = 0
+        // Rightmost edits first on a line, so earlier ranges stay valid.
+        while i < lines.count {
+            let found = marks(i)
+            guard let last = found.last else { i += 1; continue }
+            var next = i + 1
+            if last.begin {
+                // A header left open continues over the following key lines.
+                var masked = span(i, from: NSMaxRange(last.range), to: lines[i].utf16.count, minimum: 16)
+                var j = i + 1, sawBody = false
+                while j < lines.count {
+                    if let mark = marks(j).first {
+                        if !mark.begin {
+                            masked = span(j, from: 0, to: mark.range.location, minimum: sawBody ? 3 : 16) || masked
+                            j += 1
+                        }
+                        break
+                    }
+                    let tail = sawBody && marks(j + 1).first.map { !$0.begin } == true
+                    if let run = body(j, minimum: tail ? 3 : 16) { replace(j, run); sawBody = true; masked = true }
+                    else if !filler(j) { break }
+                    j += 1
+                }
+                if masked { count += 1 }
+                next = j
+            }
+            // Complete blocks within this line.
+            for k in stride(from: found.count - 1, to: 0, by: -1) where found[k - 1].begin && !found[k].begin {
+                if span(i, from: NSMaxRange(found[k - 1].range), to: found[k].range.location, minimum: 16) { count += 1 }
+            }
+            if let first = found.first, !first.begin {
+                // A footer whose header was cut off: walk back over key lines.
+                var masked = span(i, from: 0, to: first.range.location, minimum: 16)
+                var j = i - 1
+                // A short last line counts only after a full body line.
+                if j > 0, body(j) == nil, let tail = body(j, minimum: 3), body(j - 1) != nil { replace(j, tail); masked = true; j -= 1 }
+                while j >= 0, marks(j).isEmpty {
+                    if let run = body(j) { replace(j, run); masked = true } else if !filler(j) { break }
+                    j -= 1
+                }
+                if masked { count += 1 }
+            }
+            i = next
+        }
+        if count > 0 { text = lines.joined(separator: "\n") }
+        return count
+    }
+}
