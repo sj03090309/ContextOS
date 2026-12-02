@@ -15,6 +15,7 @@
 | 규칙 파일 | 루트의 `.contextos/rules.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules/*.mdc`(최대 16개). 심볼릭 링크는 따라가지 않습니다. |
 | 연결 | Claude Code·Codex 연결/해제/복구를 미리보기 후 적용하고 백업을 남깁니다. Claude 훅은 `"<경로> hook"` 한 줄로 등록합니다. Gemini·Cursor·Windsurf는 설치 여부만 탐지하고 설정은 바꾸지 않습니다(옛 연결 코드는 2026-12-03 삭제). |
 | 사용량·활동 | Claude Code·Codex 로컬 기록 집계(기본 꺼짐, 한 줄 2MiB 상한, 넘친 사용량 기록은 "큰 사용량 기록 누락"으로 표시), IDE·터미널(Terminal·iTerm2·Warp·Ghostty·WezTerm·Alacritty·kitty)·Zed·Sublime·Windsurf·Nova가 앞에 있을 때의 활동 시간, 메뉴바·대시보드·위젯. |
+| 도구 호출 기록 | 성공한 MCP 도구 호출과 훅의 힌트 주입을 날짜·프로젝트·도구별 **횟수**로 셉니다. `read_optimized`는 receipt를 돌려준 횟수, 그 receipt가 살아 있는 전달 기록과 맞은 횟수, 생략한 본문 수도 셉니다. `contextos usage --days 7`로 봅니다. 요청 문장·파일 이름은 저장하지 않고 365일이 지난 날짜는 지웁니다(`PRIVACY.md`). |
 | 비밀값 가림 | 전달 코드, 규칙 파일, 세션 요약, 저장되는 질의에서 PEM 개인 키와 AWS·GitHub·Slack·Anthropic·OpenAI(`sk-proj-`)·Google·Stripe 키 형식을 `[ContextOS: 비밀값 가림]`으로 바꿉니다. |
 
 ## 제한 (알고 쓰는 것)
@@ -37,9 +38,10 @@
 
 ## 측정이 필요한 것 (코드로 해결 불가)
 
-- 에이전트가 ContextOS 도구를 실제로 얼마나 부르는지, receipt를 돌려주는지.
+- 에이전트가 ContextOS 도구를 실제로 얼마나 부르는지, receipt를 돌려주는지. 2026-12-03부터 횟수가 쌓이므로 며칠 쓴 뒤 `contextos usage`로 확인합니다. 스크립트로 보낸 호출만 검증했고 실제 Claude Code·Codex 세션의 수치는 아직 없습니다. 반환율은 대화의 첫 호출 때문에 100%가 되지 않습니다.
 - 켰을 때/껐을 때 같은 작업의 실제 토큰·시간·수정 품질.
-- 하루 이상 켜 둘 때의 CPU·메모리·배터리, 대형 실제 저장소에서의 질의 시간. 합성 저장소(Release) 기준 질의 시간은 파일 500개 55ms, 2,000개 203ms, 5,000개 511ms입니다. 5,000개에서는 질의마다 하는 파일 목록 재확인이 약 190ms입니다.
+- 하루 이상 켜 둘 때의 CPU·메모리·배터리. `python3 scripts/measure_idle.py --hours 8`이 실행 중인 앱·MCP·위젯·개발용 자동 업데이트를 읽기만 해서 잽니다. 1분 측정에서는 앱 약 0.02%, MCP·위젯 0%, 개발용 자동 업데이트 약 3%(코어 1개 기준)였고, 하루 측정은 아직 없습니다.
+- 대형 실제 저장소에서의 질의 시간. 이 저장소(파일 385개)에서 MCP 질의 중앙값은 약 450ms에서 약 150ms로 줄었습니다(응답은 글자 단위로 동일). 합성 저장소(Release) 질의 시간은 파일 500개 46ms, 2,000개 176ms, 5,000개 415ms이고, 5,000개에서 질의마다 하는 파일 목록 재확인은 약 87ms입니다. 남은 시간의 대부분은 본문 조립(의존 코드 추적·잘라내기의 정규식)입니다(`PERFORMANCE.md`).
 - 메뉴바 팝업의 실제 클릭·키보드·Escape, 바탕화면 위젯 장기 갱신.
 
 ## 확인 방법
