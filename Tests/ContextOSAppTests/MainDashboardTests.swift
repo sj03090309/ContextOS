@@ -30,7 +30,8 @@ struct MainDashboardTests {
     @Test func mainWindowReusesAResizableNativeWindow() throws {
         _ = NSApplication.shared
         let workTime = WorkTimeController(restoreConnections: false)
-        let controller = DashboardWindowController(model: DashboardModel(startServices: false), workTime: workTime, trackVisibility: false)
+        let controller = DashboardWindowController(model: DashboardModel(startServices: false), ui: DashboardUIState(),
+                                                   workTime: workTime, trackVisibility: false)
         controller.show(preferredScreen: nil, activate: false)
         let first = try #require(controller.window)
         #expect(first.styleMask.contains(.resizable))

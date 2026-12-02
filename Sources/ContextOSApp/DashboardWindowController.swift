@@ -11,7 +11,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private let workTime: WorkTimeController
     private let trackVisibility: Bool
 
-    init(model: DashboardModel, ui: DashboardUIState = DashboardUIState(), workTime: WorkTimeController? = nil, trackVisibility: Bool = true) {
+    init(model: DashboardModel, ui: DashboardUIState, workTime: WorkTimeController? = nil, trackVisibility: Bool = true) {
         self.model = model
         self.ui = ui
         self.workTime = workTime ?? .shared
