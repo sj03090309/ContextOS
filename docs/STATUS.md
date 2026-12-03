@@ -8,7 +8,7 @@
 |---|---|
 | 관련 파일 찾기 | 파일명·심볼·경로·import 어휘, IDF, import 그래프, 선택적 Git 신호로 순위를 매깁니다. 점수가 낮으면 응답에 "함수·파일 이름을 지정하거나 예산을 올리라"는 안내를 붙입니다. |
 | 코드 잘라내기 | 함수 단위 슬라이싱과 예산 안의 시그니처 목차. 필요한 코드가 예산 밖이면 "불완전"으로 표시합니다(`CONTEXT_QUALITY_2026-10-22.md`). |
-| 의존 코드 추적 | Swift·Python·JS/TS는 파일 간 바인딩을 따라갑니다. TS/JS 경로 별칭(루트 `tsconfig.json`·`jsconfig.json`의 `baseUrl`/`paths`), Python `src/` 구조, Go(`go.mod` 모듈 경로), Java/Kotlin 패키지 경로, Rust `crate::`/`self::`/`super::`/`mod`를 해석합니다. 모호하면 추측하지 않고 "확인 필요"로 표시합니다(`CONTEXT_DEPENDENCIES_2026-10-23.md`). |
+| 의존 코드 추적 | Swift·Python·JS/TS는 파일 간 바인딩을 따라갑니다. TS/JS 경로 별칭(`tsconfig.json`·`jsconfig.json`의 `baseUrl`/`paths`, 상대 경로 `extends` 포함. 하위 폴더의 설정은 그 아래 파일에 적용), Python `src/` 구조, Go(`go.mod` 모듈 경로, 하위 폴더의 go.mod 포함), Java/Kotlin 패키지 경로, Rust `crate::`/`self::`/`super::`/`mod`를 해석합니다. 모호하면 추측하지 않고 "확인 필요"로 표시합니다(`CONTEXT_DEPENDENCIES_2026-10-23.md`). |
 | 언어 | Swift, Python, JS/TS, Go, Rust, Java, Kotlin, C, C++, Objective-C, Ruby, C#, PHP, Dart, Scala. `.h`는 내용으로 C·C++·Objective-C를 구분합니다. |
 | 중복 전달 제거 | 같은 대화가 직전 응답의 `receipt`를 돌려줄 때만 이미 받은 본문을 생략합니다. 같은 MCP 프로세스를 쓰는 서브에이전트, `/clear`·압축 뒤의 대화는 receipt가 없으므로 본문을 다시 받습니다. |
 | MCP | 프로토콜 `2025-06-18`·`2024-11-05` 협상, 도구 6개, 도구 속성 표시(`readOnlyHint` 등), 실행 중 자동 교체(스키마가 같을 때만). |
@@ -23,7 +23,7 @@
 
 - **검색 정확도 근거:** 고정 질문 세트는 ContextOS 저장소뿐입니다. 다른 저장소는 실제 세션 기록에서 힌트와 실제로 고친 파일이 겹친 비율만 쟀습니다(아래 "실제 세션에서 잰 것").
 - **파서:** 정규식과 괄호 수로 추정합니다. 동적 호출·다형성·매크로는 따라가지 못합니다. Vue/Svelte는 지원하지 않습니다.
-- **설정 해석 범위:** tsconfig `extends`, 하위 폴더의 tsconfig·go.mod는 읽지 않습니다. 별칭·go.mod 연결은 본문 조립에만 쓰이고 순위 계산에는 반영되지 않습니다.
+- **설정 해석 범위:** 패키지 이름으로 된 `extends`(예: `@tsconfig/node20`)와 tsconfig `include`·`references`는 읽지 않고, 파일에는 가장 가까운 상위 폴더의 설정을 적용합니다. 설정 파일은 종류별 64개, `extends`는 8단계까지 읽습니다. 별칭·go.mod 연결은 본문 조립에만 쓰이고 순위 계산에는 반영되지 않습니다.
 - **토큰 추정:** 비공개 토크나이저 모델은 다국어 추정치를 씁니다. Claude 4.7 이후 모델은 이 Mac의 실제 세션에서 API가 추정치의 1.44~1.74배를 셌기 때문에, `model`을 넘긴 호출에는 기본 배율 1.4를 곱합니다(`MODEL_CONTEXT.md`). `model`을 넘기지 않은 호출은 여전히 적게 셉니다. 표본은 ContextOS 결과 18개와 파일 읽기 161개이고 다른 호스트·모델은 재지 않았습니다.
 - **중복 제거 효과:** 에이전트가 receipt를 돌려줘야 생략됩니다. 돌려주지 않으면 매번 전체를 보냅니다(안전한 쪽). 실제 반환율은 아직 표본이 없습니다.
 - **비밀값:** 형식이 확실한 키만 가립니다. `password = …`, 옛 형식 OpenAI `sk-…`, JWT는 가리지 않고, `xoxb-your-token-here` 같은 자리표시자는 가려질 수 있습니다(`PRIVACY.md`).

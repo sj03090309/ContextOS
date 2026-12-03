@@ -3,6 +3,18 @@ import Foundation
 /// Root import settings: tsconfig/jsconfig `baseUrl`/`paths` and the go.mod
 /// module path. Parsing is pure; the platform adapter supplies bounded,
 /// no-follow reads. Anything unparseable leaves resolution as without it.
+/// Nested configs by the project-relative directory they govern ("" is the root).
+struct ModuleScopes: Sendable, Equatable {
+    var typeScript: [String: ModuleConfiguration] = [:]
+    var goModules: [String: String] = [:]
+
+    var root: ModuleConfiguration {
+        var configuration = typeScript[""] ?? ModuleConfiguration()
+        configuration.goModule = goModules[""]
+        return configuration
+    }
+}
+
 struct ModuleConfiguration: Sendable, Equatable {
     struct PathAlias: Sendable, Equatable {
         var key: String
@@ -35,26 +47,59 @@ struct ModuleConfiguration: Sendable, Equatable {
         return best?.targets
     }
 
-    /// `compilerOptions.baseUrl` and `paths` from JSONC (comments, trailing commas).
+    /// `compilerOptions.baseUrl` and `paths` from JSONC (comments, trailing commas)
+    /// of a config at the project root. `extends` is not followed here; see `TypeScriptLayer`.
     static func typeScript(_ data: Data) -> ModuleConfiguration? {
-        guard data.count <= maximumBytes,
-              let object = try? JSONSerialization.jsonObject(with: Data(jsonWithoutComments(Array(data)))),
-              let root = object as? [String: Any] else { return nil }
-        var configuration = ModuleConfiguration()
-        guard let options = root["compilerOptions"] as? [String: Any] else { return configuration }
-        if let base = options["baseUrl"] as? String {
-            // An absolute or out-of-root baseUrl cannot name project files.
-            guard let normalized = normalize(base) else { return ModuleConfiguration() }
-            configuration.baseURL = normalized
+        guard let layer = TypeScriptLayer(data, directory: "") else { return nil }
+        return layer.invalid ? ModuleConfiguration() : layer.resolved(over: [])
+    }
+
+    /// One tsconfig/jsconfig file as written, before `extends` is applied.
+    struct TypeScriptLayer {
+        /// Project-relative directory of the file.
+        var directory: String
+        /// `baseUrl`, already relative to the project root.
+        var baseURL: String?
+        /// `paths` as written: their targets depend on the effective baseUrl.
+        var paths: [String: Any]?
+        /// `extends` entries that are relative paths (package names are skipped).
+        var extends: [String] = []
+        /// An absolute or out-of-root `baseUrl` makes the whole config unusable.
+        var invalid = false
+
+        init?(_ data: Data, directory: String) {
+            guard data.count <= ModuleConfiguration.maximumBytes,
+                  let object = try? JSONSerialization.jsonObject(with: Data(ModuleConfiguration.jsonWithoutComments(Array(data)))),
+                  let root = object as? [String: Any] else { return nil }
+            self.directory = directory
+            let declared: [String] = (root["extends"] as? String).map { [$0] } ?? (root["extends"] as? [String] ?? [])
+            extends = declared.filter { $0.hasPrefix("./") || $0.hasPrefix("../") }
+            guard let options = root["compilerOptions"] as? [String: Any] else { return }
+            if let base = options["baseUrl"] as? String {
+                guard let normalized = ModuleConfiguration.normalize(base, in: directory) else { invalid = true; return }
+                baseURL = normalized
+            }
+            paths = options["paths"] as? [String: Any]
         }
-        // `paths` targets are relative to baseUrl, else to the config's directory.
-        for (key, value) in (options["paths"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
-            guard key.filter({ $0 == "*" }).count <= 1, let list = value as? [String] else { continue }
-            let targets = list.filter { $0.filter { $0 == "*" }.count <= 1 }
-                .compactMap { normalize($0, in: configuration.baseURL ?? "") }
-            if !targets.isEmpty { configuration.aliases.append(PathAlias(key: key, targets: targets)) }
+
+        /// This layer over the layers it extends (nearest parent first): the
+        /// nearest `baseUrl` and the nearest `paths` win, and `paths` targets
+        /// are relative to the effective baseUrl, else to the directory of the
+        /// config that declared them, as TypeScript resolves them.
+        func resolved(over parents: [TypeScriptLayer]) -> ModuleConfiguration {
+            let chain = [self] + parents
+            var configuration = ModuleConfiguration()
+            configuration.baseURL = chain.first { $0.baseURL != nil }?.baseURL
+            guard let declaring = chain.first(where: { $0.paths != nil }), let paths = declaring.paths else { return configuration }
+            let base = configuration.baseURL ?? declaring.directory
+            for (key, value) in paths.sorted(by: { $0.key < $1.key }) {
+                guard key.filter({ $0 == "*" }).count <= 1, let list = value as? [String] else { continue }
+                let targets = list.filter { $0.filter { $0 == "*" }.count <= 1 }
+                    .compactMap { ModuleConfiguration.normalize($0, in: base) }
+                if !targets.isEmpty { configuration.aliases.append(PathAlias(key: key, targets: targets)) }
+            }
+            return configuration
         }
-        return configuration
     }
 
     /// The `module` directive of a go.mod file.

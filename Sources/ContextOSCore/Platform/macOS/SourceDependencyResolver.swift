@@ -9,10 +9,10 @@ final class SourceDependencyResolver {
     }
 
     let files: [String: IndexedFile]
-    // Root tsconfig/jsconfig/go.mod are read at most once per resolver.
-    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys), configuration: access.map { access in
-        ModuleConfiguration.load(access: access) { self.files[$0] != nil }
-    } ?? .none)
+    // The project's tsconfig/jsconfig/go.mod files are read at most once per resolver.
+    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys), scopes: access.map { access in
+        ModuleConfiguration.loadScopes(access: access, paths: Array(files.keys)) { self.files[$0] != nil }
+    } ?? ModuleScopes())
     let store: IndexStore
     let access: ProjectFileAccess?
     let wantsTests: Bool
@@ -138,7 +138,7 @@ final class SourceDependencyResolver {
             if let target = resolveModule(module, from: path, language: document.language), target != path {
                 result.files[target, default: []].formUnion(names)
             } else if module.hasPrefix(".") || module.hasPrefix("@/") || module.hasPrefix("~/")
-                        || modules.isLocal(module, language: document.language) {
+                        || modules.isLocal(module, language: document.language, from: path) {
                 result.issues.append("로컬 의존 파일 확인 필요: \(path) → \(module)")
             }
         }
@@ -257,7 +257,7 @@ final class SourceDependencyResolver {
         if document.language == .go {
             var uses: [(module: String, package: (directory: String, files: [String]), names: Set<String>)] = []
             for edge in document.parsed.imports {
-                guard let package = modules.goPackage(edge.module), document.lexicon.lines.indices.contains(edge.line - 1) else { continue }
+                guard let package = modules.goPackage(edge.module, from: path), document.lexicon.lines.indices.contains(edge.line - 1) else { continue }
                 let alias = captures(Self.goAlias, document.lexicon.lines[edge.line - 1])?.first.flatMap { $0 == "import" ? nil : $0 }
                 if alias == "_" { continue }
                 if alias == "." {
