@@ -243,13 +243,18 @@ final class AgentDetectorTests: XCTestCase {
         let home = try makeHome(dirs: [".claude/projects", ".codex", ".gemini", ".cursor", ".continue"])
         defer { try? FileManager.default.removeItem(at: home) }
 
-        try #"{"mcpServers":{"contextos":{"command":"/opt/contextos"}}}"#
+        // A command that exists and can be run.
+        let program = home.appendingPathComponent("bin/contextos-mcp")
+        try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        try "{\"mcpServers\":{\"contextos\":{\"command\":\"\(program.path)\"}}}"
             .write(to: home.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
-        try "[mcp_servers.contextos]\ncommand = \"/opt/contextos\"\n"
+        try "[mcp_servers.contextos]\ncommand = \"\(program.path)\"\n"
             .write(to: home.appendingPathComponent(".codex/config.toml"), atomically: true, encoding: .utf8)
         try #"{"mcpServers":{"other":{}}}"#
             .write(to: home.appendingPathComponent(".gemini/settings.json"), atomically: true, encoding: .utf8)
-        try #"{"mcpServers":{"contextos":{"command":"/opt/contextos"}}}"#
+        try "{\"mcpServers\":{\"contextos\":{\"command\":\"\(program.path)\"}}}"
             .write(to: home.appendingPathComponent(".cursor/mcp.json"), atomically: true, encoding: .utf8)
 
         var usage = AgentUsageSnapshot()
@@ -265,6 +270,29 @@ final class AgentDetectorTests: XCTestCase {
                        .notConfigured(path: home.appendingPathComponent(".gemini/settings.json").path))
         XCTAssertTrue(try agent("Cursor", in: agents).connection.isConfigured)
         XCTAssertEqual(try agent("Continue", in: agents).connection, .unsupported)
+    }
+
+    func testEntryWhoseProgramIsGoneIsNotAConnection() throws {
+        let home = try makeHome(dirs: [".codeium/windsurf", ".codex", ".cursor"])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let gone = home.appendingPathComponent("Desktop/ContextOS.app/Contents/Resources/contextos-mcp").path
+        try "{\"mcpServers\":{\"contextos\":{\"command\":\"\(gone)\",\"args\":[]}}}"
+            .write(to: home.appendingPathComponent(".codeium/windsurf/mcp_config.json"), atomically: true, encoding: .utf8)
+        try "[mcp_servers.other]\ncommand = \"/bin/sh\"\n\n[mcp_servers.contextos]\nargs = []\ncommand = \"\(gone)\"\n\n[mcp_servers.contextos.tools.x]\ncommand = \"/bin/sh\"\n"
+            .write(to: home.appendingPathComponent(".codex/config.toml"), atomically: true, encoding: .utf8)
+        // A bare name is resolved on the agent's PATH, so it still counts.
+        try #"{"mcpServers":{"contextos":{"command":"contextos-mcp"}}}"#
+            .write(to: home.appendingPathComponent(".cursor/mcp.json"), atomically: true, encoding: .utf8)
+        let agents = AgentDetector.detect(home: home)
+        XCTAssertEqual(try agent("Windsurf", in: agents).connection,
+                       .notConfigured(path: home.appendingPathComponent(".codeium/windsurf/mcp_config.json").path))
+        XCTAssertFalse(try agent("Codex", in: agents).connection.isConfigured)
+        XCTAssertTrue(try agent("Cursor", in: agents).connection.isConfigured)
+
+        // The same Codex table pointing at a program that exists is a connection.
+        try "[mcp_servers.contextos]\ncommand = \"/bin/sh\"\n"
+            .write(to: home.appendingPathComponent(".codex/config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(try agent("Codex", in: AgentDetector.detect(home: home)).connection.isConfigured)
     }
 
     func testMissingTranscriptIsShownAsMissingRatherThanZero() throws {
