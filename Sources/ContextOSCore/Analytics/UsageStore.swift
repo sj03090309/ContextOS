@@ -167,15 +167,19 @@ public struct SessionCacheRow: Sendable {
     /// Fold `tokens` spent at `timestamp` in `project` into the row.
     mutating func add(tokens: Int, at timestamp: Double?, project: String) {
         guard tokens > 0, !project.isEmpty else { return }
-        var bucket = projects[project] ?? SessionProjectUsage()
-        bucket.tokens = Int(UsageNumbers.add(Int64(bucket.tokens), Int64(tokens)))
-        if let timestamp {
-            bucket.start = min(bucket.start, timestamp)
-            bucket.end = max(bucket.end, timestamp)
-            let day = TimeKeys.localDay(timestamp)
-            bucket.days[day] = Int(UsageNumbers.add(Int64(bucket.days[day] ?? 0), Int64(tokens)))
+        // Updated in place. Reading the bucket out and storing it back left two
+        // owners of its `days` table, so every call copied that table, and the
+        // fold calls this once per message of every transcript.
+        func fold(_ bucket: inout SessionProjectUsage) {
+            bucket.tokens = Int(UsageNumbers.add(Int64(bucket.tokens), Int64(tokens)))
+            if let timestamp {
+                bucket.start = min(bucket.start, timestamp)
+                bucket.end = max(bucket.end, timestamp)
+                let day = TimeKeys.localDay(timestamp)
+                bucket.days[day] = Int(UsageNumbers.add(Int64(bucket.days[day] ?? 0), Int64(tokens)))
+            }
         }
-        projects[project] = bucket
+        fold(&projects[project, default: SessionProjectUsage()])
     }
 }
 

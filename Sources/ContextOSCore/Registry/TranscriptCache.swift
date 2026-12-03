@@ -17,6 +17,9 @@ final class TranscriptCache: @unchecked Sendable {
     private let storePath: String
     /// Nil until the first pass loads the persisted table.
     private var rows: [String: SessionCacheRow]?
+    /// The snapshot `rows` fold into. A pass that finds every transcript
+    /// unchanged returns it instead of folding every message again.
+    private var folded: (snapshot: AgentUsageSnapshot, agents: Set<String>)?
     /// One pass at a time: two overlapping refreshes would parse the same bytes
     /// twice and race to write the same rows.
     private let lock = NSLock()
@@ -30,6 +33,7 @@ final class TranscriptCache: @unchecked Sendable {
     func reset() {
         lock.lock(); defer { lock.unlock() }
         rows = nil
+        folded = nil
     }
 
     /// The working directory a transcript last recorded, if parsed. Returns nil
@@ -47,6 +51,7 @@ final class TranscriptCache: @unchecked Sendable {
         defer { lock.unlock() }
         guard AgentLogCollectionPolicy.isEnabled else {
             rows = nil
+            folded = nil
             return AgentUsageSnapshot()
         }
 
@@ -60,13 +65,16 @@ final class TranscriptCache: @unchecked Sendable {
         var fresh: [String: SessionCacheRow] = [:]
         var changed: [SessionCacheRow] = []
         var live: Set<String> = []
+        // Every listed transcript handed back its previous row untouched.
+        var allReused = rows != nil
         for file in files {
             let path = file.url.path
             live.insert(path)
             let cached = cache[path]
-            guard let row = AgentSessionReader.row(for: file.url, agent: file.agent, cached: cached)
-            else { continue }
+            guard let (row, reused) = AgentSessionReader.refreshedRow(for: file.url, agent: file.agent, cached: cached)
+            else { allReused = false; continue }
             fresh[path] = row
+            if !reused { allReused = false }
 
             // Write back whenever the file's identity moved — its mtime as well
             // as its size. A transcript that is touched without growing gets
@@ -83,8 +91,15 @@ final class TranscriptCache: @unchecked Sendable {
             }
         }
 
+        // Same rows as the previous pass (each reused row came from `rows`, and
+        // as many as there were) and the same agents: the fold is the same.
+        let agents = Set(files.map(\.agent))
+        if allReused, fresh.count == cache.count, let folded, folded.agents == agents {
+            return folded.snapshot
+        }
+
         var snapshot = Self.summarize(fresh.values)
-        snapshot.availableAgents.formUnion(files.map(\.agent))
+        snapshot.availableAgents.formUnion(agents)
 
         // Rows for transcripts that no longer exist are parse-cache entries,
         // not the authoritative original logs. Explicit cache pruning remains
@@ -95,6 +110,7 @@ final class TranscriptCache: @unchecked Sendable {
             db.deleteSessionCache(paths: gone)
         }
         rows = fresh
+        folded = (snapshot, agents)
         return snapshot
     }
 
