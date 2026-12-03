@@ -146,17 +146,37 @@ public enum AgentDetector {
         guard let data = try? Data(contentsOf: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = root["mcpServers"] as? [String: Any],
-              servers["contextos"] != nil
+              let entry = servers["contextos"]
         else { return .notConfigured(path: path) }
-        return .configured(path: path)
+        let command = (entry as? [String: Any])?["command"] as? String
+        return launches(command) ? .configured(path: path) : .notConfigured(path: path)
+    }
+
+    /// An entry left behind after ContextOS moved (an older app location, a
+    /// deleted build) names a program that no longer exists, and the agent
+    /// cannot start it: that is not a working connection. A bare command name
+    /// is looked up on the agent's own PATH, which is not known here.
+    static func launches(_ command: String?) -> Bool {
+        guard let command, command.hasPrefix("/") else { return true }
+        return FileManager.default.isExecutableFile(atPath: command)
     }
 
     private static func tomlStatus(in url: URL) -> ContextOSConnectionStatus {
         let path = url.path
         guard let content = try? String(contentsOf: url, encoding: .utf8),
-              content.range(of: #"(?m)^\s*\[mcp_servers\.contextos\]\s*$"#,
-                            options: .regularExpression) != nil
+              let header = content.range(of: #"(?m)^\s*\[mcp_servers\.contextos\]\s*$"#,
+                                         options: .regularExpression)
         else { return .notConfigured(path: path) }
-        return .configured(path: path)
+        // The table's own keys run until the next table header.
+        let body = content[header.upperBound...]
+        let section = body.range(of: #"(?m)^\s*\["#, options: .regularExpression).map { body[..<$0.lowerBound] } ?? body
+        var command: String?
+        if let match = section.range(of: #"(?m)^\s*command\s*=\s*"([^"\n]*)""#, options: .regularExpression) {
+            let line = section[match]
+            if let open = line.firstIndex(of: "\""), let close = line.lastIndex(of: "\""), open < close {
+                command = String(line[line.index(after: open)..<close])
+            }
+        }
+        return launches(command) ? .configured(path: path) : .notConfigured(path: path)
     }
 }
