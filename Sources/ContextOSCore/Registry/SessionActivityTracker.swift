@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum AgentWorkPhase: Sendable, Equatable {
     case working, waiting, completed, interrupted, unknown
@@ -135,11 +136,21 @@ public final class SessionActivityTracker: @unchecked Sendable {
         }
         // Bounded work at launch; fresh active sessions take priority over history.
         var unique: [String: (url: URL, mtime: Date)] = [:]
+        // Every known log is canonicalized on every evaluation, and logs share
+        // a handful of directories: resolve each directory once per call.
+        var resolvedParents: [String: URL] = [:]
         for log in logs {
             // Canonicalize legitimate parent aliases such as /tmp, while
             // preserving the last component so a linked log is still rejected.
-            let url = log.url.deletingLastPathComponent().resolvingSymlinksInPath()
-                .appendingPathComponent(log.url.lastPathComponent)
+            let parent = log.url.deletingLastPathComponent()
+            let resolved: URL
+            if let known = resolvedParents[parent.path] {
+                resolved = known
+            } else {
+                resolved = parent.resolvingSymlinksInPath()
+                resolvedParents[parent.path] = resolved
+            }
+            let url = resolved.appendingPathComponent(log.url.lastPathComponent)
             if unique[url.path] == nil || unique[url.path]!.mtime < log.mtime {
                 unique[url.path] = (url, log.mtime)
             }
@@ -153,18 +164,21 @@ public final class SessionActivityTracker: @unchecked Sendable {
         for log in selected {
             let path = log.url.path
             var entry = entries[path] ?? Entry()
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-                  attrs[.type] as? FileAttributeType == .typeRegular,
-                  let size = attrs[.size] as? NSNumber,
-                  let inode = attrs[.systemFileNumber] as? NSNumber else {
+            // One `lstat` gives type, size, identity and time. The general
+            // attributes call also reads extended attributes, and this runs
+            // for up to 64 logs each time any session log is written.
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else {
                 statuses.append(entry.state.status(session: path, agent: Self.agent(path), now: now, readable: false))
                 continue
             }
-            let bytes = size.intValue
-            let mtime = attrs[.modificationDate] as? Date ?? log.mtime
-            let changed = entry.inode != inode.uint64Value || entry.size != bytes || entry.mtime != mtime || entry.needsMoreRead
+            let bytes = Int(info.st_size)
+            let inode = UInt64(info.st_ino)
+            let mtime = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
+                             + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            let changed = entry.inode != inode || entry.size != bytes || entry.mtime != mtime || entry.needsMoreRead
             if changed {
-                let reset = entry.inode != inode.uint64Value || bytes < entry.size
+                let reset = entry.inode != inode || bytes < entry.size
                     || (bytes == entry.size && entry.mtime != mtime)
                 if reset {
                     entry = Entry()
@@ -203,7 +217,7 @@ public final class SessionActivityTracker: @unchecked Sendable {
                 }
                 entry.readable = result != nil && !evidenceLost && !entry.needsMoreRead
                 needsContinuation = needsContinuation || entry.needsMoreRead
-                entry.size = bytes; entry.inode = inode.uint64Value; entry.mtime = mtime
+                entry.size = bytes; entry.inode = inode; entry.mtime = mtime
                 entries[path] = entry
             }
             var status = entry.state.status(session: path, agent: Self.agent(path), now: now, readable: entry.readable)
