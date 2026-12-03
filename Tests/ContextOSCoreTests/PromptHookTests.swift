@@ -54,6 +54,39 @@ final class PromptContextTests: XCTestCase {
             query: "fix login", projectRoot: root, excluding: Set(first.allPaths))
         XCTAssertNil(second)
     }
+
+    func testHostGeneratedPromptsAreRecognised() {
+        let generated: [String] = [
+            "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>",
+            "  \n<agent-message from=\"a1\">report</agent-message>",
+            "<cross-session-message from-session=\"s1\">hello</cross-session-message>",
+            "<system-reminder>context</system-reminder>",
+            "<ci-monitor-event>failed</ci-monitor-event>",
+            "<side-sessions-event>done</side-sessions-event>",
+            "<local-command-stdout>ok</local-command-stdout>",
+            "<bash-input>ls</bash-input>",
+            "<heartbeat/>",
+            "[Request interrupted by user]",
+            "[SYSTEM NOTIFICATION - NOT USER INPUT]\nbackground task finished",
+            "Another Claude session sent a message while you were working:"
+        ]
+        for prompt in generated {
+            XCTAssertTrue(ContextService.isHostGeneratedPrompt(prompt), prompt)
+        }
+        // A person may mention the same words, paste markup, or start a list.
+        let typed: [String] = [
+            "로그인 함수 고쳐줘",
+            "fix the <task-notification> parsing in the hook",
+            "<div> 태그 닫는 부분 수정해줘",
+            "Another approach: rename the session reader",
+            "[x] 체크박스 렌더링 수정",
+            "/code-review",
+            ""
+        ]
+        for prompt in typed {
+            XCTAssertFalse(ContextService.isHostGeneratedPrompt(prompt), prompt)
+        }
+    }
 }
 
 final class PromptHookInstallTests: XCTestCase {
