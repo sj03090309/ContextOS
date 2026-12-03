@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CoreFoundation
 import ContextOSUsage
 
@@ -175,8 +176,10 @@ public enum AgentSessionReader {
         return files
     }
 
+    /// A directory itself, not a link to one.
     private static func realDirectory(_ url: URL) -> Bool {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 
     // MARK: - Incremental parsing
@@ -189,22 +192,25 @@ public enum AgentSessionReader {
     /// file's state allows: nothing if it is unchanged, tail-only if it grew.
     static func row(for file: URL, agent: String, cached: SessionCacheRow?,
                     maximumLineBytes: Int = AgentSessionReader.maximumLineBytes) -> SessionCacheRow? {
+        refreshedRow(for: file, agent: agent, cached: cached, maximumLineBytes: maximumLineBytes)?.row
+    }
+
+    /// `row(for:)`, also saying whether the cached row was returned as it was:
+    /// the file is unchanged and nothing had to be read.
+    static func refreshedRow(for file: URL, agent: String, cached: SessionCacheRow?,
+                             maximumLineBytes: Int = AgentSessionReader.maximumLineBytes) -> (row: SessionCacheRow, reused: Bool)? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let modified = attributes[.modificationDate] as? Date,
-              let bytes = attributes[.size] as? NSNumber,
-              let identity = attributes[.systemFileNumber] as? NSNumber,
-              let permissions = attributes[.posixPermissions] as? NSNumber,
-              permissions.intValue & 0o444 != 0,
+        guard let status = FileStatus(path: file.path), status.isRegular,
+              status.permissions & 0o444 != 0,
               let access = LineReader.openRegularFile(file) else { return nil }
         try? access.close()
-        let mtime = modified.timeIntervalSince1970
-        let size = bytes.intValue
+        let identity = status.inode
+        let mtime = status.modified.timeIntervalSince1970
+        let size = status.size
         // Rebuild only obsolete derived transcript parses, leaving usage events
         // and the original logs intact. Older Claude caches summed stream copies.
         let cached = cached.flatMap { (row: SessionCacheRow) -> SessionCacheRow? in
-            guard row.agent == agent, row.fileIdentity == identity.uint64Value else { return nil }
+            guard row.agent == agent, row.fileIdentity == identity else { return nil }
             if agent == "Codex" {
                 guard let accounting = row.codexAccounting, accounting.version == 1 else { return nil }
                 // Reparse an old Double cursor if its integer value was lost.
@@ -215,10 +221,10 @@ public enum AgentSessionReader {
         }
         // Deliberately not `URL.resourceValues`: NSURL memoizes those on the URL
         // instance, so asking the same URL twice returns the size and mtime from
-        // the first ask and an append would never be noticed. FileManager stats
-        // the file every time.
+        // the first ask and an append would never be noticed. `lstat` asks the
+        // file system every time.
         // Unchanged since the last read — reuse it verbatim.
-        if let cached, cached.mtime == mtime, cached.size == size { return cached }
+        if let cached, cached.mtime == mtime, cached.size == size { return (cached, true) }
 
         // Grew and the prefix we already consumed is still there: parse only the
         // appended bytes and fold them into the cached totals. This is the common
@@ -231,16 +237,16 @@ public enum AgentSessionReader {
                                             maximumLineBytes: maximumLineBytes, into: &row)
             else { return nil }
             row.size = cached.size + consumed
-            return row
+            return (row, false)
         }
 
         // No cache, or the file shrank/was rewritten — parse it whole.
         var row = SessionCacheRow(path: file.path, agent: agent, mtime: mtime, size: 0)
-        row.fileIdentity = identity.uint64Value
+        row.fileIdentity = identity
         guard let consumed = accumulate(file, from: 0, agent: agent,
                                         maximumLineBytes: maximumLineBytes, into: &row) else { return nil }
         row.size = consumed
-        return row
+        return (row, false)
     }
 
     /// Stream `file` from `offset` and fold each line into `row`.

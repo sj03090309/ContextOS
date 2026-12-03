@@ -174,8 +174,7 @@ public final class SessionActivityTracker: @unchecked Sendable {
             }
             let bytes = Int(info.st_size)
             let inode = UInt64(info.st_ino)
-            let mtime = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
-                             + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000)
+            let mtime = FileStatus.date(info.st_mtimespec)
             let changed = entry.inode != inode || entry.size != bytes || entry.mtime != mtime || entry.needsMoreRead
             if changed {
                 let reset = entry.inode != inode || bytes < entry.size

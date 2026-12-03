@@ -198,6 +198,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             }
             return value
         }
+        let buckets = WeekDayBuckets(calendar: calendar, start: start, today: today)
         var phases: [String: WorkState] = [:]
         var runEvents: [ExplicitAIRunEvent] = []
         var runIncomplete = decodedRows.first?.2 == .partial
@@ -249,7 +250,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     } else { tokens = metric.tokens }
                     hasAccounting = true
                     total = UsageNumbers.add(total ?? 0, tokens)
-                    let day = calendar.startOfDay(for: metric.date)
+                    // Outside the displayed days a metric only adds to `total`.
+                    guard let day = buckets.startOfDay(for: metric.date) else { continue }
                     if day >= start && day <= today {
                         dayTotals[day] = UsageNumbers.add(dayTotals[day] ?? 0, tokens)
                         projectTotals[metric.project] = UsageNumbers.add(projectTotals[metric.project] ?? 0, tokens)
@@ -306,6 +308,35 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 incomplete: runIncomplete || readFailure, available: discoveries[0].state != .unavailable), todayModels: todayModels, week: week)
         if !readFailure { memo = (key, value, phases) }
         return value
+    }
+
+    /// `calendar.startOfDay(for:)` for dates on the displayed days, from day
+    /// starts computed once per snapshot. Every metric of every row is placed
+    /// on a day each time, and the calendar call was a large part of that.
+    struct WeekDayBuckets {
+        /// Consecutive day starts: the first is no later than `start`, the last
+        /// is the start of the day after `today`.
+        let starts: [Date]
+
+        init(calendar: Calendar, start: Date, today: Date) {
+            var starts = [calendar.startOfDay(for: start)]
+            while let last = starts.last, last <= today, starts.count < 64,
+                  let next = calendar.date(byAdding: .day, value: 1, to: last) {
+                let day = calendar.startOfDay(for: next)
+                guard day > last else { break }
+                starts.append(day)
+            }
+            self.starts = starts
+        }
+
+        /// The start of `date`'s day, or nil when that day is certainly before
+        /// `start` or after `today` (the only days the caller looks at).
+        func startOfDay(for date: Date) -> Date? {
+            guard let first = starts.first, let last = starts.last, date >= first, date < last else { return nil }
+            var index = starts.count - 2
+            while starts[index] > date { index -= 1 }
+            return starts[index]
+        }
     }
 
     private static func aged(_ phase: WorkState, last: Date?, now: Date) -> WorkState {
@@ -366,17 +397,15 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 issues.isEmpty ? .ready : (files.isEmpty && issues.contains(.unreadable) ? .unavailable : .partial), issues)
     }
     private func read(file: URL, claude: Bool, now: Date) -> Row? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
-              attrs[.type] as? FileAttributeType == .typeRegular,
-              let size = attrs[.size] as? NSNumber, let inode = attrs[.systemFileNumber] as? NSNumber,
-              let mtime = attrs[.modificationDate] as? Date else { return nil }
+        guard let status = FileStatus(path: file.path), status.isRegular else { return nil }
+        let mtime = status.modified
         // Permission revocation can leave inode/size/mtime unchanged. Validate
         // access before reusing a cached success; never fall back after denial.
         guard let access = LineReader.openRegularFile(file) else { return nil }
         try? access.close()
         let cached = rows[file.path]
-        let fileInode = inode.uint64Value
-        let fileSize = size.intValue
+        let fileInode = status.inode
+        let fileSize = status.size
         var row = cached ?? Row()
         let oldCount = row.metrics.count + row.runEvents.count
         let canReuse = cached != nil && row.inode == fileInode && fileSize >= row.size
