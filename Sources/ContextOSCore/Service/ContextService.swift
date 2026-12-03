@@ -156,7 +156,11 @@ public struct ContextService: Sendable {
         query: String,
         projectRoot: URL,
         tokenBudget: Int = 2500,
-        maxFiles: Int = 6,
+        // Four, not six: in this Mac's Claude Code transcripts (499 hinted
+        // turns, 2026-12-04) files listed fifth or sixth were opened, edited or
+        // named afterwards 3 times out of 129 listings, a third of the rate of
+        // the first three places, while every listing costs every prompt.
+        maxFiles: Int = 4,
         excluding: Set<String> = []
     ) throws -> (allPaths: [String], text: String)? {
         var ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)

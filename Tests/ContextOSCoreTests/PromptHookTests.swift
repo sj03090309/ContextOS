@@ -150,3 +150,29 @@ final class PromptHookInstallTests: XCTestCase {
         XCTAssertEqual(cmd, "/new/path/contextos hook")
     }
 }
+
+final class PromptHintCapTests: XCTestCase {
+    func testHintListsAtMostFourFilesAndTheRestNextTime() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-hintcap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "".write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        let words: [String] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"]
+        for word in words {
+            let source = "func \(word)Handler() -> Int {\n    return 1\n}\n"
+            try source.write(to: root.appendingPathComponent(word.capitalized + ".swift"), atomically: true, encoding: .utf8)
+        }
+        let service = ContextService(useGitSignals: false)
+        let query: String = words.joined(separator: " ") + " handlers"
+        let first = try XCTUnwrap(service.promptContext(query: query, projectRoot: root))
+        let listed = first.text.split(separator: "\n").filter { $0.hasPrefix("- ") }
+        XCTAssertEqual(listed.count, 4)
+        XCTAssertGreaterThan(first.allPaths.count, 4)
+        // Files not shown this time are still offered on the next prompt.
+        let shown = Set(listed.map { String($0.dropFirst(2).prefix { $0 != " " }) })
+        let second = try XCTUnwrap(service.promptContext(query: query, projectRoot: root, excluding: shown))
+        let next = second.text.split(separator: "\n").filter { $0.hasPrefix("- ") }
+        XCTAssertFalse(next.isEmpty)
+        XCTAssertTrue(next.allSatisfy { line in !shown.contains(String(line.dropFirst(2).prefix { $0 != " " })) })
+    }
+}
