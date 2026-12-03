@@ -5,17 +5,24 @@ import Foundation
 struct ProjectModuleResolver {
     let paths: Set<String>
     let stems: [String: [String]]
+    /// The root configuration, used where no nested config governs a file.
     let configuration: ModuleConfiguration
-    /// Non-test `.go` files per directory, only when go.mod names the module.
+    /// Nested tsconfig/jsconfig and go.mod files by directory.
+    let scopes: ModuleScopes
+    /// Non-test `.go` files per directory, only when a go.mod names a module.
     private let goFiles: [String: [String]]
-    init(paths: [String], configuration: ModuleConfiguration = .none) {
+    init(paths: [String], configuration: ModuleConfiguration = .none, scopes: ModuleScopes = ModuleScopes()) {
         self.paths = Set(paths)
-        self.configuration = configuration
+        var root = configuration
+        if let own = scopes.typeScript[""] { root.baseURL = own.baseURL; root.aliases = own.aliases }
+        if let module = scopes.goModules[""] { root.goModule = module }
+        self.configuration = root
+        self.scopes = scopes
         var byStem: [String: [String]] = [:]
         for path in paths { byStem[PathResolution.stem(of: path).lowercased(), default: []].append(path) }
         stems = byStem
         var packages: [String: [String]] = [:]
-        if configuration.goModule != nil {
+        if root.goModule != nil || !scopes.goModules.isEmpty {
             for path in paths.sorted() where path.hasSuffix(".go") && !path.hasSuffix("_test.go") && !SensitiveFilePolicy.isSensitivePath(path) {
                 packages[(path as NSString).deletingLastPathComponent, default: []].append(path)
             }
@@ -28,9 +35,9 @@ struct ProjectModuleResolver {
         case .python, .typescript, .javascript: return resolveScript(module, from: path, language: language)
         case .java, .kotlin: return resolveQualified(module)
         case .rust: return resolveRust(module, from: path)
-        case .go where configuration.goModule != nil:
+        case .go where goModule(for: path) != nil:
             // A package is a directory; only a single-file package names one file.
-            guard let files = goPackage(module)?.files, files.count == 1 else { return nil }
+            guard let files = goPackage(module, from: path)?.files, files.count == 1 else { return nil }
             return files[0]
         default:
             let matches = stems[PathResolution.moduleStem(module)] ?? []
@@ -40,18 +47,51 @@ struct ProjectModuleResolver {
 
     /// The package directory and its files for an import inside the go.mod
     /// module. Nil for standard-library and third-party imports.
-    func goPackage(_ module: String) -> (directory: String, files: [String])? {
-        guard let root = configuration.goModule, module == root || module.hasPrefix(root + "/") else { return nil }
-        let directory = String(module.dropFirst(root.count).drop { $0 == "/" })
+    /// `path` is the importing file; its nearest go.mod decides the module,
+    /// and package directories are relative to that go.mod. Without a path the
+    /// root go.mod is used.
+    func goPackage(_ module: String, from path: String? = nil) -> (directory: String, files: [String])? {
+        guard let (scope, root) = goModule(for: path), module == root || module.hasPrefix(root + "/") else { return nil }
+        let inner = String(module.dropFirst(root.count).drop { $0 == "/" })
+        let directory = [scope, inner].filter { !$0.isEmpty }.joined(separator: "/")
         return (directory, goFiles[directory] ?? [])
+    }
+
+    /// The go.mod governing `path` and its directory: the nearest one above it.
+    private func goModule(for path: String?) -> (directory: String, module: String)? {
+        if let path {
+            for directory in Self.ancestors(of: path) {
+                if let module = scopes.goModules[directory] { return (directory, module) }
+            }
+        }
+        return configuration.goModule.map { ("", $0) }
+    }
+
+    /// The tsconfig/jsconfig governing `path`: the nearest one above it.
+    func scriptConfiguration(for path: String?) -> ModuleConfiguration {
+        if let path {
+            for directory in Self.ancestors(of: path) where !directory.isEmpty {
+                if let nested = scopes.typeScript[directory] { return nested }
+            }
+        }
+        return configuration
+    }
+
+    /// Directories containing `path`, nearest first, ending with "".
+    private static func ancestors(of path: String) -> [String] {
+        var parts = path.split(separator: "/").dropLast().map(String.init)
+        var result: [String] = []
+        while !parts.isEmpty { result.append(parts.joined(separator: "/")); parts.removeLast() }
+        result.append("")
+        return result
     }
 
     /// A configured or module-local specifier: failing to resolve it means
     /// missing context, not an external package.
-    func isLocal(_ module: String, language: Language) -> Bool {
+    func isLocal(_ module: String, language: Language, from path: String? = nil) -> Bool {
         switch language {
-        case .typescript, .javascript: return configuration.aliasTargets(for: module) != nil
-        case .go: return goPackage(module) != nil
+        case .typescript, .javascript: return scriptConfiguration(for: path).aliasTargets(for: module) != nil
+        case .go: return goPackage(module, from: path) != nil
         case .rust: return ["crate::", "self::", "super::"].contains(where: module.hasPrefix)
         default: return false
         }
@@ -84,6 +124,7 @@ struct ProjectModuleResolver {
             bases = [base]
         } else {
             // tsconfig/jsconfig `paths`, then `baseUrl`, then the root.
+            let configuration = scriptConfiguration(for: path)
             if let targets = configuration.aliasTargets(for: module) {
                 aliased = true
                 bases += targets.compactMap { normalize($0.split(separator: "/").map(String.init)) }
