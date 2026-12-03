@@ -168,7 +168,10 @@ struct TodayDashboard: View {
         let today = MainDashboardEvidence.tokenTotal(usage, collection: collecting, fresh: model.hasFreshConcurrentUsage())
         let sentence: String = !collecting ? "로그 집계가 꺼져 있어요"
             : !fresh ? "집계를 확인하고 있어요"
-            : today.map { "오늘 \(TodayDashboardData.tokens($0)) 토큰 썼어요" } ?? "아직 오늘 기록이 없어요"
+            : today.map { "오늘 \(TodayDashboardData.tokens($0)) 토큰 썼어요" }
+                // Right after launch the logs are still being read in bounded
+                // chunks: no figure yet is not the same as no use today.
+                ?? (reading ? "오늘 기록을 읽고 있어요" : "아직 오늘 기록이 없어요")
         return card {
             Text(Date().formatted(date: .complete, time: .omitted)).font(.subheadline).foregroundStyle(.secondary)
             Text(sentence)
