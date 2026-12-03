@@ -95,9 +95,16 @@ public struct Indexer: Sendable {
             seenPaths.insert(scanned.relativePath)
             stats.filesIndexed += 1
 
+            // A path indexed under another Unicode spelling of the same name
+            // (indexes written before 2026-12-03 used the decomposed form)
+            // compares equal as text; its row is rewritten once below.
+            let respelled = existing[scanned.relativePath].map {
+                !$0.relativePath.utf8.elementsEqual(scanned.relativePath.utf8)
+            } ?? false
+
             // ctime and file identity catch copies/restores that preserve size
             // and mtime. A legacy/missing stamp forces one content check.
-            if !refreshParser, let prior = existing[scanned.relativePath],
+            if !refreshParser, !respelled, let prior = existing[scanned.relativePath],
                prior.byteSize == scanned.byteSize,
                prior.modifiedAt == scanned.modifiedAt,
                let id = prior.id, let stamp = scanned.changeStamp, stamps[id] == stamp {
@@ -122,7 +129,7 @@ public struct Indexer: Sendable {
             stats.byLanguage[language, default: 0] += 1
 
             // Content identical (mtime-only touch): just refresh metadata.
-            if !refreshParser, let prior = existing[scanned.relativePath], prior.contentHash == hash, let id = prior.id {
+            if !refreshParser, !respelled, let prior = existing[scanned.relativePath], prior.contentHash == hash, let id = prior.id {
                 try store.updateFileMeta(id: id, byteSize: scanned.byteSize, modifiedAt: scanned.modifiedAt)
                 try store.setChangeStamp(scanned.changeStamp, fileID: id)
                 continue

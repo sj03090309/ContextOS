@@ -74,13 +74,8 @@ public struct ProjectScanner: Sendable {
                 let kind = info.st_mode & S_IFMT
                 guard kind != S_IFLNK else { continue }
                 let name = entry.lastPathComponent
-                // Indexed paths have always used the spelling a standardized
-                // file URL reports (decomposed on current systems), whatever
-                // form the name has on disk, and an existing index is keyed by
-                // it. Only a non-ASCII name can differ, so only it pays for the
-                // URL work the walk otherwise avoids.
                 let component = name.utf8.allSatisfy { $0 < 0x80 } ? name
-                    : Self.lastComponent(of: entry.standardizedFileURL.path, fallback: name)
+                    : Self.recordedName(name, in: dir.path, info: info)
                 let relative = dirRelative.isEmpty ? component : dirRelative + "/" + component
 
                 if kind == S_IFDIR {
@@ -123,10 +118,20 @@ public struct ProjectScanner: Sendable {
         return results
     }
 
-    private static func lastComponent(of path: String, fallback: String) -> String {
-        let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-        guard let slash = trimmed.lastIndex(of: "/") else { return fallback }
-        let component = String(trimmed[trimmed.index(after: slash)...])
-        return component.isEmpty ? fallback : component
+    /// The spelling a non-ASCII name is indexed and delivered under.
+    ///
+    /// Precomposed (NFC) is what people type, what Git reports and what
+    /// `.gitignore` patterns are written in, and a reader spends fewer tokens
+    /// on it than on the decomposed form a name can have on disk (a Hangul
+    /// syllable is one code point composed, two or three decomposed). It is
+    /// used only when the volume resolves that spelling to this very file, so
+    /// a recorded path always opens; otherwise the name stays as listed.
+    private static func recordedName(_ name: String, in directory: String, info: stat) -> String {
+        let composed = name.precomposedStringWithCanonicalMapping
+        if composed.utf8.elementsEqual(name.utf8) { return name }
+        var other = stat()
+        guard lstat(directory + "/" + composed, &other) == 0,
+              other.st_ino == info.st_ino, other.st_dev == info.st_dev else { return name }
+        return composed
     }
 }
