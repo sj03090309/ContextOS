@@ -35,6 +35,23 @@ import Testing
         #expect(TokenEstimator(profile: .modernClaude).estimate(text: mixed) > TokenEstimator(profile: .earlyClaude).estimate(text: mixed))
     }
 
+    @Test func onlyCurrentClaudeModelsCarryAMeasuredToolTextScale() {
+        #expect(TokenCountingProfile.modernClaude.measuredToolTextScale == 1.4)
+        for profile in TokenCountingProfile.allCases where profile != .modernClaude {
+            #expect(profile.measuredToolTextScale == 1)
+        }
+        #expect(TokenCountingProfile.resolve(model: "claude-fable-5-2").measuredToolTextScale == 1.4)
+        #expect(TokenCountingProfile.resolve(model: "anthropic/claude-opus-4-8[1m]").measuredToolTextScale == 1.4)
+        #expect(TokenCountingProfile.resolve(model: "claude-sonnet-4-6").measuredToolTextScale == 1)
+        #expect(TokenCountingProfile.resolve(model: nil).measuredToolTextScale == 1)
+        // The profile itself still estimates unscaled; the scale is the caller's to apply.
+        let text: String = "func loginUser() -> Bool { return true }"
+        let unscaled: Int = TokenEstimator(profile: .modernClaude).estimate(text: text)
+        let scaled: Int = TokenEstimator(profile: .modernClaude, scale: TokenCountingProfile.modernClaude.measuredToolTextScale).estimate(text: text)
+        #expect(scaled > unscaled)
+        #expect(scaled <= Int((Double(unscaled) * 1.4).rounded(.up)) + 1)
+    }
+
     @Test func scalingIsAppliedOnceAndSaturates() {
         let text = "compactMap(\\.fileID)"
         let estimator = TokenEstimator(profile: .o200k, scale: 2)

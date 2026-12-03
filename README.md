@@ -93,7 +93,7 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 {"query":"AuthService.login","model":"claude-opus-5-5","token_budget":4000,"remaining_context_tokens":3000,"reserved_tokens":1200}
 ```
 
-반환값의 `_meta["sj03090309.github.io/contextos"]`에서 적용된 프로필, 예산, 실제 반환 **텍스트의 추정치**와 상태를 확인할 수 있습니다. 비공개·신규 모델도 호출할 수 있습니다. 호스트에 해당 모델의 카운터가 있다면 대표적인 응답 본문의 측정값을 같은 응답의 `unscaled_tokens`로 나눈 값을 이후 비슷한 요청의 `token_scale`로 전달하세요. 예를 들어 본문이 250토큰으로 측정되고 기본 추정이 200이면 1.25입니다. 대화 전체의 입력·출력·캐시 토큰은 이 비율에 넣지 않습니다. 압축으로 이전 본문이 사라진 경우 `fresh: true`로 다시 받습니다. [모델별 조사, 추정 방법과 검증](docs/MODEL_CONTEXT.md)
+반환값의 `_meta["sj03090309.github.io/contextos"]`에서 적용된 프로필, 예산, 실제 반환 **텍스트의 추정치**와 상태를 확인할 수 있습니다. 비공개·신규 모델도 호출할 수 있습니다. 호스트에 해당 모델의 카운터가 있다면 대표적인 응답 본문의 측정값을 같은 응답의 `unscaled_tokens`로 나눈 값을 이후 비슷한 요청의 `token_scale`로 전달하세요. 예를 들어 본문이 250토큰으로 측정되고 기본 추정이 200이면 1.25입니다. 대화 전체의 입력·출력·캐시 토큰은 이 비율에 넣지 않습니다. 압축으로 이전 본문이 사라진 경우 `fresh: true`로 다시 받습니다. [모델별 조사, 추정 방법과 검증](docs/MODEL_CONTEXT.md) Claude 4.7 이후 모델은 공개 토크나이저가 없고 실제 세션에서 추정보다 약 1.5배 많이 세졌기 때문에, `model`로 확인되면 기본 배율 1.4를 곱합니다(`token_scale`을 주면 그 값이 우선, 근거는 [모델별 컨텍스트](docs/MODEL_CONTEXT.md)).
 
 ```sh
 .build/release/contextos context "로그인 수정" --path /path/to/project

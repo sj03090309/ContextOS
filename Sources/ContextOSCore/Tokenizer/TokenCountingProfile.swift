@@ -98,6 +98,22 @@ public enum TokenCountingProfile: String, Sendable, CaseIterable {
         }
     }
 
+    /// What the provider counted for delivered tool text, divided by this
+    /// profile's unscaled estimate, where that has been measured.
+    ///
+    /// There is no public tokenizer for Claude 4.7 and later, so source code
+    /// falls back to the generic densities. On this Mac's own Claude Code
+    /// sessions (2026-12-03) the API counted 1.44 to 1.74 times the estimate for
+    /// the five ContextOS results above 800 tokens (18 results in all, median
+    /// 1.63 with per-call framing included), and built-in file reads on the
+    /// same models averaged 2.3 characters per token (161 results) against the
+    /// roughly 3.5 the generic densities assume for code. 1.4 is below every
+    /// measured ratio, so a budget is exceeded by a few percent at most instead
+    /// of by half. A caller that passes its own `token_scale` replaces it.
+    public var measuredToolTextScale: Double {
+        self == .modernClaude ? 1.4 : 1
+    }
+
     /// Published English prose ratios. Mixed source and non-Latin text use
     /// multilingual densities outside eligible English spans.
     var englishCharactersPerToken: Double? {

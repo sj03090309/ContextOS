@@ -13,7 +13,7 @@ struct MCPContextRequest {
     init(model: String?, limit: Int?, remaining: Int?, reserved: Int?, scale: Double?) {
         self.model = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         profile = .resolve(model: self.model)
-        estimator = TokenEstimator(profile: profile, scale: scale ?? 1)
+        estimator = TokenEstimator(profile: profile, scale: scale ?? profile.measuredToolTextScale)
         let limit = max(0, limit ?? 8000)
         if let remaining {
             budget = min(limit, max(0, remaining - (reserved ?? 0)))

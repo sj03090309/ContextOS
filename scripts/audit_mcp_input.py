@@ -153,6 +153,17 @@ def main():
             assert huge["estimated_tokens"] <= huge["budget"]
             context(query="selected", token_scale=1, fresh=True)
             checks.append("host text calibration affects selection and extreme finite scales do not break the session")
+
+            # Claude 4.7 and later have no public tokenizer. Their measured
+            # default applies only until the caller supplies its own scale.
+            _, current = context(model="claude-fable-5-2", fresh=True)
+            assert current["profile"] == "claude-modern-english" and current["token_scale"] == 1.4, current
+            assert current["estimated_tokens"] > current["unscaled_tokens"], current
+            _, own = context(model="claude-fable-5-2", fresh=True, token_scale=1)
+            assert own["token_scale"] == 1 and own["estimated_tokens"] == own["unscaled_tokens"], own
+            _, earlier = context(model="claude-sonnet-4-6", fresh=True)
+            assert earlier["profile"] == "claude-early-english" and earlier["token_scale"] == 1, earlier
+            checks.append("current Claude models default to the measured scale and a caller can replace it")
         finally:
             server.close()
     print(json.dumps({"passed": len(checks), "checks": checks}, indent=2))
