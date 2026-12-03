@@ -33,6 +33,11 @@ final class ContextBundleBuilder {
     let ranked: [String: ScoredFile]
     let roots: [ScoredFile]
     var documents: [String: CodeSlicer.PreparedSource] = [:]
+    /// Sources of rejected candidates, set aside with their byte counts until
+    /// the query ends. Every one of them was charged to `readBytes` when it
+    /// was read, so together they stay within `maximumReadBytes`.
+    private var retired: [String: (document: CodeSlicer.PreparedSource, bytes: Int)] = [:]
+    private var documentBytes: [String: Int] = [:]
     var implementationNames: [String: Set<String>] = [:]
     var readBytes = 0
     // Bounds apply per delivery, not per imported file. Index and file-access
@@ -67,12 +72,23 @@ final class ContextBundleBuilder {
     private func document(_ path: String) -> CodeSlicer.PreparedSource? {
         if let cached = documents[path] { return cached }
         guard let file = resolver.files[path], !SensitiveFilePolicy.isSensitivePath(path),
-              file.byteSize <= maximumReadBytes - readBytes,
-              let data = try? access.read(path, maximumBytes: min(service.indexer.scanner.filter.maxFileSize, maximumReadBytes - readBytes)),
+              file.byteSize <= maximumReadBytes - readBytes else { return nil }
+        let limit = min(service.indexer.scanner.filter.maxFileSize, maximumReadBytes - readBytes)
+        if let kept = retired[path] {
+            // A later candidate needs a source an earlier one already read.
+            // Charge it and refuse it exactly as reading it again would, but
+            // do not read and analyse the same text a second time.
+            guard limit > 0, kept.bytes <= limit else { return nil }
+            readBytes += kept.bytes
+            documents[path] = kept.document
+            return kept.document
+        }
+        guard let data = try? access.read(path, maximumBytes: limit),
               let source = String(data: data, encoding: .utf8) else { return nil }
         readBytes += data.count
         let prepared = service.slicer.prepare(source: source, language: file.language)
         documents[path] = prepared
+        documentBytes[path] = data.count
         return prepared
     }
 
@@ -263,7 +279,11 @@ final class ContextBundleBuilder {
                 // implementation group already consumed the available budget.
                 if optionalMisses >= 8 { break }
             }
-            // Rejected source is not retained for the rest of the query.
+            // Rejected sources leave the working set, so later candidates are
+            // charged for them again; `document` hands them back from `retired`.
+            for (path, document) in documents where plan.entries[path] == nil {
+                retired[path] = (document, documentBytes[path] ?? document.source.utf8.count)
+            }
             documents = documents.filter { plan.entries[$0.key] != nil }
             implementationNames = implementationNames.filter { documents[$0.key] != nil }
         }
