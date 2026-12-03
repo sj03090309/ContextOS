@@ -44,7 +44,8 @@ struct PopoverHome: View {
         let today = fresh ? usage.today : nil
         let headline: String = !collecting ? "로그 집계가\n꺼져 있어요"
             : !fresh ? "집계를\n확인하고 있어요"
-            : today.map { "\(TodayDashboardData.tokens($0)) 토큰\n썼어요" } ?? "아직 오늘\n기록이 없어요"
+            : today.map { "\(TodayDashboardData.tokens($0)) 토큰\n썼어요" }
+                ?? (reading ? "오늘 기록을\n읽고 있어요" : "아직 오늘\n기록이 없어요")
         return Button {
             if collecting { ui.navigate(to: .usage) } else { ui.openSettings(at: .privacy) }
         } label: {
