@@ -293,9 +293,8 @@ struct QueryPathEfficiencyTests {
 
         // A volume that folds case opens `.GITIGNORE` when asked for `.gitignore`.
         let foldsCase = FileManager.default.fileExists(atPath: root.appendingPathComponent("upper/.gitignore").path)
-        // Which files are found is compared as text; how a non-ASCII name is
-        // spelled is compared with the standardized URL further down, because
-        // that spelling belongs to the system's Foundation, not to this code.
+        // Which files are found is compared as text here; how a non-ASCII
+        // name is spelled is checked byte by byte further down.
         var expected: Set<String> = ["top.swift", "a/b/c/deep file.swift", ".github/workflows/ci.yml",
                                      "a/b/kept.log", "upper/.GITIGNORE"]
         expected.insert("a/" + composed)
@@ -320,13 +319,85 @@ struct QueryPathEfficiencyTests {
                 #expect(file.language == Language.detect(fromExtension: file.absoluteURL.pathExtension))
             }
         }
-        // The recorded spelling is the one a standardized file URL reports,
-        // byte for byte, which is how these paths were derived before.
-        for file in try ProjectScanner().scan(root: root) {
-            let viaURL: [UInt8] = Array(file.absoluteURL.standardizedFileURL.path.utf8)
-            let relative: [UInt8] = Array(file.relativePath.utf8)
-            #expect(Array(viaURL.suffix(relative.count)) == relative)
+        // Non-ASCII names are recorded precomposed whichever form is on
+        // disk, and the recorded path still opens the very same file.
+        let scannedFiles: [ScannedFile] = try ProjectScanner().scan(root: root)
+        let recorded: Set<[UInt8]> = Set(scannedFiles.map { Array($0.relativePath.utf8) })
+        let composedPath: String = "a/" + composed
+        let decomposedPath: String = "a/" + decomposed.precomposedStringWithCanonicalMapping
+        #expect(recorded.contains(Array(composedPath.utf8)))
+        #expect(recorded.contains(Array(decomposedPath.utf8)))
+        #expect(!recorded.contains(Array(("a/" + decomposed).utf8)))
+        for file in scannedFiles {
+            let relative: String = file.relativePath
+            #expect(Array(relative.utf8) == Array(relative.precomposedStringWithCanonicalMapping.utf8))
+            var listed = stat(), reopened = stat()
+            #expect(lstat(file.absoluteURL.path, &listed) == 0)
+            #expect(lstat(root.path + "/" + relative, &reopened) == 0)
+            #expect(listed.st_ino == reopened.st_ino && listed.st_dev == reopened.st_dev)
         }
+        // The project's files can be read back under the recorded spelling.
+        let access = try ProjectFileAccess(root: root)
+        #expect(try access.read(composedPath) == Data())
+        #expect(try access.read(decomposedPath) == Data())
+    }
+
+    @Test("an index written under the decomposed spelling is rewritten once, keeping its symbols")
+    func indexRespellsNonASCIIPaths() throws {
+        let root = try temporaryDirectory("respell")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name: String = "로그인.swift".precomposedStringWithCanonicalMapping
+        let source: String = "func loginUser() -> Bool {\n    return true\n}\n"
+        let descriptor = (root.path + "/" + name).withCString { open($0, O_CREAT | O_WRONLY, 0o644) }
+        #expect(descriptor >= 0)
+        _ = source.withCString { Darwin.write(descriptor, $0, strlen($0)) }
+        close(descriptor)
+        try write("plain.swift", "func plain() {}\n", in: root)
+
+        let indexer = Indexer()
+        try indexer.index(projectRoot: root)
+        func storedPaths() throws -> [[UInt8]] {
+            try Indexer.openStore(forProjectRoot: root).allFiles().map { Array($0.relativePath.utf8) }.sorted { $0.count < $1.count }
+        }
+        #expect(try storedPaths().contains(Array(name.utf8)))
+
+        // Put the row back the way an older build wrote it: same file, same
+        // metadata, decomposed path.
+        let old: String = name.decomposedStringWithCanonicalMapping
+        #expect(Array(old.utf8) != Array(name.utf8))
+        do {
+            let store = try Indexer.openStore(forProjectRoot: root)
+            let files: [IndexedFile] = try store.allFiles()
+            let current: IndexedFile = try #require(files.first { $0.relativePath == name })
+            let currentID: Int64 = try #require(current.id)
+            let stamps: [Int64: String] = try store.changeStamps()
+            let stamp: String = try #require(stamps[currentID])
+            try store.deleteFile(id: currentID)
+            var legacy: IndexedFile = current
+            legacy.id = nil
+            legacy.relativePath = old
+            let id = try store.insertFile(legacy)
+            try store.setChangeStamp(stamp, fileID: id)
+            try store.insertSymbol(Symbol(name: "loginUser", kind: .function, line: 1, endLine: 3), fileID: id)
+        }
+        #expect(try storedPaths().contains(Array(old.utf8)))
+
+        try indexer.index(projectRoot: root)
+        let after: [[UInt8]] = try storedPaths()
+        #expect(after.contains(Array(name.utf8)))
+        #expect(!after.contains(Array(old.utf8)))
+        #expect(after.count == 2)
+        let store = try Indexer.openStore(forProjectRoot: root)
+        #expect(try store.symbols(forPaths: [name])[name]?.map(\.name) == ["loginUser"])
+        // A second pass finds nothing left to rewrite.
+        try indexer.index(projectRoot: root)
+        #expect(try storedPaths() == after)
+        // And a query delivers the file under the composed spelling.
+        let bundle: String = try ContextService(useGitSignals: false).optimizedBundle(query: "loginUser", projectRoot: root, tokenBudget: 2000).bundle
+        let heading: [UInt8] = Array(("// ===== FILE: " + name).utf8)
+        let delivered: [UInt8] = Array(bundle.utf8)
+        #expect(delivered.count >= heading.count && Array(delivered.prefix(heading.count)) == heading)
+        #expect(bundle.contains("func loginUser"))
     }
 
     /// Directory entry names exactly as stored, without Foundation's conversion.
