@@ -55,6 +55,23 @@ public struct ContextService: Sendable {
         return markers.contains { fm.fileExists(atPath: url.appendingPathComponent($0).path) }
     }
 
+    /// Whether a "prompt" was written by the agent's host rather than typed by
+    /// a person: a background-task notification, a message from another
+    /// session, command output. The prompt hook fires for these too, but they
+    /// are not requests for code, and files ranked on their text are noise the
+    /// agent then pays for. In this Mac's transcripts 226 of 856 hints had been
+    /// attached to such prompts.
+    public static func isHostGeneratedPrompt(_ prompt: String) -> Bool {
+        let text = prompt.drop { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" }
+        return hostPromptPrefixes.contains { text.hasPrefix($0) }
+    }
+
+    private static let hostPromptPrefixes = [
+        "<task-notification", "<agent-message", "<cross-session-message", "<system-reminder",
+        "<ci-monitor-event", "<side-sessions-event", "<local-command-", "<bash-", "<heartbeat",
+        "[Request interrupted", "[SYSTEM NOTIFICATION", "Another Claude session sent a message"
+    ]
+
     /// Actively refine a raw query against a project's symbol vocabulary.
     public func refineQuery(_ query: String, projectRoot: URL) -> RefinedQuery {
         let store = try? Indexer.openStore(forProjectRoot: projectRoot)

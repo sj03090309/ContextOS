@@ -173,6 +173,9 @@ struct Hook: ParsableCommand {
 
         let prompt = (obj["prompt"] as? String) ?? ""
         let cwd = (obj["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
+        // A notification or a message from another session starts a turn (the
+        // mascot above) but asks for no code: do not rank files on its text.
+        guard !ContextService.isHostGeneratedPrompt(prompt) else { return }
         // Skip trivial prompts (confirmations, one-word replies) for *injection*
         // (the mascot already started above).
         guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6 else { return }
