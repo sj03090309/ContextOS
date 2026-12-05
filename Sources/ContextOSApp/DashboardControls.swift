@@ -131,50 +131,28 @@ struct PanelIconButton: View {
 
 // MARK: - Settings
 
-struct ConnectionSettingsOverlay: View {
-    @EnvironmentObject private var ui: DashboardUIState
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("AI 연결 설정").font(.system(size: 16, weight: .semibold))
-                Spacer()
-                PanelIconButton(symbol: "xmark", help: "AI 연결 설정 닫기") { ui.showConnections = false }
-                    .keyboardShortcut(.cancelAction)
-            }
-            Button(ui.hidePrivateDetails ? "개인 정보 표시" : "개인 정보 숨기기") {
-                ui.hidePrivateDetails.toggle()
-            }
-            .buttonStyle(PanelPressStyle())
-            .font(.system(size: 11.5))
-            .foregroundStyle(Brand.accent)
-            ScrollView { AgentsList() }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(SoftBackdrop())
-        .onExitCommand { ui.showConnections = false }
-        .accessibilityAddTraits(.isModal)
-    }
-}
-
 /// Preferences as a page of the dashboard, with a close button that stays in view.
 struct SettingsOverlay: View {
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
     @ObservedObject private var settings = AppSettings.shared
     let workTime: WorkTimeController
+    /// The popover shows settings over a page and needs a way back; the main
+    /// window shows them as a page of their own.
+    var showsClose = true
     @Namespace private var motionPill
 
     var body: some View {
         VStack(spacing: 6) {
-            HStack {
-                Text("설정").font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                PanelIconButton(symbol: "xmark", help: "설정 닫기") { ui.showSettings = false }
-                    .keyboardShortcut(.cancelAction)
+            if showsClose {
+                HStack {
+                    Text("설정").font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    PanelIconButton(symbol: "xmark", help: "설정 닫기") { ui.showSettings = false }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 18)
             }
-            .padding(.horizontal, 18)
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -260,8 +238,7 @@ struct SettingsOverlay: View {
                 model.refresh()
             }
             MenuRowButton(title: "AI 연결 설정", symbol: "link", shortcut: nil) {
-                ui.showSettings = false
-                ui.showConnections = true
+                ui.navigate(to: .connections)
             }
             MenuRowButton(title: "ContextOS 종료", symbol: "power", shortcut: "⌘Q") {
                 NSApplication.shared.terminate(nil)

@@ -17,7 +17,7 @@ struct MeltingMascot: View {
 
     private var staticMotion: Bool { reduced || settings.mascotMotion == .off }
     private var breathesAtRest: Bool { !staticMotion && settings.mascotMotion.breathes }
-    private var inactive: Bool { hidden || ui.showConnections }
+    private var inactive: Bool { hidden }
 
     private var schedule: MascotTimelineSchedule {
         let nodEnd = state.optimizationCompletedAt?.addingTimeInterval(MascotState.nodDuration)
@@ -103,7 +103,6 @@ final class PopoverContentController: NSViewController {
     private let ui: DashboardUIState
     private let mascotHost: NSHostingView<MeltingMascot>
     private let dashboardHost: NSHostingView<AnyView>
-    private var overlayVisibility: AnyCancellable?
 
     init(model: DashboardModel, ui: DashboardUIState, workTime: WorkTimeController = .shared,
          surface: DashboardSurface = .popover) {
@@ -128,9 +127,6 @@ final class PopoverContentController: NSViewController {
         mascotHost.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(dashboardHost)
         container.addSubview(mascotHost)
-        overlayVisibility = ui.$showConnections
-            .removeDuplicates()
-            .sink { [weak mascotHost = self.mascotHost] obscured in mascotHost?.isHidden = obscured }
 
         NSLayoutConstraint.activate([
             dashboardHost.topAnchor.constraint(equalTo: container.topAnchor),

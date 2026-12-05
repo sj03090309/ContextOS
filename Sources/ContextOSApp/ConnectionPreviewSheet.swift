@@ -20,7 +20,9 @@ struct ConnectionPreviewSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(preview.files, id: \.self) { file in
-                        Text(file).font(.system(.caption, design: .monospaced))
+                        // Hidden details show the file's name, not where it lives.
+                        Text(ui.hidePrivateDetails ? (file as NSString).lastPathComponent : file)
+                            .font(.system(.caption, design: .monospaced))
                     }
                     ForEach(preview.warnings, id: \.self) { warning in
                         Text(warning).font(.caption).foregroundStyle(.secondary)

@@ -2,8 +2,8 @@ import SwiftUI
 import ContextOSCore
 import ContextOSUsage
 
-/// The popover's first page: today's usage as a sentence, three rows that lead
-/// somewhere, and the last seven days.
+/// The popover's first page: today's hints → calls → reuse, three rows that
+/// lead somewhere, and the last seven days.
 struct PopoverHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var model: DashboardModel
@@ -38,71 +38,102 @@ struct PopoverHome: View {
         }
     }
 
-    // MARK: Today
+    // MARK: Today in ContextOS
 
     private var hero: some View {
-        let today = fresh ? usage.today : nil
-        let headline: String = !collecting ? "로그 집계가\n꺼져 있어요"
-            : !fresh ? "집계를\n확인하고 있어요"
-            : today.map { "\(TodayDashboardData.tokens($0)) 토큰\n썼어요" }
-                ?? (reading ? "오늘 기록을\n읽고 있어요" : "아직 오늘\n기록이 없어요")
+        let today = model.contextUse.today
         return Button {
-            if collecting { ui.navigate(to: .usage) } else { ui.openSettings(at: .privacy) }
+            ui.tab = .activity
+            ui.navigate(to: .history)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("오늘 AI 사용량").font(.system(size: 11)).foregroundStyle(.secondary)
-                Text(headline)
-                    .font(.system(size: compact ? 22 : 26, weight: .bold)).tracking(-0.5).monospacedDigit()
-                    .multilineTextAlignment(.leading).lineLimit(2).minimumScaleFactor(0.7)
-                    .rollingFigure(headline, reduced: reduced)
-                if !collecting {
-                    Text("설정에서 켤 수 있어요. 로그에는 대화와 도구 출력이 포함될 수 있어요.")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("오늘 ContextOS").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("힌트 → 호출 → 재사용").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    tile("\(today.hints)", nil, "힌트")
+                    tile("\(today.calls)", today.callsPerHint.map { "\($0)%" }, "도구 호출")
+                    tile("\(today.receiptSent)", "/\(today.reads)", "receipt")
+                }
+                if today.incomplete > 0 {
+                    Text("불완전 \(today.incomplete)회 · 필요한 본문 일부 제외")
+                        .font(.system(size: 11)).foregroundStyle(Brand.caution)
+                } else if today.isEmpty {
+                    Text("오늘 기록된 ContextOS 호출이 아직 없어요")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if fresh {
-                    Text(reading ? "집계 중 · 더 늘 수 있어요"
-                         : TodayDashboardData.comparisonSentence(today: usage.today, yesterday: usage.yesterday))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                    if usage.health != "로컬 기록 집계" {
-                        Label(usage.health, systemImage: "info.circle")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(usage.providers.contains(where: \.hasCollectionFailure)
-                                             ? Brand.caution : Color.secondary)
-                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .dashboardCard(radius: 22, padding: compact ? 13 : 16)
+            .dashboardCard(radius: 22, padding: compact ? 12 : 14)
             .contentShape(Rectangle())
         }
         .buttonStyle(PanelPressStyle())
-        .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
-        .accessibilityHint(collecting ? "AI 사용량 열기" : "로컬 로그 집계 설정 열기")
+        .help("ContextOS가 이 Mac에 남긴 호출 횟수예요. 요청 문장이나 파일 이름은 기록하지 않아요.")
+        .accessibilityHint("전달 기록 열기")
+    }
+
+    private func tile(_ value: String, _ suffix: String?, _ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value).font(.system(size: compact ? 18 : 20, weight: .bold)).monospacedDigit()
+                    .rollingFigure(value, reduced: reduced)
+                if let suffix { Text(suffix).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1).minimumScaleFactor(0.7)
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, compact ? 6 : 8)
+        .background(Brand.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Rows
 
     private var rows: some View {
-        let known = model.savingsDisplayAvailable && model.queryCount > 0
-        let tools = model.agents.filter(\.connection.isConfigured)
-            .map { $0.name == "Claude Code" ? "Claude" : $0.name }
-        let toolSummary = tools.isEmpty ? "설정된 도구 없음"
-            : tools.prefix(2).joined(separator: " · ") + (tools.count > 2 ? " 외 \(tools.count - 2)" : "")
+        let today = fresh ? usage.today : nil
+        let usageValue: String = !collecting ? "로그 집계 꺼짐"
+            : !fresh ? "집계 확인 중"
+            : today.map { TodayDashboardData.tokens($0) + " 토큰" } ?? (reading ? "기록 읽는 중" : "기록 없음")
         return VStack(spacing: 0) {
-            PopoverRow(symbol: "leaf", tint: Brand.positive, title: "덜 전달한 토큰 · 추정",
-                       value: model.savingsStatus ?? (known ? TokenEstimator.korean(model.todaySaved) : "기록 없음"),
-                       compact: compact) {
-                ui.tab = .activity
-                ui.navigate(to: .history)
+            PopoverRow(symbol: "chart.bar", tint: Brand.accent, title: "AI 사용량 · 오늘 · 한도 아님",
+                       value: usageValue, compact: compact) {
+                if collecting { ui.navigate(to: .usage) } else { ui.openSettings(at: .privacy) }
             }
-            .help("전체 파일과 선택해 전달한 내용을 비교한 추정치예요. 청구액이 아니에요.")
+            .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
             PopoverDevelopmentRow(model: workTime, compact: compact) { ui.navigate(to: .time) }
-            PopoverRow(symbol: "link", tint: .orange, title: "AI 연결", value: toolSummary,
-                       action: tools.isEmpty ? "연결" : "관리", compact: compact) {
-                ui.showConnections = true
+            PopoverRow(symbol: "link", tint: Brand.accent, title: "연결",
+                       value: Self.connectionSummary(model.agents, use: model.contextUse),
+                       warn: Self.connectionNeedsAttention(model.agents, use: model.contextUse),
+                       action: model.connected ? nil : "연결", compact: compact) {
+                ui.navigate(to: .connections)
             }
         }
         .dashboardCard(radius: 22, padding: 6)
+    }
+
+    /// "Claude 사용 중 · Codex 7일 호출 없음"
+    static func connectionSummary(_ agents: [DetectedAgent], use: ContextUse, now: Date = Date()) -> String {
+        let configured = agents.filter { $0.connection.isConfigured && ManagedAgent(rawValue: $0.name) != nil }
+        guard !configured.isEmpty else { return "연결된 도구 없음" }
+        return configured.map { agent in
+            let name = agent.name == "Claude Code" ? "Claude" : agent.name
+            switch AgentCardStatus.of(configured: true, lastCall: use.clients[agent.name]?.lastCall, now: now) {
+            case .inUse: return name + " 사용 중"
+            case .calledRecently(let date): return name + " " + LiveHeader.ago(date, now: now) + " 호출"
+            case .quiet: return name + " 7일 호출 없음"
+            case .notConnected: return name + " 연결 안 됨"
+            }
+        }.joined(separator: " · ")
+    }
+
+    static func connectionNeedsAttention(_ agents: [DetectedAgent], use: ContextUse, now: Date = Date()) -> Bool {
+        agents.contains { agent in
+            agent.connection.isConfigured && ManagedAgent(rawValue: agent.name) != nil
+                && AgentCardStatus.of(configured: true, lastCall: use.clients[agent.name]?.lastCall, now: now) == .quiet
+        }
     }
 
     // MARK: Week
@@ -115,8 +146,11 @@ struct PopoverHome: View {
         let today = calendar.startOfDay(for: Date())
         let saved: [TodayDashboardData.Day] = (0..<7).map { offset in
             let date = calendar.date(byAdding: .day, value: offset - 6, to: today) ?? today
-            let tokens = model.tokensByDay[TimeKeys.localDay(date.timeIntervalSince1970)]
-            return TodayDashboardData.Day(date: date, total: tokens.map(Int64.init), claude: 0, codex: 0)
+            let key = TimeKeys.localDay(date.timeIntervalSince1970)
+            let tokens = model.tokensByDay[key]
+            return TodayDashboardData.Day(date: date, total: tokens.map(Int64.init),
+                                          claude: Int64(model.agentDayTokens["Claude Code"]?[key] ?? 0),
+                                          codex: Int64(model.agentDayTokens["Codex"]?[key] ?? 0))
         }
         return saved.contains { $0.total != nil } ? saved : []
     }
@@ -143,11 +177,22 @@ struct PopoverHome: View {
                 Text(!collecting ? "저장된 기록 · 새 로그 집계 꺼짐"
                      : TodayDashboardData.headline(shown, reading: reading) ?? "확인 가능한 기록이 없어요")
                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                PopoverWeekBars(days: shown, height: compact ? 40 : 56)
+                PopoverWeekBars(days: shown, height: compact ? 40 : 52)
+                HStack(spacing: 10) {
+                    legend("Claude", Brand.claude)
+                    legend("Codex", Brand.codex)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .dashboardCard(radius: 22, padding: compact ? 13 : 16)
+        .dashboardCard(radius: 22, padding: compact ? 12 : 14)
+    }
+
+    private func legend(_ name: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 7, height: 7)
+            Text(name).font(.system(size: 10.5)).foregroundStyle(.secondary)
+        }
     }
 
     private var updated: some View {
@@ -166,6 +211,7 @@ private struct PopoverRow: View {
     let tint: Color
     let title: String
     let value: String
+    var warn = false
     var action: String? = nil
     let compact: Bool
     let open: () -> Void
@@ -174,14 +220,15 @@ private struct PopoverRow: View {
         Button(action: open) {
             HStack(spacing: 11) {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(tint)
-                    .frame(width: compact ? 30 : 34, height: compact ? 30 : 34)
-                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(width: compact ? 30 : 32, height: compact ? 30 : 32)
+                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(value).font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
+                    Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(warn ? Brand.caution : Color.primary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 4)
@@ -195,7 +242,7 @@ private struct PopoverRow: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, compact ? 5 : 8)
+            .padding(.vertical, compact ? 5 : 7)
             .contentShape(Rectangle())
         }
         .buttonStyle(PanelPressStyle())
@@ -213,13 +260,14 @@ private struct PopoverDevelopmentRow: View {
     var body: some View {
         let activity = model.estimatedActivity
         let value = activity.estimatedNanoseconds.map { DashboardDuration.text($0) }
-        PopoverRow(symbol: "clock", tint: .purple, title: "개발 시간",
+        PopoverRow(symbol: "clock", tint: Brand.accent, title: "개발 시간 · 추정",
                    value: value.map { $0 + (activity.partial ? " · 일부 기록" : "") } ?? model.developmentTimeStatus,
                    compact: compact, open: open)
             .help("지원 IDE·터미널에서 활동한 시간의 추정치예요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
     }
 }
 
+/// Seven days split by provider, drawn the same way as the main window's chart.
 private struct PopoverWeekBars: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let days: [TodayDashboardData.Day]
@@ -243,17 +291,28 @@ private struct PopoverWeekBars: View {
         let today = calendar.isDateInToday(day.date)
         let label = today ? "오늘" : Self.weekdays[(calendar.component(.weekday, from: day.date) - 1) % 7]
         let total = day.total ?? 0
-        let target = total > 0 ? max(5, height * CGFloat(Double(total) / Double(top))) : 2
+        let target = total > 0 ? max(4, height * CGFloat(Double(total) / Double(top))) : 2
+        let split = Double(day.claude) + Double(day.codex)
+        let claude = split > 0 ? target * CGFloat(Double(day.claude) / split) : 0
         let date = day.date.formatted(date: .abbreviated, time: .omitted)
         let spoken = day.total == nil ? "기록 없음" : TodayDashboardData.tokens(day.total) + " 토큰"
         return VStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(today ? Brand.accent : Brand.accent.opacity(0.14))
-                .frame(maxWidth: 26)
-                .frame(height: target)
-                .scaleEffect(y: grown || reduced ? 1 : 0.05, anchor: .bottom)
-                .animation(PanelMotion.growth(reduced: reduced, index: index), value: grown)
-                .animation(PanelMotion.meter(reduced: reduced), value: target)
+            VStack(spacing: claude > 0 && claude < target ? 1 : 0) {
+                if split == 0 {
+                    Rectangle().fill(total > 0 ? Brand.accent.opacity(0.5) : Brand.accent.opacity(0.14)).frame(height: target)
+                } else {
+                    if target - claude > 0 { Rectangle().fill(Brand.codex).frame(height: target - claude) }
+                    if claude > 0 { Rectangle().fill(Brand.claude).frame(height: claude) }
+                }
+            }
+            .frame(maxWidth: 26)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                if today { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Brand.accent, lineWidth: 1.5).padding(-2) }
+            }
+            .scaleEffect(y: grown || reduced ? 1 : 0.05, anchor: .bottom)
+            .animation(PanelMotion.growth(reduced: reduced, index: index), value: grown)
+            .animation(PanelMotion.meter(reduced: reduced), value: target)
             Text(label).font(.system(size: 10.5, weight: today ? .semibold : .regular))
                 .foregroundStyle(today ? Color.primary : .secondary)
         }
@@ -265,7 +324,7 @@ private struct PopoverWeekBars: View {
     }
 }
 
-/// The floating glass tab bar. Settings is a destination like any other.
+/// The floating glass tab bar, the same pages as the main window's.
 struct PanelDock: View {
     @EnvironmentObject private var ui: DashboardUIState
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -273,13 +332,13 @@ struct PanelDock: View {
     @Namespace private var highlight
 
     private static let items: [(page: DashboardUIState.Page, title: String, symbol: String)] = [
-        (.overview, "홈", "house.fill"), (.usage, "사용량", "chart.bar.fill"), (.time, "시간", "clock.fill")]
+        (.overview, "홈", "house.fill"), (.connections, "연결", "link"), (.history, "기록", "calendar")]
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(Self.items, id: \.page) { item in
-                // History is reached from home, so it keeps home selected.
-                let selected = !ui.showSettings && (ui.page == item.page || (item.page == .overview && ui.page == .history))
+                // Usage and time open from home, so they keep home selected.
+                let selected = !ui.showSettings && (ui.page == item.page || (item.page == .overview && ui.page.isSecondary))
                 tab(item.title, item.symbol, selected: selected, label: item.page.label) { ui.navigate(to: item.page) }
                     .focused($focused, equals: item.page)
             }

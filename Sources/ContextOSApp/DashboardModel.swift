@@ -93,11 +93,25 @@ final class DashboardModel: ObservableObject {
     }
 
     @Published var connectionBusy = false
+    /// ContextOS's own calls, hints and receipts from the local counters.
+    @Published var contextUse = ContextUse() { didSet { updateHealth() } }
+    /// Index state of the projects agents used ContextOS in, read while a
+    /// dashboard is open.
+    @Published var indexStatuses: [ProjectIndexStatus] = []
+    /// CLI and MCP version agreement in this installation.
+    @Published var runtimeCheck: RuntimeCheck = .unknown { didSet { updateHealth() } }
+    /// The status line and menu-bar dot, derived from the three facts above.
+    @Published private(set) var health: ContextHealth = .unknown
+    private var agentsKnown = false
+    private var loadingIndexStatus = false
+    private var runtimeCheckRunning = false
     @Published var todaySaved = 0
+    /// Estimated tokens not sent over the last seven local days, today included.
+    @Published var weekSaved = 0
     @Published var totalSaved = 0
     @Published var queryCount = 0
     @Published var aiTokens = 0
-    @Published var agents: [DetectedAgent] = []
+    @Published var agents: [DetectedAgent] = [] { didSet { updateHealth() } }
     @Published var connected = false
     /// Token usage grouped by project, broken down per AI agent.
     @Published var projectUsage: [ProjectAIUsage] = []
@@ -188,6 +202,7 @@ final class DashboardModel: ObservableObject {
         observeRuntimeState()
         refreshFast()
         refreshAgentPresence()
+        checkRuntime()
         if !logCollectionSuspended { refreshSlow(includeWeek: false, priority: .utility) }
         let center = DistributedNotificationCenter.default()
         // Real-time: the MCP server posts this the instant it records an
@@ -289,6 +304,7 @@ final class DashboardModel: ObservableObject {
             let found = await Task.detached(priority: .utility) { AgentDetector.detect() }.value
             // Presence/configuration can be shown without opening session logs.
             if !agentLogCollectionEnabled {
+                agentsKnown = true
                 agents = found
                 connected = found.contains { $0.connection.isConfigured }
             }
@@ -435,6 +451,7 @@ final class DashboardModel: ObservableObject {
     func refresh() {
         tokenRefresh.cancel()
         refreshAgentPresence()
+        checkRuntime()
         LogoStore.shared.reset()
         refreshFast(forceHistory: true)
         refreshSlow(force: true, includeWeek: historyVisible, priority: .userInitiated)
@@ -612,8 +629,12 @@ final class DashboardModel: ObservableObject {
         savingsUnavailable = false
         hasSavingsSnapshot = true
         update(\.todaySaved, s.todaySaved)
+        update(\.weekSaved, s.weekSaved)
         update(\.totalSaved, s.totalSaved)
         update(\.recent, s.recent)
+        if let use = s.contextUse { update(\.contextUse, use) }
+        updateHealth(now: now)
+        refreshIndexStatus()
         if restoreHistory, let history = s.history {
             update(\.tokensByDay, history.byDay)
             update(\.agentDayTokens, history.byAgentDay)
@@ -679,6 +700,7 @@ final class DashboardModel: ObservableObject {
             let a = await Self.loadAgentsAndUsage(force: force, includeWeek: includeWeek)
             guard !logCollectionSuspended, generation == collectionGeneration else { return }
             update(\.aiTokens, a.aiTokens)
+            agentsKnown = true
             update(\.agents, a.agents)
             update(\.connected, a.connected)
             update(\.projectUsage, a.projectUsage)
@@ -691,6 +713,43 @@ final class DashboardModel: ObservableObject {
                 // The existing visible/background/low-power delays still apply.
                 queueTokenRefresh()
             }
+        }
+    }
+
+    // MARK: - ContextOS status
+
+    func updateHealth(now: Date = Date()) {
+        let next = ContextHealth.evaluate(configured: agents.contains { $0.connection.isConfigured },
+                                          agentsKnown: agentsKnown, runtime: runtimeCheck,
+                                          lastCall: contextUse.lastCall, now: now)
+        if next != health { health = next }
+    }
+
+    /// Runs this app's own CLI and MCP with `--version` (a few milliseconds
+    /// each). Reads no agent settings, projects or logs.
+    func checkRuntime() {
+        guard servicesStarted, !runtimeCheckRunning, let executable = Bundle.main.executableURL else { return }
+        runtimeCheckRunning = true
+        Task {
+            let report = await Task.detached(priority: .utility) { RuntimeDoctor.inspect(executable: executable) }.value
+            runtimeCheckRunning = false
+            update(\.runtimeCheck, RuntimeCheck.from(report))
+        }
+    }
+
+    /// Index state for the projects shown on the dashboard. Read-only, and only
+    /// while a dashboard is open, so a closed app never opens project folders.
+    private func refreshIndexStatus() {
+        guard panelOpen, !loadingIndexStatus else { return }
+        let roots = Array(contextUse.projects.prefix(6))
+        guard !roots.isEmpty else { update(\.indexStatuses, []); return }
+        loadingIndexStatus = true
+        Task {
+            let statuses = await Task.detached(priority: .utility) {
+                roots.map { ProjectIndexStatus.read(projectRoot: URL(fileURLWithPath: $0)) }
+            }.value
+            loadingIndexStatus = false
+            update(\.indexStatuses, statuses)
         }
     }
 
@@ -726,7 +785,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private func prepareConnection(agent name: String, action: String, in ui: DashboardUIState) {
-        guard !connectionBusy, !ui.hidePrivateDetails else { return }
+        guard !connectionBusy else { return }
         guard let agent = ManagedAgent(rawValue: name) else { ui.showNotice("이 단계는 Claude Code·Codex 설정 관리를 지원합니다."); return }
         guard let manager = Self.connectionManager() else { ui.showNotice("연결에 필요한 실행 파일을 찾지 못했습니다."); return }
         ui.prepareConnection(agent: name) {
@@ -741,7 +800,7 @@ final class DashboardModel: ObservableObject {
     }
 
     func applyConnectionPreview(_ preview: ConnectionPreview, in ui: DashboardUIState) {
-        guard !connectionBusy, !ui.hidePrivateDetails, ui.connectionPreview?.id == preview.id,
+        guard !connectionBusy, ui.connectionPreview?.id == preview.id,
               let manager = Self.connectionManager() else { return }
         connectionBusy = true
         Task {
@@ -773,8 +832,9 @@ final class DashboardModel: ObservableObject {
     }
 
     struct Savings: Sendable {
-        var todaySaved = 0, totalSaved = 0, queryCount = 0
+        var todaySaved = 0, weekSaved = 0, totalSaved = 0, queryCount = 0
         var recent: [UsageEvent] = []
+        var contextUse: ContextUse?
         var history: AgentUsageSnapshot?
         var week: BuildSummary?
         var unavailable = false
@@ -804,9 +864,16 @@ final class DashboardModel: ObservableObject {
                 let totals = try store.checkedSavingsTotals(
                     since: Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
                 let history = includeHistory ? try AgentSessionReader.checkedSavedSnapshot(from: store) : nil
-                return Savings(todaySaved: totals.todaySaved, totalSaved: totals.totalSaved,
+                // Two months of counters cover the calendar's current and previous month.
+                let since = ToolCallReport.period(days: 62).firstDay
+                let use = ContextUse.make(rows: try store.toolCallRows(since: since),
+                                          clientRows: try store.clientCallRows(since: since))
+                let weekStart = Calendar.current.date(byAdding: .day, value: -6,
+                    to: Calendar.current.startOfDay(for: Date()))?.timeIntervalSince1970 ?? 0
+                let weekSaved = store.savingsByDay(since: weekStart).values.reduce(0, +)
+                return Savings(todaySaved: totals.todaySaved, weekSaved: weekSaved, totalSaved: totals.totalSaved,
                                queryCount: totals.queryCount, recent: try store.checkedRecentEvents(limit: 30),
-                               history: history)
+                               contextUse: use, history: history)
             }
             if includeWeek, let history = result.history {
                 result.week = BuildLogReader.log(since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970 - 6 * 86_400), snapshot: history).summary

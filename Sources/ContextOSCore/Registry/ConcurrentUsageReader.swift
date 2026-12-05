@@ -257,17 +257,18 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                         projectTotals[metric.project] = UsageNumbers.add(projectTotals[metric.project] ?? 0, tokens)
                         week.agentDays[day, default: [:]][agent] = UsageNumbers.add(week.agentDays[day]?[agent] ?? 0, tokens)
                         week.projects[metric.project, default: [:]][agent] = UsageNumbers.add(week.projects[metric.project]?[agent] ?? 0, tokens)
-                    }
-                    if day == today {
-                        todayTotal = UsageNumbers.add(todayTotal ?? 0, tokens)
-                        agentTotals[agent] = UsageNumbers.add(agentTotals[agent] ?? 0, tokens)
                         let modelKey: UsageModelKey
                         if let cached = modelKeys[metric.model] { modelKey = cached }
                         else {
                             modelKey = UsageModelKey(provider: agent, model: metric.model)
                             modelKeys[metric.model] = modelKey
                         }
-                        modelTotals[modelKey] = UsageNumbers.add(modelTotals[modelKey] ?? 0, tokens)
+                        week.models[modelKey] = UsageNumbers.add(week.models[modelKey] ?? 0, tokens)
+                        if day == today { modelTotals[modelKey] = UsageNumbers.add(modelTotals[modelKey] ?? 0, tokens) }
+                    }
+                    if day == today {
+                        todayTotal = UsageNumbers.add(todayTotal ?? 0, tokens)
+                        agentTotals[agent] = UsageNumbers.add(agentTotals[agent] ?? 0, tokens)
                     }
                 }
                 var phase = row.phase

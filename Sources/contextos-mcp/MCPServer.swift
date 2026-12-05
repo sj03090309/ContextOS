@@ -22,6 +22,10 @@ final class MCPServer {
     /// Cross-process "an agent is using me right now" signal for the menu-bar
     /// mascot, throttled to one post per second.
     let heartbeat = Heartbeat()
+    /// The connected agent, from `initialize`. Kept in the environment so a
+    /// hot-reloaded binary, which skips the handshake, still knows it.
+    private var clientLabel: String? = ProcessInfo.processInfo.environment[MCPServer.clientKey]
+    static let clientKey = "CONTEXTOS_MCP_CLIENT"
     #endif
 
     func run() {
@@ -88,6 +92,13 @@ final class MCPServer {
 
         switch method {
         case "initialize":
+            #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+            // Only the agent's product name is kept, to tell Claude Code and
+            // Codex calls apart on the dashboard.
+            let label = ToolCallCount.agentLabel(forClient: (params["clientInfo"] as? [String: Any])?["name"] as? String)
+            clientLabel = label
+            setenv(Self.clientKey, label, 1)
+            #endif
             reply(id: id, result: initializeResult(requested: params["protocolVersion"] as? String))
             return id == nil ? nil : .negotiated
         case "notifications/initialized", "initialized":
@@ -140,7 +151,7 @@ final class MCPServer {
             try RuntimeSupport.require(.projectFiles)
             #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
             let result: [String: Any]
-            var count = ToolCallCount(tool: name, project: projectRoot(from: args).path)
+            var count = ToolCallCount(tool: name, project: projectRoot(from: args).path, client: clientLabel)
             switch name {
             case "index_project":
                 result = toolResult(try toolIndexProject(args))
@@ -202,6 +213,7 @@ final class MCPServer {
         if planOnly {
             let selection = try service.relevantContext(query: query, projectRoot: root, tokenBudget: request.budget)
             guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
+            count.incomplete = !selection.omissions.isEmpty
             return request.result(request.plan(selection), status: selection.omissions.isEmpty ? "ok" : "incomplete")
         }
 
@@ -231,8 +243,10 @@ final class MCPServer {
             text = candidate; cost = candidateCost
             if extra.isReceipt { sentReceipt = true }
         }
+        count.incomplete = !selection.omissions.isEmpty
         service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: cost,
-            contextScore: selection.contextScore, fileCount: selection.included.count)
+            contextScore: selection.contextScore, fileCount: selection.included.count,
+            omitted: selection.omissions.count)
         var result = request.result(text, status: selection.omissions.isEmpty ? "ok" : "incomplete", estimatedTokens: cost)
         if sentReceipt, var meta = result["_meta"] as? [String: Any],
            var ours = meta["sj03090309.github.io/contextos"] as? [String: Any] {

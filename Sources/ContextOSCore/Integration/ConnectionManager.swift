@@ -346,6 +346,23 @@ public struct ConnectionManager: Sendable {
         return quoted || escaped || result.isEmpty ? nil : result
     }
 
+    /// Whether Claude Code's settings register a ContextOS prompt hook whose
+    /// program still exists. Read-only; a file that does not parse counts as no.
+    static func registersPromptHook(settings data: Data) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hooks = root["hooks"] as? [String: Any],
+              let groups = hooks["UserPromptSubmit"] as? [[String: Any]] else { return false }
+        for group in groups {
+            for entry in group["hooks"] as? [[String: Any]] ?? [] where hookSignature(entry) != nil {
+                guard let command = entry["command"] as? String else { continue }
+                let binary = entry["args"] != nil || !command.hasSuffix(" hook")
+                    ? command : (unshellWord(String(command.dropLast(5))) ?? command)
+                if AgentDetector.launches(binary) { return true }
+            }
+        }
+        return false
+    }
+
     /// A ContextOS hook in any form it has been registered as: `<binary> hook`,
     /// the earlier `command` + `args: ["hook"]`, or that entry after a settings
     /// rewrite dropped `args`. Normalized so these compare equal.

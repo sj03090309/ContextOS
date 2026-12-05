@@ -1,0 +1,111 @@
+import Foundation
+import Testing
+import ContextOSCore
+import ContextOSUsage
+@testable import ContextOSApp
+
+/// The figures the redesigned home leads with, built from stored counters.
+@Suite("ContextOS use on the dashboard")
+@MainActor
+struct ContextUseTests {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        return calendar
+    }
+    /// 2026-12-05 12:00 in Seoul.
+    private let now = Date(timeIntervalSince1970: 1_796_439_600)
+
+    private func row(_ day: String, _ project: String, _ tool: String, calls: Int, sent: Int = 0,
+                     incomplete: Int = 0) -> ToolCallDayRow {
+        ToolCallDayRow(day: day, project: project, tool: tool,
+                       totals: ToolCallTotals(calls: calls, receiptSent: sent, incomplete: incomplete))
+    }
+
+    @Test("Hints, calls, receipts and incomplete answers split into today, the week and each day")
+    func figures() {
+        let use = ContextUse.make(rows: [
+            row("2026-12-05", "/a", ToolCallCount.promptHook, calls: 10),
+            row("2026-12-05", "/a", "read_optimized", calls: 4, sent: 3, incomplete: 1),
+            row("2026-12-05", "/b", "get_project_rules", calls: 2),
+            row("2026-12-01", "/b", "read_optimized", calls: 5, sent: 1),
+            // Older than seven days: only the calendar has it.
+            row("2026-11-20", "/c", "read_optimized", calls: 9),
+        ], clientRows: [], now: now, calendar: calendar)
+
+        #expect(use.today == ContextUse.Figures(hints: 10, calls: 6, reads: 4, receiptSent: 3, incomplete: 1))
+        #expect(use.today.callsPerHint == 60)
+        #expect(use.week.calls == 11 && use.week.reads == 9 && use.week.receiptSent == 4)
+        #expect(use.byDay["2026-11-20"]?.calls == 9)
+        #expect(use.figures(.today) == use.today && use.figures(.week) == use.week)
+        // Most recent day first, then more calls; the hook alone does not make a project.
+        #expect(use.projects == ["/b", "/a", "/c"])
+        #expect(ContextUse.Figures().callsPerHint == nil)
+    }
+
+    @Test("Agents keep their own today, week and last call")
+    func clients() {
+        let last = now.timeIntervalSince1970 - 300
+        let use = ContextUse.make(rows: [], clientRows: [
+            ClientCallRow(day: "2026-12-05", client: "Codex", calls: 3, lastCall: last),
+            ClientCallRow(day: "2026-12-02", client: "Codex", calls: 2, lastCall: last - 3 * 86_400),
+            ClientCallRow(day: "2026-11-01", client: "Claude Code", calls: 7, lastCall: last - 34 * 86_400),
+        ], now: now, calendar: calendar)
+        #expect(use.clients["Codex"] == ContextUse.Client(today: 3, week: 5, lastCall: Date(timeIntervalSince1970: last)))
+        #expect(use.clients["Claude Code"]?.week == 0)
+        #expect(use.lastCall == Date(timeIntervalSince1970: last))
+    }
+
+    @Test("Status: a version mismatch or nothing connected needs a look; a recent call means working")
+    func health() {
+        let recent = now.addingTimeInterval(-600), old = now.addingTimeInterval(-3 * 86_400)
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .mismatched, lastCall: recent, now: now) == .attention)
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .matched(version: "1"), lastCall: recent, now: now) == .active)
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .unknown, lastCall: old, now: now) == .idle)
+        #expect(ContextHealth.evaluate(configured: false, agentsKnown: true, runtime: .unknown, lastCall: nil, now: now) == .attention)
+        #expect(ContextHealth.evaluate(configured: false, agentsKnown: false, runtime: .unknown, lastCall: nil, now: now) == .unknown)
+    }
+
+    @Test("An agent card never takes a configured entry as proof of use")
+    func agentCardStatus() {
+        #expect(AgentCardStatus.of(configured: false, lastCall: now, now: now) == .notConnected)
+        #expect(AgentCardStatus.of(configured: true, lastCall: nil, now: now) == .quiet)
+        #expect(AgentCardStatus.of(configured: true, lastCall: now.addingTimeInterval(-60), now: now) == .inUse)
+        let twoDays = now.addingTimeInterval(-2 * 86_400)
+        #expect(AgentCardStatus.of(configured: true, lastCall: twoDays, now: now) == .calledRecently(twoDays))
+        #expect(AgentCardStatus.of(configured: true, lastCall: now.addingTimeInterval(-8 * 86_400), now: now) == .quiet)
+        #expect(AgentCardStatus.quiet.label(now: now) == "설정됐지만 7일간 호출 없음")
+    }
+
+    @Test("The popover's connection row names the agent that has gone quiet")
+    func connectionSummary() {
+        let agents = [
+            DetectedAgent(name: "Claude Code", present: true, connection: .configured(path: "/fixture/a")),
+            DetectedAgent(name: "Codex", present: true, connection: .configured(path: "/fixture/b")),
+        ]
+        var use = ContextUse()
+        use.clients["Claude Code"] = .init(today: 2, week: 2, lastCall: now.addingTimeInterval(-60))
+        #expect(PopoverHome.connectionSummary(agents, use: use, now: now) == "Claude 사용 중 · Codex 7일 호출 없음")
+        #expect(PopoverHome.connectionNeedsAttention(agents, use: use, now: now))
+        use.clients["Codex"] = .init(today: 1, week: 1, lastCall: now.addingTimeInterval(-120))
+        #expect(!PopoverHome.connectionNeedsAttention(agents, use: use, now: now))
+        #expect(PopoverHome.connectionSummary([], use: use, now: now) == "연결된 도구 없음")
+    }
+
+    @Test("Deliveries from before completeness was kept show no pill")
+    func deliveryPill() {
+        #expect(DeliveryRow.pill(nil) == nil)
+        #expect(DeliveryRow.pill(0)?.text == "완전")
+        #expect(DeliveryRow.pill(2)?.text == "불완전 · 2개" && DeliveryRow.pill(2)?.warn == true)
+    }
+
+    @Test("The period switch picks today's or the week's models")
+    func modelsFollowPeriod() {
+        let snapshot = ConcurrentUsageSnapshot(
+            todayModels: [TodayModelUsage(provider: "Codex", model: "gpt", tokens: 5)],
+            week: WeekUsage(models: [UsageModelKey(provider: "Codex", model: "gpt"): 50,
+                                     UsageModelKey(provider: "Claude Code", model: "opus"): 80]))
+        #expect(TodayDashboardData.models(snapshot, period: .today).map(\.tokens) == [5])
+        #expect(TodayDashboardData.models(snapshot, period: .week).map(\.key.model) == ["opus", "gpt"])
+    }
+}

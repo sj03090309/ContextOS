@@ -3,10 +3,16 @@ import AppKit
 import ContextOSUsage
 import ContextOSCore
 
+/// The main window's pages, the same set the popover's dock offers.
 enum MainDashboardPage: String, CaseIterable {
-    case today = "오늘", history = "기록", connections = "AI 연결"
+    case today = "홈", connections = "연결", history = "기록", settings = "설정"
     var icon: String {
-        switch self { case .today: "rectangle.grid.2x2"; case .history: "calendar"; case .connections: "link" }
+        switch self {
+        case .today: "house"
+        case .connections: "link"
+        case .history: "calendar"
+        case .settings: "gearshape"
+        }
     }
 }
 
@@ -34,93 +40,129 @@ struct MainDashboardView: View {
     // Only the development-time card observes the clock, so a ticking duration
     // does not redraw the chart and lists.
     let workTime: WorkTimeController
-    @ObservedObject var settings = AppSettings.shared
-    @State private var page: MainDashboardPage = .today
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    private var usage: WidgetUsageSnapshot { model.concurrentUsage.widget }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                header
-                switch page {
+                switch ui.windowPage {
                 case .today:
-                    TodayDashboard(workTime: workTime) { page = .connections }
-                case .history: history
+                    TodayDashboard(workTime: workTime)
                 case .connections: connections
+                case .history: MainHistoryPage()
+                case .settings: settings
                 }
-            }.frame(maxWidth: 800, alignment: .leading)
-                .padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 20)
+            }.frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
         }
         // Content scrolls beneath the glass rather than stopping above it.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MainDashboardDock(page: $page).padding(.top, 8).padding(.bottom, 18)
+            MainDashboardDock().padding(.top, 8).padding(.bottom, 18)
         }
         .background(SoftBackdrop().ignoresSafeArea())
         .tint(Brand.accent)
+        .onAppear { model.setHistoryVisible(ui.windowPage == .history) }
+        .onChange(of: ui.windowPage) { _, page in model.setHistoryVisible(page == .history) }
         .sheet(item: $ui.connectionPreview) { preview in
             ConnectionPreviewSheet(preview: preview).environmentObject(model).environmentObject(ui)
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(page.rawValue)
-                    .font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
-                if page != .today {
-                    Text(page == .history ? "최근 7일 동안 이 Mac에서 관측된 AI 사용량"
-                         : "도구 연결 설정과 로컬 기록 권한을 확인합니다.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 16)
-            if page == .today, let updated = model.lastUpdated {
-                TimelineView(.periodic(from: .now, by: 30)) { _ in
-                    Label("이 Mac의 기록 · " + LiveHeader.ago(updated) + " 갱신", systemImage: "internaldrive")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+    private func pageHeader(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.subheadline).foregroundStyle(.secondary)
         }
-    }
-
-    private var history: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if usage.days.isEmpty || usage.isSample || !model.agentLogCollectionEnabled {
-                Text("새로 집계된 기록이 없어요. 기존 달력 기록은 메뉴바에서 확인할 수 있어요.").foregroundStyle(.secondary)
-            } else {
-                Text(MainDashboardEvidence.collectionDetail(usage, collection: true, fresh: model.hasFreshConcurrentUsage()))
-                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
-                ForEach(Array(usage.days.suffix(7).reversed())) { day in
-                    HStack {
-                        Text(day.date.formatted(date: .abbreviated, time: .omitted))
-                        Spacer()
-                        Text(day.tokens.map { TokenEstimator.korean(Int($0)) + " 토큰" } ?? "기록 없음")
-                            .fontWeight(.semibold).monospacedDigit()
-                    }.padding(.vertical, 10)
-                    if day.id != usage.days.suffix(7).first?.id { Divider().opacity(0.5) }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dashboardCard(radius: 22, padding: 18)
     }
 
     private var connections: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("AI 로컬 로그 집계", isOn: $settings.agentLogsEnabled)
-                Text("Codex·Claude Code의 로컬 세션 파일에는 대화와 도구 출력이 포함될 수 있어요. 끄면 새 기록을 읽지 않고 기존 집계는 보존해요.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .dashboardCard(radius: 22, padding: 18)
-            Button(ui.hidePrivateDetails ? "연결 정보 표시" : "연결 정보 숨기기") { ui.hidePrivateDetails.toggle() }
+            pageHeader("연결", "설정 여부와 실제 호출을 따로 보여줘요. 개인 정보 숨김은 경로만 가리고 연결 버튼은 막지 않아요.")
+            RuntimeCheckRow()
             AgentsList()
-            Text("연결 설정이 보인다는 것만으로 AI 도구가 MCP를 실제 호출했다고 판단하지 않습니다.")
-                .font(.caption).foregroundStyle(.secondary)
+            LogCollectionToggle()
         }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            pageHeader("설정", "뭉치, 개발 시간, 위젯, 개인 정보와 앱 설정")
+            SettingsOverlay(workTime: workTime, showsClose: false)
+                .frame(maxWidth: 560, alignment: .leading)
+        }
+    }
+}
+
+/// The main window's history: the month, the picked day's figures and the
+/// project and delivery lists the popover also has.
+private struct MainHistoryPage: View {
+    @EnvironmentObject private var model: DashboardModel
+    @EnvironmentObject private var ui: DashboardUIState
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("기록").font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Text("팝오버와 같은 달력·프로젝트·전달 기록").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 10) {
+                    CalendarCard().frame(minWidth: 380)
+                    DayContextCard().frame(width: 300)
+                }
+                VStack(spacing: 10) { CalendarCard(); DayContextCard() }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                PanelTabBar(selection: $ui.tab).frame(maxWidth: 360)
+                switch ui.tab {
+                case .files: ProjectsList()
+                case .activity: ActivityList()
+                }
+            }
+            .animation(PanelMotion.feedback(reduced: reduced), value: ui.tab)
+        }
+        .onAppear { if let day = ui.selectedDay { model.loadDetail(for: day) } }
+    }
+}
+
+/// ContextOS's own figures for the day picked on the calendar, or today.
+struct DayContextCard: View {
+    @EnvironmentObject private var model: DashboardModel
+    @EnvironmentObject private var ui: DashboardUIState
+
+    var body: some View {
+        let day = ui.selectedDay ?? TimeKeys.localDay(Date().timeIntervalSince1970)
+        let figures = model.contextUse.byDay[day] ?? ContextUse.Figures()
+        let tokens = model.tokensByDay[day]
+        VStack(alignment: .leading, spacing: 10) {
+            Text(ui.selectedDay == nil ? "오늘" : CalendarCard.dayTitle(day))
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                tile("힌트 → 호출", "\(figures.hints) → \(figures.calls)")
+                tile("receipt 반환", "\(figures.receiptSent) / \(figures.reads)")
+                tile("불완전 표시", "\(figures.incomplete)회", warn: figures.incomplete > 0)
+                tile("AI 사용량", tokens.map { TokenEstimator.korean($0) } ?? "기록 없음")
+            }
+            if figures.isEmpty {
+                Text("이날 기록된 ContextOS 호출이 없어요.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dashboardCard(radius: 22, padding: 16)
+    }
+
+    private func tile(_ title: String, _ value: String, warn: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 17, weight: .semibold).monospacedDigit())
+                .foregroundStyle(warn ? Brand.caution : Color.primary)
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Brand.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -129,7 +171,6 @@ struct MainDashboardView: View {
 private struct MainDashboardDock: View {
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
-    @Binding var page: MainDashboardPage
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Namespace private var highlight
     @State private var refreshTurn = 0.0
@@ -147,9 +188,11 @@ private struct MainDashboardDock: View {
     private var tabs: some View {
         HStack(spacing: 2) {
             ForEach(MainDashboardPage.allCases, id: \.self) { item in
-                let selected = page == item
-                Button { page = item } label: {
+                let selected = ui.windowPage == item
+                Button { ui.windowPage = item } label: {
                     Label(item.rawValue, systemImage: item.icon)
+                        .lineLimit(1)
+                        .fixedSize()
                         .symbolVariant(selected ? .fill : .none)
                         .font(.system(size: 13, weight: selected ? .semibold : .medium))
                         // Secondary text fades into the glass; keep inactive tabs readable.
@@ -168,7 +211,7 @@ private struct MainDashboardDock: View {
             }
         }
         // Only the highlight springs; the page itself switches at once.
-        .animation(PanelMotion.rubber(reduced: reduced), value: page)
+        .animation(PanelMotion.rubber(reduced: reduced), value: ui.windowPage)
         .padding(GlassDock.inset)
         .glassCapsule()
     }

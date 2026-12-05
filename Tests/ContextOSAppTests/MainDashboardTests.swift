@@ -67,8 +67,8 @@ struct MainDashboardTests {
         let new = try manager.previewConnect(.claudeCode)
         let owner = DashboardUIState()
         let other = DashboardUIState()
-        #expect(owner.prepareConnection(agent: old.agent.rawValue) { old } == nil)
-        owner.hidePrivateDetails = false
+        // Hidden details no longer block a connection; they only mask paths.
+        #expect(owner.hidePrivateDetails)
         var resume: CheckedContinuation<Void, Never>?
         let first = try #require(owner.prepareConnection(agent: old.agent.rawValue) {
             await withCheckedContinuation { resume = $0 }
@@ -76,15 +76,17 @@ struct MainDashboardTests {
         })
         while resume == nil { await Task.yield() }
         #expect(owner.prepareConnection(agent: new.agent.rawValue) { new } == nil)
-        owner.hidePrivateDetails = true
-        owner.hidePrivateDetails = false
+        owner.surfaceClosed()
         let latest = try #require(owner.prepareConnection(agent: new.agent.rawValue) { new })
         await latest.value
         resume?.resume()
         await first.value
         #expect(owner.connectionPreview?.id == new.id)
         #expect(other.connectionPreview == nil)
-        owner.hidePrivateDetails = true
+        owner.hidePrivateDetails.toggle()
+        #expect(owner.connectionPreview?.id == new.id, "the eye button must not cancel an open preview")
+        owner.surfaceClosed()
+        #expect(owner.hidePrivateDetails)
         #expect(owner.connectionPreview == nil && owner.preparingAgent == nil && owner.notice == nil)
     }
 
@@ -132,7 +134,7 @@ struct MainDashboardTests {
         await popoverUI.prepareConnection(agent: preview.agent.rawValue) { preview }?.value
         #expect(await awaitSheet(popoverWindow, visible: true))
         #expect(window.attachedSheet == nil)
-        popoverUI.hidePrivateDetails = true
+        popoverUI.surfaceClosed()
         #expect(await awaitSheet(popoverWindow, visible: false))
         windowUI.hidePrivateDetails = false
         await windowUI.prepareConnection(agent: preview.agent.rawValue) { preview }?.value
@@ -244,14 +246,35 @@ struct MainDashboardTests {
         model.recent = (0..<5).map {
             UsageEvent(timestamp: Date().timeIntervalSince1970 - Double($0) * 60, project: "/fixture/ContextOS",
                        query: "메뉴바 달력 클릭 동작 수정 \($0)", selectedTokens: 1_200, fullTokens: 41_000,
-                       contextScore: 90, fileCount: 4)
+                       contextScore: 90, fileCount: 4, omitted: $0 == 1 ? 2 : 0)
         }
+        let todayKey = TimeKeys.localDay(Date().timeIntervalSince1970)
+        model.contextUse = ContextUse.make(rows: [
+            ToolCallDayRow(day: todayKey, project: "/fixture/ContextOS", tool: ToolCallCount.promptHook, totals: .init(calls: 24)),
+            ToolCallDayRow(day: todayKey, project: "/fixture/ContextOS", tool: "read_optimized",
+                           totals: .init(calls: 14, receiptSent: 9, receiptMatched: 8, bodiesElided: 11, incomplete: 1)),
+            ToolCallDayRow(day: todayKey, project: "/fixture/웹사이트", tool: "get_project_rules", totals: .init(calls: 3)),
+        ], clientRows: [ClientCallRow(day: todayKey, client: "Claude Code", calls: 17, lastCall: Date().timeIntervalSince1970 - 180)])
+        model.agents = [
+            .init(name: "Claude Code", present: true, connection: .configured(path: "/fixture/.claude.json"), promptHook: true),
+            .init(name: "Codex", present: true, connection: .configured(path: "/fixture/config.toml")),
+            .init(name: "Cursor", present: true),
+        ]
+        model.indexStatuses = [
+            ProjectIndexStatus(root: "/fixture/ContextOS", state: .ready(files: 412), updatedAt: Date().addingTimeInterval(-120)),
+            ProjectIndexStatus(root: "/fixture/웹사이트", state: .ready(files: 88), updatedAt: Date().addingTimeInterval(-7200),
+                               recoveredAt: Date().addingTimeInterval(-86_400)),
+            ProjectIndexStatus(root: "/fixture/실험", state: .missing),
+        ]
+        model.runtimeCheck = .matched(version: "2.1.0")
         let time = WorkTimeController(restoreConnections: false)
-        let windows: [(Double, Double, NSAppearance.Name, Bool)] = [
-            (880, 980, .darkAqua, true), (670, 1100, .aqua, false), (1470, 860, .darkAqua, false)]
-        for (width, height, scheme, named) in windows {
+        let windows: [(Double, Double, NSAppearance.Name, Bool, MainDashboardPage)] = [
+            (880, 980, .darkAqua, true, .today), (670, 1100, .aqua, false, .today), (1470, 860, .darkAqua, false, .today),
+            (1100, 900, .aqua, true, .connections), (1100, 900, .darkAqua, true, .history)]
+        for (width, height, scheme, named, page) in windows {
             let ui = DashboardUIState()
             ui.hidePrivateDetails = !named
+            ui.windowPage = page
             let view = MainDashboardView(workTime: time).environmentObject(model).environmentObject(ui)
             let host = NSHostingView(rootView: view)
             host.sizingOptions = []
@@ -262,12 +285,17 @@ struct MainDashboardTests {
             win.appearance = NSAppearance(named: scheme)
             win.contentView = host
             win.layoutIfNeeded(); host.layoutSubtreeIfNeeded(); win.displayIfNeeded()
+            if ProcessInfo.processInfo.environment["CONTEXTOS_MAIN_WINDOW_QA_DIR"] != nil {
+                // Let the cards' entrance finish so the picture shows them.
+                RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+                host.layoutSubtreeIfNeeded(); win.displayIfNeeded()
+            }
             let bmp = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bmp)
             let png = try #require(bmp.representation(using: .png, properties: [:]))
             #expect(png.count > 1000)
             if let folder = ProcessInfo.processInfo.environment["CONTEXTOS_MAIN_WINDOW_QA_DIR"] {
-                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("Filled-\(Int(width)).png"))
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("Filled-\(page)-\(Int(width)).png"))
             }
             win.close()
         }

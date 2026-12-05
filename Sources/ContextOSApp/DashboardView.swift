@@ -84,18 +84,22 @@ enum DashboardTab: Hashable, CaseIterable {
 final class DashboardUIState: ObservableObject {
     enum SettingsDestination: Hashable { case privacy, time }
 
+    /// Home, connections and history sit in the dock; usage and time open
+    /// from home's rows and lead back to it.
     enum Page: String, CaseIterable {
-        case overview = "대시보드", usage = "AI 사용량", time = "개발 시간", history = "기록"
+        case overview = "홈", connections = "연결", history = "기록", usage = "AI 사용량", time = "개발 시간"
 
-        static let primary: [Self] = [.overview, .usage, .time]
+        static let primary: [Self] = [.overview, .connections, .history]
         var label: String { rawValue }
         var position: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+        var isSecondary: Bool { !Self.primary.contains(self) }
         var symbol: String {
             switch self {
-            case .overview: "rectangle.grid.1x2"
+            case .overview: "house"
+            case .connections: "link"
+            case .history: "calendar"
             case .usage: "chart.bar"
             case .time: "clock"
-            case .history: "calendar"
             }
         }
     }
@@ -117,20 +121,25 @@ final class DashboardUIState: ObservableObject {
     @Published var selectedDay: String?
     @Published var showSettings = false
     private(set) var settingsDestination: SettingsDestination?
-    @Published var showConnections = false
+    /// The one period every figure on home follows.
+    @Published var period: DashboardPeriod = .week
+    /// The main window's page; the popover uses `page`.
+    @Published var windowPage: MainDashboardPage = .today
     // Display only: never mutates the project store, history or usage snapshot.
     // Safe by default when this release preview is shared or screen recorded.
-    @Published var hidePrivateDetails = true {
-        didSet {
-            if hidePrivateDetails {
-                pendingPreview?.cancel()
-                pendingPreview = nil
-                preparingAgent = nil
-                connectionPreview = nil
-                noticeTask?.cancel()
-                notice = nil
-            }
-        }
+    /// Display only: what names and paths show. Connection actions work either way.
+    @Published var hidePrivateDetails = true
+
+    /// The surface closed: details hide again, and a preview or notice from
+    /// before cannot appear when it reopens.
+    func surfaceClosed() {
+        hidePrivateDetails = true
+        pendingPreview?.cancel()
+        pendingPreview = nil
+        preparingAgent = nil
+        connectionPreview = nil
+        noticeTask?.cancel()
+        notice = nil
     }
     @Published var connectionPreview: ConnectionPreview?
     @Published private(set) var preparingAgent: String?
@@ -140,7 +149,7 @@ final class DashboardUIState: ObservableObject {
 
     @discardableResult
     func prepareConnection(agent: String, load: @escaping @MainActor () async throws -> ConnectionPreview) -> Task<Void, Never>? {
-        guard !hidePrivateDetails, pendingPreview == nil, connectionPreview == nil else { return nil }
+        guard pendingPreview == nil, connectionPreview == nil else { return nil }
         preparingAgent = agent
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -148,7 +157,7 @@ final class DashboardUIState: ObservableObject {
             do { result = .success(try await load()) }
             catch { result = .failure(error) }
             // Closing and reopening this same surface can already have started a new request.
-            guard !Task.isCancelled, let self, !self.hidePrivateDetails else { return }
+            guard !Task.isCancelled, let self else { return }
             self.pendingPreview = nil
             self.preparingAgent = nil
             switch result {
@@ -161,7 +170,6 @@ final class DashboardUIState: ObservableObject {
     }
 
     func showNotice(_ text: String) {
-        guard !hidePrivateDetails else { return }
         notice = text
         noticeTask?.cancel()
         noticeTask = Task { [weak self] in
@@ -174,8 +182,8 @@ final class DashboardUIState: ObservableObject {
 
     func openSettings(at destination: SettingsDestination? = nil) {
         settingsDestination = destination
-        showConnections = false
         showSettings = true
+        windowPage = .settings
     }
 
     /// Public menu and widget routes reveal their destination even when a
@@ -183,8 +191,13 @@ final class DashboardUIState: ObservableObject {
     func navigate(to destination: Page) {
         showSettings = false
         settingsDestination = nil
-        showConnections = false
         page = destination
+        switch destination {
+        case .connections: windowPage = .connections
+        case .history: windowPage = .history
+        case .overview: windowPage = .today
+        case .usage, .time: break
+        }
     }
 }
 
@@ -208,15 +221,16 @@ struct DashboardView: View {
             HStack(spacing: 0) {
                 LiveHeader(live: model.live, mascot: model.mascot,
                            agentLogCollectionEnabled: model.agentLogCollectionEnabled,
-                           hidePrivateDetails: ui.hidePrivateDetails, surface: surface)
+                           hidePrivateDetails: ui.hidePrivateDetails, surface: surface,
+                           health: model.health, lastCall: model.contextUse.lastCall)
                 PanelHeaderActions(surface: surface)
                     .padding(.trailing, 10)
                     .padding(.top, DashboardLayout.mascotTop - 6)
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            if ui.page == .history, !ui.showSettings {
-                historyBar.padding(.horizontal, 16).padding(.top, 4)
+            if ui.page.isSecondary, !ui.showSettings {
+                backBar.padding(.horizontal, 16).padding(.top, 4)
             }
 
             ZStack(alignment: .top) {
@@ -239,20 +253,10 @@ struct DashboardView: View {
         .frame(width: DashboardLayout.width, height: ui.panelHeight)
         .tint(Brand.accent)
         .background(SoftBackdrop())
-        .disabled(ui.showConnections)
-        .accessibilityHidden(ui.showConnections)
-        .overlay {
-            if ui.showConnections {
-                ConnectionSettingsOverlay()
-                    .transition(PanelMotion.page(reduced: reduced, forward: true))
-            }
-        }
         .animation(PanelMotion.response(reduced: reduced), value: ui.showSettings)
-        .animation(PanelMotion.navigation(reduced: reduced), value: ui.showConnections)
         .transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
         .onAppear { model.setHistoryVisible(ui.page == .history) }
         .onChange(of: ui.page) { _, page in
-            ui.showConnections = false
             model.setHistoryVisible(page == .history)
             loadSelectedHistoryDay()
         }
@@ -271,9 +275,9 @@ struct DashboardView: View {
         model.loadDetail(for: selectedDay)
     }
 
-    private var historyBar: some View {
+    private var backBar: some View {
         ZStack(alignment: .leading) {
-            Text(DashboardUIState.Page.history.label)
+            Text(ui.page.label)
                 .font(.system(size: 13, weight: .bold))
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
@@ -296,6 +300,16 @@ struct DashboardView: View {
         switch ui.page {
         case .overview:
             PopoverHome(workTime: workTime, compact: ui.panelHeight < 480, surface: surface)
+        case .connections:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    RuntimeCheckRow(compact: true)
+                    AgentsList(compact: true)
+                    LogCollectionToggle(compact: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+            }
         case .usage:
             PopoverUsageDetail()
         case .time:

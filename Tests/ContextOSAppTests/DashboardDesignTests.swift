@@ -328,6 +328,13 @@ struct DashboardDesignTests {
         model.todaySaved = 12_000
         model.queryCount = 2
         model.lastUpdated = Date(timeIntervalSince1970: fixtureTime)
+        let fixtureDay = TimeKeys.localDay(fixtureTime)
+        model.contextUse = ContextUse.make(rows: [
+            ToolCallDayRow(day: fixtureDay, project: "/fixture", tool: ToolCallCount.promptHook, totals: .init(calls: 12)),
+            ToolCallDayRow(day: fixtureDay, project: "/fixture", tool: "read_optimized",
+                           totals: .init(calls: 8, receiptSent: 5, incomplete: 1)),
+        ], clientRows: [ClientCallRow(day: fixtureDay, client: "Codex", calls: 8, lastCall: fixtureTime - 120)])
+        model.runtimeCheck = .matched(version: "2.1.0")
         ui.usageExpanded = true
         for scheme in [ColorScheme.dark, .light] {
             for page in DashboardUIState.Page.allCases {
@@ -423,7 +430,7 @@ struct DashboardDesignTests {
                 .init(name: "Claude Code", present: true, connection: .notConfigured(path: "/fixture/settings.json"))
             ]
             ui.showSettings = state == "settings"
-            ui.showConnections = state == "connections"
+            ui.page = state == "connections" ? .connections : .overview
             for scheme in [ColorScheme.dark, .light] {
                 let view = DashboardView(workTime: time).environmentObject(model).environmentObject(ui)
                     .environment(\.colorScheme, scheme)

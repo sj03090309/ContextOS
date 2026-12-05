@@ -12,6 +12,9 @@ struct LiveHeader: View {
     let agentLogCollectionEnabled: Bool
     var hidePrivateDetails = false
     var surface: DashboardSurface = .popover
+    /// ContextOS's own status leads; what the agent is doing follows.
+    var health: ContextHealth = .unknown
+    var lastCall: Date?
     @State private var expiredCompletion: Date?
     @State private var hidden = false
 
@@ -26,10 +29,10 @@ struct LiveHeader: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(statusColor)
+                            .fill(Self.healthColor(health))
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
-                        Text(phaseTitle)
+                        Text(health.title)
                             .font(.system(size: 13.5, weight: .bold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -45,14 +48,8 @@ struct LiveHeader: View {
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                     } else {
-                        let detail = detail(now: context.date)
-                        HStack(spacing: 4) {
-                            Text(detail.status).layoutPriority(1)
-                            if let project = detail.project {
-                                Text("·").accessibilityHidden(true)
-                                Text(project).truncationMode(.middle)
-                            }
-                        }
+                        Text(Self.headerDetail(live, enabled: agentLogCollectionEnabled,
+                                               lastCall: lastCall, now: context.date))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -81,10 +78,26 @@ struct LiveHeader: View {
         }
     }
 
-    private var statusColor: Color { Self.statusColor(live, enabled: agentLogCollectionEnabled) }
     private var phaseTitle: String { Self.phaseTitle(live, enabled: agentLogCollectionEnabled) }
-    private func detail(now: Date) -> (status: String, project: String?) {
-        Self.detail(live, enabled: agentLogCollectionEnabled, hidePrivateDetails: hidePrivateDetails, now: now)
+
+    /// What the agent is doing, when known, then when ContextOS was last called.
+    static func headerDetail(_ live: LiveStatus, enabled: Bool, lastCall: Date?, now: Date) -> String {
+        var parts: [String] = []
+        if enabled {
+            if live.snapshot.optimizing { parts.append("파일 최적화 호출 중") }
+            else if live.snapshot.planning { parts.append("ContextOS 도구 호출 중") }
+            else if live.phase != .unknown { parts.append(phaseTitle(live, enabled: true)) }
+        }
+        parts.append(lastCall.map { "마지막 호출 " + ago($0, now: now) } ?? "도구 호출 기록 없음")
+        return parts.joined(separator: " · ")
+    }
+
+    static func healthColor(_ health: ContextHealth) -> Color {
+        switch health {
+        case .active: return Brand.positiveDot
+        case .attention: return Brand.caution
+        case .idle, .unknown: return Color.secondary.opacity(0.55)
+        }
     }
 
     // The wording is shared with the main window's status banner.
@@ -309,10 +322,14 @@ struct CalendarCard: View {
             let tokens = model.tokensByDay[day] ?? 0
             let detail = model.dayDetails[day]
             let usage = tokens > 0 ? TokenEstimator.korean(tokens) + " 토큰" : "AI 기록 없음"
+            let use = model.contextUse.byDay[day]
+            let context = use.map { figures in
+                " · 힌트 \(figures.hints)→호출 \(figures.calls)" + (figures.incomplete > 0 ? " · 불완전 \(figures.incomplete)" : "")
+            } ?? ""
             detailContent(
                 title: Self.dayTitle(day),
                 facts: detail.map { $0.commits > 0 ? "커밋 \($0.commits)" : "커밋 없음" } ?? "…",
-                lead: usage,
+                lead: usage + context,
                 added: detail?.added ?? 0, deleted: detail?.deleted ?? 0,
                 action: "이날 로그") { BuildLogWindow.show(day: day) }
         } else {
@@ -700,26 +717,23 @@ struct ActivityList: View {
 
 // MARK: - AI connections
 
-/// Each row separates three distinct facts: tool presence, explicit MCP
-/// configuration, and locally readable usage. These must never be inferred
-/// from each other — an installed directory does not prove a connection, and
-/// an absent transcript is not zero usage.
+/// Each card keeps four facts apart: the MCP entry, the prompt hook, the last
+/// real tool call, and the week's calls. A configured entry is never taken as
+/// proof of use; only a recorded call is.
 struct AgentsList: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject var model: DashboardModel
     @EnvironmentObject var ui: DashboardUIState
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if ui.hidePrivateDetails {
-                Text("연결 설정을 변경하려면 개인 정보 표시를 켜 주세요.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
+        let managed = Self.ordered(model.agents.filter { ManagedAgent(rawValue: $0.name) != nil })
+        let detectedOnly = model.agents.filter { ManagedAgent(rawValue: $0.name) == nil }
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if let notice = ui.notice {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle")
-                    Text(ui.hidePrivateDetails ? "연결 안내가 있어요. 개인 정보 표시 후 내용을 확인할 수 있어요." : notice).lineLimit(2)
+                    Text(notice).lineLimit(3)
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
@@ -731,67 +745,24 @@ struct AgentsList: View {
             }
             if model.agents.isEmpty {
                 emptyState("찾은 AI 도구가 없어요.")
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: "clock.arrow.circlepath")
-                    if model.agentLogCollectionEnabled {
-                        Text("이 Mac의 로컬 기록 ")
-                            + Text(TokenEstimator.korean(model.aiTokens) + " 토큰").fontWeight(.semibold)
-                    } else {
-                        Text("AI 로컬 로그 집계 꺼짐")
-                    }
-                    Spacer()
+            }
+            ForEach(managed) { agent in
+                AgentCard(agent: agent, compact: compact)
+            }
+            if !detectedOnly.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("감지만 하는 도구").font(.system(size: compact ? 12 : 13, weight: .semibold))
+                    Text(detectedOnly.map(\.name).joined(separator: " · ") + " — 설치 확인됨, 자동 연결 미지원")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 2)
-                .help("Claude Code·Codex가 이 Mac에 남긴 기록 기준")
-                ForEach(Self.ordered(model.agents)) { agent in row(agent) }
+                .padding(compact ? 12 : 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
         .animation(PanelMotion.response(reduced: reduced), value: ui.notice)
-    }
-
-    private func row(_ agent: DetectedAgent) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                LogoBadge(subject: .agent(agent.name), side: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(agent.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    Text([agent.usage.summary, ui.hidePrivateDetails ? nil : agent.detail].compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                // The status never truncates; the name and usage give way first.
-                status(agent)
-                    .fixedSize()
-            }
-            if let path = agent.connection.configPath, !ui.hidePrivateDetails {
-                Text((path as NSString).abbreviatingWithTildeInPath)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            if ManagedAgent(rawValue: agent.name) != nil, !ui.hidePrivateDetails {
-                HStack(spacing: 12) {
-                    Button("연결 설정") { model.connect(agent: agent.name, in: ui) }
-                    if agent.connection.isConfigured {
-                        Button("해제") { model.disconnect(agent: agent.name, in: ui) }
-                    }
-                    Button("최근 백업 복구") { model.restoreSettings(agent: agent.name, in: ui) }
-                }
-                .font(.system(size: 10.5))
-                .buttonStyle(.plain)
-                .foregroundStyle(Brand.accent)
-                .disabled(model.connectionBusy || ui.preparingAgent != nil)
-            }
-        }
-        .dashboardCard(radius: 14, padding: 11)
     }
 
     /// Connected tools first, then the ones a click away, then the rest.
@@ -807,46 +778,220 @@ struct AgentsList: View {
             .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
             .map(\.element)
     }
+}
+
+/// What a managed agent's card says, decided without a view so it can be tested.
+enum AgentCardStatus: Equatable {
+    case notConnected
+    case inUse
+    case calledRecently(Date)
+    case quiet
+
+    static func of(configured: Bool, lastCall: Date?, now: Date = Date()) -> AgentCardStatus {
+        guard configured else { return .notConnected }
+        guard let lastCall else { return .quiet }
+        let age = now.timeIntervalSince(lastCall)
+        if age < ContextHealth.activeWindow { return .inUse }
+        return age < 7 * 86_400 ? .calledRecently(lastCall) : .quiet
+    }
+
+    func label(now: Date = Date()) -> String {
+        switch self {
+        case .notConnected: return "연결 안 됨"
+        case .inUse: return "사용 중"
+        case .calledRecently(let date): return "마지막 호출 " + LiveHeader.ago(date, now: now)
+        case .quiet: return "설정됐지만 7일간 호출 없음"
+        }
+    }
+}
+
+private struct AgentCard: View {
+    @EnvironmentObject var model: DashboardModel
+    @EnvironmentObject var ui: DashboardUIState
+    let agent: DetectedAgent
+    let compact: Bool
+
+    var body: some View {
+        let client = model.contextUse.clients[agent.name]
+        let status = AgentCardStatus.of(configured: agent.connection.isConfigured, lastCall: client?.lastCall)
+        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+            HStack(spacing: 10) {
+                LogoBadge(subject: .agent(agent.name), side: compact ? 28 : 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(agent.name).font(.system(size: compact ? 13.5 : 16, weight: .semibold)).lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: compact ? 10.5 : 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 6)
+                badge(status).fixedSize()
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top),
+                                     count: compact ? 2 : 4), alignment: .leading, spacing: 6) {
+                fact("MCP 서버", agent.connection.isConfigured ? "✓ 설정됨" : "설정 안 됨",
+                     tone: agent.connection.isConfigured ? .good : .plain)
+                hookFact
+                fact("마지막 도구 호출", lastCallText(client),
+                     tone: status == .quiet ? .warn : .plain)
+                fact("7일 호출", "\((client?.week ?? 0).formatted())회")
+            }
+            actions
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous))
+    }
+
+    private var subtitle: String {
+        if ui.hidePrivateDetails { return agent.usage.summary }
+        guard let path = agent.connection.configPath else { return agent.usage.summary }
+        return (path as NSString).abbreviatingWithTildeInPath
+    }
 
     @ViewBuilder
-    private func status(_ agent: DetectedAgent) -> some View {
-        switch agent.connection {
-        case .configured:
-            Label("MCP 설정됨", systemImage: "checkmark")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Brand.positive)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Brand.positiveDot.opacity(0.13), in: Capsule())
-        case .notConfigured:
-            if ManagedAgent(rawValue: agent.name) == nil {
-                Text("수동 설정 필요").font(.system(size: 11)).foregroundStyle(.secondary)
-            } else if ui.preparingAgent == agent.name {
-                ProgressView().controlSize(.small)
+    private var hookFact: some View {
+        switch agent.promptHook {
+        case .some(true):
+            fact("프롬프트 훅", "✓ 등록됨 · 오늘 힌트 \(model.contextUse.today.hints)회", tone: .good)
+        case .some(false):
+            fact("프롬프트 훅", "등록 안 됨", tone: agent.connection.isConfigured ? .warn : .plain)
+        case .none:
+            fact("프롬프트 훅", "지침 파일로 안내")
+        }
+    }
+
+    private func lastCallText(_ client: ContextUse.Client?) -> String {
+        guard let last = client?.lastCall else { return "기록 없음" }
+        let today = client?.today ?? 0
+        return LiveHeader.ago(last) + (today > 0 ? " · 오늘 \(today)회" : "")
+    }
+
+    private enum Tone { case plain, good, warn }
+
+    private func fact(_ title: String, _ value: String, tone: Tone = .plain) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: compact ? 11.5 : 12.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(tone == .good ? Brand.positive : tone == .warn ? Brand.caution : Color.primary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Brand.soft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func badge(_ status: AgentCardStatus) -> some View {
+        let (fill, text): (Color, Color) = switch status {
+        case .inUse: (Brand.positiveDot.opacity(0.14), Brand.positive)
+        case .quiet: (Brand.caution.opacity(0.14), Brand.caution)
+        case .notConnected, .calledRecently: (Color.primary.opacity(0.07), Color.secondary)
+        }
+        Text(status.label())
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(text)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(fill, in: Capsule())
+    }
+
+    private var actions: some View {
+        let busy = model.connectionBusy || ui.preparingAgent != nil
+        return HStack(spacing: 8) {
+            if ui.preparingAgent == agent.name { ProgressView().controlSize(.small) }
+            if agent.connection.isConfigured {
+                actionButton("연결 설정 미리보기") { model.connect(agent: agent.name, in: ui) }
+                actionButton("해제") { model.disconnect(agent: agent.name, in: ui) }
             } else {
                 Button { model.connect(agent: agent.name, in: ui) } label: {
                     Label("연결하기", systemImage: "link")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Brand.onAccent)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
                         .background(Brand.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PanelPressStyle())
-                .disabled(ui.hidePrivateDetails || model.connectionBusy || ui.preparingAgent != nil)
-                .help(ui.hidePrivateDetails
-                      ? "개인 정보 표시를 켠 뒤 연결 설정을 확인하세요"
-                      : "\(agent.name) 설정에 ContextOS MCP 서버를 등록해요")
+                .help("\(agent.name) 설정에 ContextOS MCP 서버를 등록해요. 적용 전에 바뀌는 내용을 보여줘요.")
             }
-        case .unsupported:
-            Text("연동 미지원")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Color.primary.opacity(0.07), in: Capsule())
+            actionButton("최근 백업 복구") { model.restoreSettings(agent: agent.name, in: ui) }
         }
+        .disabled(busy)
+    }
+
+    private func actionButton(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .padding(.horizontal, 11)
+                .frame(height: 28)
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.15)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelPressStyle())
+        .foregroundStyle(Brand.accent)
+    }
+}
+
+/// Whether this app's CLI and MCP are the same version, with a way to re-run
+/// the check. Only this installation's binaries are inspected.
+struct RuntimeCheckRow: View {
+    @EnvironmentObject var model: DashboardModel
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: compact ? 11.5 : 13))
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button("진단 다시 실행") { model.checkRuntime() }
+                .font(.system(size: 11.5))
+                .controlSize(.small)
+        }
+        .padding(.horizontal, compact ? 12 : 16).padding(.vertical, compact ? 9 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var color: Color {
+        switch model.runtimeCheck {
+        case .matched: return Brand.positiveDot
+        case .mismatched: return Brand.caution
+        case .unknown: return Color.secondary.opacity(0.55)
+        }
+    }
+
+    private var text: String {
+        switch model.runtimeCheck {
+        case .matched(let version): return "CLI·MCP 버전 일치 · \(version)"
+        case .mismatched: return "CLI·MCP 버전을 확인하지 못했어요 · 앱 전체를 같은 위치에 다시 설치해 주세요"
+        case .unknown: return "CLI·MCP 버전 확인 중"
+        }
+    }
+}
+
+/// The local log reading switch, with what turning it on means.
+struct LogCollectionToggle: View {
+    @ObservedObject private var settings = AppSettings.shared
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("AI 로컬 로그 집계", isOn: $settings.agentLogsEnabled)
+                .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+            Text("Codex·Claude Code 세션 파일에는 대화와 도구 출력이 들어 있을 수 있어요. 끄면 새 기록을 읽지 않고 기존 집계는 보존해요.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
