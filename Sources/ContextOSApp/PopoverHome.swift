@@ -276,7 +276,7 @@ struct PanelDock: View {
         (.overview, "홈", "house.fill"), (.usage, "사용량", "chart.bar.fill"), (.time, "시간", "clock.fill")]
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             ForEach(Self.items, id: \.page) { item in
                 // History is reached from home, so it keeps home selected.
                 let selected = !ui.showSettings && (ui.page == item.page || (item.page == .overview && ui.page == .history))
@@ -286,11 +286,12 @@ struct PanelDock: View {
             tab("설정", "gearshape.fill", selected: ui.showSettings, label: "설정") { ui.openSettings() }
                 .keyboardShortcut(",", modifiers: .command)
         }
-        .padding(5)
-        .glassPanel(radius: 24)
-        .padding(.horizontal, 14)
+        .padding(GlassDock.inset)
+        .glassCapsule()
+        // The same margin on the sides and below, so the dock floats evenly.
+        .padding(.horizontal, 12)
         .padding(.top, 4)
-        .padding(.bottom, 10)
+        .padding(.bottom, 12)
         .background {
             if !ui.hidePrivateDetails {
                 Button("빌드 로그") { BuildLogWindow.show() }
@@ -314,21 +315,20 @@ struct PanelDock: View {
     private func tab(_ title: String, _ symbol: String, selected: Bool, label: String,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: symbol).font(.system(size: 14, weight: .medium)).accessibilityHidden(true)
-                Text(title).font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                    .frame(height: 17).accessibilityHidden(true)
+                Text(title).font(.system(size: 10, weight: selected ? .semibold : .medium))
             }
             // Secondary text fades into the glass; keep inactive tabs readable.
             .foregroundStyle(selected ? Brand.accent : Color.primary.opacity(0.72))
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .frame(maxWidth: .infinity, minHeight: GlassDock.stackedTab)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 19, style: .continuous)
-                        .fill(Brand.surface)
-                        .matchedGeometryEffect(id: "dock-highlight", in: highlight)
+                    DockSelection().matchedGeometryEffect(id: "dock-highlight", in: highlight)
                 }
             }
-            .contentShape(Rectangle())
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(PanelPressStyle())
         .accessibilityLabel(label)
