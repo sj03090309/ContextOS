@@ -36,75 +36,36 @@ struct MainDashboardView: View {
     let workTime: WorkTimeController
     @ObservedObject var settings = AppSettings.shared
     @State private var page: MainDashboardPage = .today
-    @Namespace private var sidebarHighlight
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var usage: WidgetUsageSnapshot { model.concurrentUsage.widget }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar.padding([.leading, .vertical], 10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    switch page {
-                    case .today:
-                        TodayDashboard(workTime: workTime) { page = .connections }
-                    case .history: history
-                    case .connections: connections
-                    }
-                }.frame(maxWidth: 800, alignment: .leading)
-                    .padding(.horizontal, 32).padding(.vertical, 28)
-                    .frame(maxWidth: .infinity)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                switch page {
+                case .today:
+                    TodayDashboard(workTime: workTime) { page = .connections }
+                case .history: history
+                case .connections: connections
+                }
+            }.frame(maxWidth: 800, alignment: .leading)
+                .padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 20)
+                .frame(maxWidth: .infinity)
         }
-        .background(SoftBackdrop())
+        // Content scrolls beneath the glass rather than stopping above it.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MainDashboardDock(page: $page).padding(.top, 8).padding(.bottom, 18)
+        }
+        .background(SoftBackdrop().ignoresSafeArea())
         .tint(Brand.accent)
         .sheet(item: $ui.connectionPreview) { preview in
             ConnectionPreviewSheet(preview: preview).environmentObject(model).environmentObject(ui)
         }
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 9) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable().frame(width: 22, height: 22).accessibilityHidden(true)
-                Text("ContextOS").font(.headline)
-            }.padding(.horizontal, 9).padding(.bottom, 18)
-            ForEach(MainDashboardPage.allCases, id: \.self) { item in
-                Button {
-                    page = item
-                } label: {
-                    Label(item.rawValue, systemImage: item.icon)
-                        .font(.system(size: 13, weight: page == item ? .semibold : .medium))
-                        .foregroundStyle(page == item ? Brand.accent : Color.primary.opacity(0.72))
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .background {
-                            if page == item {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Brand.surface)
-                                    .matchedGeometryEffect(id: "sidebar-highlight", in: sidebarHighlight)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }.buttonStyle(PanelPressStyle())
-                    .accessibilityAddTraits(page == item ? [.isSelected] : [])
-            }
-            Spacer()
-            Label("이 Mac의 기록", systemImage: "internaldrive")
-                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 9)
-        }
-        // Only the highlight springs; the page itself switches at once.
-        .animation(PanelMotion.rubber(reduced: reduced), value: page)
-        .padding(.horizontal, 10).padding(.vertical, 16)
-        .frame(width: 158)
-        .frame(maxHeight: .infinity)
-        .glassPanel(radius: 22)
-    }
-
     private var header: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(page.rawValue)
                     .font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
@@ -115,20 +76,11 @@ struct MainDashboardView: View {
                 }
             }
             Spacer(minLength: 16)
-            if page == .today {
-                if let updated = model.lastUpdated {
-                    TimelineView(.periodic(from: .now, by: 30)) { _ in
-                        Text(LiveHeader.ago(updated) + " 갱신").font(.caption).foregroundStyle(.secondary)
-                    }
+            if page == .today, let updated = model.lastUpdated {
+                TimelineView(.periodic(from: .now, by: 30)) { _ in
+                    Label("이 Mac의 기록 · " + LiveHeader.ago(updated) + " 갱신", systemImage: "internaldrive")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                // This window hides project names and requests until asked.
-                Button { ui.hidePrivateDetails.toggle() } label: {
-                    Label(ui.hidePrivateDetails ? "이름 표시" : "이름 숨기기",
-                          systemImage: ui.hidePrivateDetails ? "eye" : "eye.slash")
-                }
-            }
-            if page != .connections {
-                Button(action: model.refresh) { Label("새로고침", systemImage: "arrow.clockwise") }
             }
         }
     }
@@ -169,5 +121,102 @@ struct MainDashboardView: View {
             Text("연결 설정이 보인다는 것만으로 AI 도구가 MCP를 실제 호출했다고 판단하지 않습니다.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// The window's floating chrome: page tabs in one glass capsule, and the two
+/// actions that act on the whole window as separate glass buttons beside it.
+private struct MainDashboardDock: View {
+    @EnvironmentObject private var model: DashboardModel
+    @EnvironmentObject private var ui: DashboardUIState
+    @Binding var page: MainDashboardPage
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Namespace private var highlight
+    @State private var refreshTurn = 0.0
+
+    var body: some View {
+        GlassCluster {
+            HStack(spacing: GlassDock.gap) {
+                tabs
+                privacy
+                refresh
+            }
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(MainDashboardPage.allCases, id: \.self) { item in
+                let selected = page == item
+                Button { page = item } label: {
+                    Label(item.rawValue, systemImage: item.icon)
+                        .symbolVariant(selected ? .fill : .none)
+                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        // Secondary text fades into the glass; keep inactive tabs readable.
+                        .foregroundStyle(selected ? Brand.accent : Color.primary.opacity(0.72))
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: GlassDock.inlineTab)
+                        .background {
+                            if selected {
+                                DockSelection().matchedGeometryEffect(id: "window-dock-highlight", in: highlight)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(PanelPressStyle())
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        // Only the highlight springs; the page itself switches at once.
+        .animation(PanelMotion.rubber(reduced: reduced), value: page)
+        .padding(GlassDock.inset)
+        .glassCapsule()
+    }
+
+    /// Display only: hides project names, paths and requests in this window.
+    private var privacy: some View {
+        let hidden = ui.hidePrivateDetails
+        return DockCircleButton(symbol: hidden ? "eye.slash" : "eye",
+                                help: hidden ? "개인 정보 표시" : "개인 정보 숨기기",
+                                tint: hidden ? Color.primary.opacity(0.72) : Brand.accent) {
+            ui.hidePrivateDetails.toggle()
+        }
+        .accessibilityValue(hidden ? "숨김" : "표시 중")
+    }
+
+    /// Rereads the local AI logs and project records; nothing is fetched remotely.
+    private var refresh: some View {
+        DockCircleButton(symbol: "arrow.clockwise", help: "로컬 기록 다시 읽기 (⌘R)",
+                         tint: Color.primary.opacity(0.72), rotation: .degrees(refreshTurn)) {
+            refreshTurn += 360
+            model.refresh()
+        }
+        .keyboardShortcut("r", modifiers: .command)
+    }
+}
+
+private struct DockCircleButton: View {
+    let symbol: String
+    let help: String
+    let tint: Color
+    var rotation: Angle = .zero
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tint)
+                .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                .rotationEffect(reduced ? .zero : rotation)
+                .animation(reduced ? nil : .easeOut(duration: 0.32), value: rotation)
+                .frame(width: GlassDock.inlineHeight, height: GlassDock.inlineHeight)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PanelPressStyle())
+        .glassCircle()
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
