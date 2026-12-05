@@ -16,14 +16,62 @@ public struct ToolCallCount: Sendable, Equatable {
     public var receiptMatched: Bool
     /// Bodies elided in this call because that history already held them.
     public var bodiesElided: Int
+    /// The answer was marked incomplete: required code was left out for the
+    /// budget or a dependency could not be resolved.
+    public var incomplete: Bool
+    /// Which agent made the call, as `agentLabel(forClient:)` names it. Nil for
+    /// the prompt hook, which is not a tool call.
+    public var client: String?
 
     public init(tool: String, project: String, receiptSent: Bool = false,
-                receiptMatched: Bool = false, bodiesElided: Int = 0) {
+                receiptMatched: Bool = false, bodiesElided: Int = 0,
+                incomplete: Bool = false, client: String? = nil) {
         self.tool = tool
         self.project = project
         self.receiptSent = receiptSent
         self.receiptMatched = receiptMatched
         self.bodiesElided = bodiesElided
+        self.incomplete = incomplete
+        self.client = client
+    }
+
+    /// The agent behind an MCP `clientInfo.name`. Unknown or missing names are
+    /// grouped as "기타" rather than guessed.
+    public static func agentLabel(forClient name: String?) -> String {
+        let lowered = (name ?? "").lowercased()
+        if lowered.contains("claude") { return "Claude Code" }
+        if lowered.contains("codex") { return "Codex" }
+        return "기타"
+    }
+}
+
+/// One stored counter row: a local day, a project and a tool.
+public struct ToolCallDayRow: Sendable, Equatable {
+    public var day: String
+    public var project: String
+    public var tool: String
+    public var totals: ToolCallTotals
+
+    public init(day: String, project: String, tool: String, totals: ToolCallTotals) {
+        self.day = day
+        self.project = project
+        self.tool = tool
+        self.totals = totals
+    }
+}
+
+/// Real tool calls one agent made on one local day, and the last one's time.
+public struct ClientCallRow: Sendable, Equatable {
+    public var day: String
+    public var client: String
+    public var calls: Int
+    public var lastCall: Double
+
+    public init(day: String, client: String, calls: Int, lastCall: Double) {
+        self.day = day
+        self.client = client
+        self.calls = calls
+        self.lastCall = lastCall
     }
 }
 
@@ -33,12 +81,22 @@ public struct ToolCallTotals: Sendable, Equatable {
     public var receiptSent: Int
     public var receiptMatched: Int
     public var bodiesElided: Int
+    /// Calls whose answer was marked incomplete.
+    public var incomplete: Int
 
-    public init(calls: Int = 0, receiptSent: Int = 0, receiptMatched: Int = 0, bodiesElided: Int = 0) {
+    public init(calls: Int = 0, receiptSent: Int = 0, receiptMatched: Int = 0, bodiesElided: Int = 0,
+                incomplete: Int = 0) {
         self.calls = calls
         self.receiptSent = receiptSent
         self.receiptMatched = receiptMatched
         self.bodiesElided = bodiesElided
+        self.incomplete = incomplete
+    }
+
+    public static func + (left: Self, right: Self) -> Self {
+        Self(calls: left.calls + right.calls, receiptSent: left.receiptSent + right.receiptSent,
+             receiptMatched: left.receiptMatched + right.receiptMatched,
+             bodiesElided: left.bodiesElided + right.bodiesElided, incomplete: left.incomplete + right.incomplete)
     }
 }
 

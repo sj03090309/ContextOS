@@ -13,16 +13,20 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
     /// What this computer can read from the agent's durable local records.
     /// A missing local record is deliberately not displayed as zero tokens.
     public var usage: LocalUsageStatus
+    /// Whether the agent's prompt hook runs ContextOS. Nil where the agent has
+    /// no such hook (Codex reads its instructions file instead).
+    public var promptHook: Bool?
     public var id: String { name }
 
     public init(name: String, present: Bool, detail: String? = nil,
                 connection: ContextOSConnectionStatus = .unsupported,
-                usage: LocalUsageStatus = .unavailable) {
+                usage: LocalUsageStatus = .unavailable, promptHook: Bool? = nil) {
         self.name = name
         self.present = present
         self.detail = detail
         self.connection = connection
         self.usage = usage
+        self.promptHook = promptHook
     }
 }
 
@@ -106,7 +110,9 @@ public enum AgentDetector {
                 name: "Claude Code", present: true,
                 detail: projects.map { "프로젝트 \($0)개" },
                 connection: mcpStatus(in: config),
-                usage: transcriptUsage(agent: "Claude Code", snapshot: usage)
+                usage: transcriptUsage(agent: "Claude Code", snapshot: usage),
+                promptHook: (try? Data(contentsOf: home.appendingPathComponent(".claude/settings.json")))
+                    .map(ConnectionManager.registersPromptHook(settings:)) ?? false
             ))
         }
 

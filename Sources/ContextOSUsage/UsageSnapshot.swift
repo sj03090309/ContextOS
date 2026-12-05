@@ -204,8 +204,11 @@ public struct WeekUsage: Sendable, Equatable {
     public var agentDays: [Date: [String: Int64]]
     /// project folder name → provider → tokens
     public var projects: [String: [String: Int64]]
-    public init(agentDays: [Date: [String: Int64]] = [:], projects: [String: [String: Int64]] = [:]) {
-        self.agentDays = agentDays; self.projects = projects
+    /// provider and model → tokens over the same seven days
+    public var models: [UsageModelKey: Int64]
+    public init(agentDays: [Date: [String: Int64]] = [:], projects: [String: [String: Int64]] = [:],
+                models: [UsageModelKey: Int64] = [:]) {
+        self.agentDays = agentDays; self.projects = projects; self.models = models
     }
 }
 

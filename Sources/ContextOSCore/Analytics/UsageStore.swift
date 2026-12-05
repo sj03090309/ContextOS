@@ -11,6 +11,9 @@ public struct UsageEvent: Sendable, Equatable {
     public var fullTokens: Int
     public var contextScore: Int
     public var fileCount: Int
+    /// Required pieces the answer left out and said so ("불완전"); zero for a
+    /// complete answer. Nil for events recorded before this was counted.
+    public var omitted: Int?
 
     public init(
         timestamp: Double = Date().timeIntervalSince1970,
@@ -19,7 +22,8 @@ public struct UsageEvent: Sendable, Equatable {
         selectedTokens: Int,
         fullTokens: Int,
         contextScore: Int,
-        fileCount: Int
+        fileCount: Int,
+        omitted: Int? = nil
     ) {
         self.timestamp = timestamp
         self.project = project
@@ -28,6 +32,7 @@ public struct UsageEvent: Sendable, Equatable {
         self.fullTokens = fullTokens
         self.contextScore = contextScore
         self.fileCount = fileCount
+        self.omitted = omitted
     }
 
     public var savedTokens: Int { max(0, fullTokens - selectedTokens) }
@@ -274,6 +279,38 @@ public final class UsageStore {
             PRIMARY KEY (day, project, tool)
         );
         """)
+        // Which agent called and when it last did, per local day. Kept apart
+        // from the project/tool counters so their key does not change.
+        try exec("""
+        CREATE TABLE IF NOT EXISTS client_calls_daily (
+            day     TEXT NOT NULL,
+            client  TEXT NOT NULL,
+            calls   INTEGER NOT NULL DEFAULT 0,
+            last_ts REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, client)
+        );
+        """)
+        // Columns added after release. Older writers leave them at zero.
+        try addColumnIfMissing(table: "tool_calls_daily", column: "incomplete", definition: "INTEGER NOT NULL DEFAULT 0")
+        // Nullable: rows from before it existed stay unknown, not "complete".
+        try addColumnIfMissing(table: "usage", column: "omitted", definition: "INTEGER")
+    }
+
+    /// Another process can add the same column between the check and the
+    /// change; its duplicate-column error means the column is there.
+    private func addColumnIfMissing(table: String, column: String, definition: String) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK else {
+            throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+        }
+        var present = false
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = sqlite3_column_text(stmt, 1), String(cString: name) == column { present = true }
+        }
+        sqlite3_finalize(stmt)
+        guard !present else { return }
+        do { try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);") }
+        catch IndexStoreError.step(let message) where message.contains("duplicate column") { return }
     }
 
     deinit { sqlite3_close(db) }
@@ -317,8 +354,8 @@ public final class UsageStore {
     public func record(_ event: UsageEvent) throws {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
-        INSERT INTO usage (ts, project, query, selected, full, score, files)
-        VALUES (?, ?, ?, ?, ?, ?, ?);
+        INSERT INTO usage (ts, project, query, selected, full, score, files, omitted)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
         """, -1, &stmt, nil) == SQLITE_OK else {
             throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
         }
@@ -330,6 +367,8 @@ public final class UsageStore {
         sqlite3_bind_int64(stmt, 5, Int64(event.fullTokens))
         sqlite3_bind_int64(stmt, 6, Int64(event.contextScore))
         sqlite3_bind_int64(stmt, 7, Int64(event.fileCount))
+        if let omitted = event.omitted { sqlite3_bind_int64(stmt, 8, Int64(max(0, omitted))) }
+        else { sqlite3_bind_null(stmt, 8) }
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
         }
@@ -416,7 +455,7 @@ public final class UsageStore {
     public func checkedRecentEvents(limit: Int = 8) throws -> [UsageEvent] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
-        SELECT ts, project, query, selected, full, score, files
+        SELECT ts, project, query, selected, full, score, files, omitted
         FROM usage ORDER BY ts DESC LIMIT \(limit);
         """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
@@ -429,7 +468,8 @@ public final class UsageStore {
                 selectedTokens: Int(sqlite3_column_int64(stmt, 3)),
                 fullTokens: Int(sqlite3_column_int64(stmt, 4)),
                 contextScore: Int(sqlite3_column_int64(stmt, 5)),
-                fileCount: Int(sqlite3_column_int64(stmt, 6))
+                fileCount: Int(sqlite3_column_int64(stmt, 6)),
+                omitted: sqlite3_column_type(stmt, 7) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, 7))
             ))
         }
         return events
@@ -701,13 +741,14 @@ public final class UsageStore {
         do {
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, """
-            INSERT INTO tool_calls_daily (day, project, tool, calls, receipt_sent, receipt_matched, bodies_elided)
-            VALUES (?, ?, ?, 1, ?, ?, ?)
+            INSERT INTO tool_calls_daily (day, project, tool, calls, receipt_sent, receipt_matched, bodies_elided, incomplete)
+            VALUES (?, ?, ?, 1, ?, ?, ?, ?)
             ON CONFLICT(day, project, tool) DO UPDATE SET
                 calls = calls + 1,
                 receipt_sent = receipt_sent + excluded.receipt_sent,
                 receipt_matched = receipt_matched + excluded.receipt_matched,
-                bodies_elided = bodies_elided + excluded.bodies_elided;
+                bodies_elided = bodies_elided + excluded.bodies_elided,
+                incomplete = incomplete + excluded.incomplete;
             """, -1, &stmt, nil) == SQLITE_OK else {
                 throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
             }
@@ -718,8 +759,26 @@ public final class UsageStore {
             sqlite3_bind_int64(stmt, 4, call.receiptSent ? 1 : 0)
             sqlite3_bind_int64(stmt, 5, call.receiptMatched ? 1 : 0)
             sqlite3_bind_int64(stmt, 6, Int64(max(0, call.bodiesElided)))
+            sqlite3_bind_int64(stmt, 7, call.incomplete ? 1 : 0)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+            }
+            if let client = call.client, call.tool != ToolCallCount.promptHook {
+                var clientStmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, """
+                INSERT INTO client_calls_daily (day, client, calls, last_ts) VALUES (?, ?, 1, ?)
+                ON CONFLICT(day, client) DO UPDATE SET
+                    calls = calls + 1, last_ts = MAX(last_ts, excluded.last_ts);
+                """, -1, &clientStmt, nil) == SQLITE_OK else {
+                    throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+                }
+                defer { sqlite3_finalize(clientStmt) }
+                bindText(clientStmt, 1, day)
+                bindText(clientStmt, 2, client)
+                sqlite3_bind_double(clientStmt, 3, timestamp)
+                guard sqlite3_step(clientStmt) == SQLITE_DONE else {
+                    throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+                }
             }
             // Day keys are zero-padded, so lexical ordering is chronological and
             // this is a primary-key range delete that normally removes nothing.
@@ -734,6 +793,17 @@ public final class UsageStore {
             guard sqlite3_step(prune) == SQLITE_DONE else {
                 throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
             }
+            var pruneClients: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "DELETE FROM client_calls_daily WHERE day <= date(?, '-' || ? || ' days');",
+                                     -1, &pruneClients, nil) == SQLITE_OK else {
+                throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(pruneClients) }
+            bindText(pruneClients, 1, day)
+            sqlite3_bind_int64(pruneClients, 2, Int64(Self.toolCallRetentionDays))
+            guard sqlite3_step(pruneClients) == SQLITE_DONE else {
+                throw IndexStoreError.step(String(cString: sqlite3_errmsg(db)))
+            }
             try exec("COMMIT;")
         } catch {
             try? exec("ROLLBACK;")
@@ -746,7 +816,7 @@ public final class UsageStore {
     public func toolCallTotals(since day: String) throws -> [String: ToolCallTotals] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
-        SELECT tool, SUM(calls), SUM(receipt_sent), SUM(receipt_matched), SUM(bodies_elided)
+        SELECT tool, SUM(calls), SUM(receipt_sent), SUM(receipt_matched), SUM(bodies_elided), SUM(incomplete)
         FROM tool_calls_daily WHERE day >= ? GROUP BY tool;
         """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
@@ -757,9 +827,53 @@ public final class UsageStore {
                 calls: Int(sqlite3_column_int64(stmt, 1)),
                 receiptSent: Int(sqlite3_column_int64(stmt, 2)),
                 receiptMatched: Int(sqlite3_column_int64(stmt, 3)),
-                bodiesElided: Int(sqlite3_column_int64(stmt, 4)))
+                bodiesElided: Int(sqlite3_column_int64(stmt, 4)),
+                incomplete: Int(sqlite3_column_int64(stmt, 5)))
         }
         return out
+    }
+
+    /// Every counter row on or after `day`, for views that group by day or
+    /// project themselves. Rows are per day, project and tool, never per call.
+    public func toolCallRows(since day: String) throws -> [ToolCallDayRow] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, """
+        SELECT day, project, tool, calls, receipt_sent, receipt_matched, bodies_elided, incomplete
+        FROM tool_calls_daily WHERE day >= ? ORDER BY day;
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, day)
+        var rows: [ToolCallDayRow] = []
+        while try checkedRow(stmt) {
+            rows.append(ToolCallDayRow(
+                day: String(cString: sqlite3_column_text(stmt, 0)),
+                project: String(cString: sqlite3_column_text(stmt, 1)),
+                tool: String(cString: sqlite3_column_text(stmt, 2)),
+                totals: ToolCallTotals(calls: Int(sqlite3_column_int64(stmt, 3)),
+                                       receiptSent: Int(sqlite3_column_int64(stmt, 4)),
+                                       receiptMatched: Int(sqlite3_column_int64(stmt, 5)),
+                                       bodiesElided: Int(sqlite3_column_int64(stmt, 6)),
+                                       incomplete: Int(sqlite3_column_int64(stmt, 7)))))
+        }
+        return rows
+    }
+
+    /// Per-agent call counts and last call times on or after `day`.
+    public func clientCallRows(since day: String) throws -> [ClientCallRow] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, """
+        SELECT day, client, calls, last_ts FROM client_calls_daily WHERE day >= ? ORDER BY day;
+        """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, day)
+        var rows: [ClientCallRow] = []
+        while try checkedRow(stmt) {
+            rows.append(ClientCallRow(day: String(cString: sqlite3_column_text(stmt, 0)),
+                                      client: String(cString: sqlite3_column_text(stmt, 1)),
+                                      calls: Int(sqlite3_column_int64(stmt, 2)),
+                                      lastCall: sqlite3_column_double(stmt, 3)))
+        }
+        return rows
     }
 
     // MARK: - Helpers

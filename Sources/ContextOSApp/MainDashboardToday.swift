@@ -97,6 +97,14 @@ enum TodayDashboardData {
         return "어제 전체보다 \(abs(rounded))% \(rounded > 0 ? "많아요" : "적어요")"
     }
 
+    /// Every model's tokens for the period, largest first.
+    static func models(_ snapshot: ConcurrentUsageSnapshot, period: DashboardPeriod) -> [TodayModelUsage] {
+        guard period == .week else { return snapshot.todayModels }
+        return TodayModelUsage.ordered(snapshot.week.models.map {
+            TodayModelUsage(provider: $0.key.provider, model: $0.key.model, tokens: $0.value)
+        })
+    }
+
     /// Nothing has ever been recorded here. A snapshot still loading is not this.
     static func isFirstRun(collection: Bool, fresh: Bool, snapshot: WidgetUsageSnapshot,
                            savingsKnown: Bool, optimizations: Int) -> Bool {
@@ -108,50 +116,38 @@ enum TodayDashboardData {
 }
 
 struct TodayDashboard: View {
-    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var model: DashboardModel
     @EnvironmentObject private var ui: DashboardUIState
     @ObservedObject private var settings = AppSettings.shared
     let workTime: WorkTimeController
-    let openConnections: () -> Void
     @State private var showCollection = false
-    @State private var showAllRecent = false
 
     private var usage: WidgetUsageSnapshot { model.concurrentUsage.widget }
     private var collecting: Bool { model.agentLogCollectionEnabled }
     private var fresh: Bool { collecting && model.hasFreshConcurrentUsage() && !usage.isSample && !usage.providers.isEmpty }
     /// A cold read after launch fills the totals in over several refreshes.
     private var reading: Bool { usage.providers.contains { $0.isCollecting == true } }
-    private var hasOptimizations: Bool { model.savingsDisplayAvailable && model.queryCount > 0 }
+    private var figures: ContextUse.Figures { model.contextUse.figures(ui.period) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             if TodayDashboardData.isFirstRun(collection: collecting, fresh: model.hasFreshConcurrentUsage(), snapshot: usage,
-                                             savingsKnown: model.savingsDisplayAvailable, optimizations: model.queryCount) {
+                                             savingsKnown: model.savingsDisplayAvailable, optimizations: model.queryCount)
+                && model.contextUse.week.isEmpty {
                 firstRun
             } else {
-                TodayStatusBanner(live: model.live, mascot: settings, sessions: model.concurrentUsage.sessions,
-                                  collecting: collecting, hidePrivateDetails: ui.hidePrivateDetails)
-                    .panelEntrance(0)
-                usageCard.panelEntrance(1)
-                if !collecting {
-                    enableLogsCard
-                } else if !fresh {
-                    card { Text("최신 집계를 확인하고 있어요.").foregroundStyle(.secondary) }
-                } else {
-                    TodayWeekChart(days: TodayDashboardData.week(model.concurrentUsage), reading: reading)
-                        .panelEntrance(2)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 10) {
-                            projectsCard.frame(minWidth: 260)
-                            modelsCard.frame(minWidth: 260)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        VStack(spacing: 10) { projectsCard; modelsCard }
+                TodayStatusBanner(period: $ui.period).panelEntrance(0)
+                funnel.panelEntrance(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        recentCard.frame(minWidth: 420).layoutPriority(1)
+                        indexCard.frame(minWidth: 300, maxWidth: 380)
                     }
-                    .panelEntrance(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 10) { recentCard; indexCard }
                 }
-                recentCard.panelEntrance(4)
+                .panelEntrance(2)
+                reference.panelEntrance(3)
             }
         }
     }
@@ -162,43 +158,139 @@ struct TodayDashboard: View {
             .dashboardCard(radius: 22, padding: 18)
     }
 
-    // MARK: Figures
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func sectionCaption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+    }
+
+    // MARK: Hints → calls → reuse
+
+    private var funnel: some View {
+        let rate = figures.callsPerHint
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionCaption("ContextOS가 실제로 쓰였는지 · 힌트 → 호출 → 재사용 · " + ui.period.rawValue)
+            // Four across when they fit, otherwise two by two; never a gap at the end.
+            ViewThatFits(in: .horizontal) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 190), spacing: 10), count: 4),
+                          spacing: 10) { funnelTiles(rate) }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2),
+                          spacing: 10) { funnelTiles(rate) }
+            }
+        }
+        .help("ContextOS가 이 Mac에 남긴 호출 횟수예요. 요청 문장이나 파일 이름은 기록하지 않아요.")
+    }
+
+    @ViewBuilder
+    private func funnelTiles(_ rate: Int?) -> some View {
+                FunnelTile(title: "① 힌트 주입", value: "\(figures.hints.formatted())회",
+                           caption: "프롬프트에 관련 파일을 붙인 횟수")
+                FunnelTile(title: "② 도구 호출", value: "\(figures.calls.formatted())회",
+                           suffix: rate.map { "· \($0)%" },
+                           caption: figures.hints > 0 ? "힌트 \(figures.hints)회 대비 호출 수" : "에이전트가 ContextOS 도구를 부른 횟수",
+                           fraction: rate.map { min(1, Double($0) / 100) })
+                FunnelTile(title: "③ receipt 반환", value: "\(figures.receiptSent.formatted())",
+                           suffix: "/ \(figures.reads.formatted())",
+                           caption: figures.bodiesElided > 0 ? "이미 받은 본문 \(figures.bodiesElided)개를 다시 보내지 않음"
+                                : "read_optimized 호출 중 receipt를 돌려준 수")
+                FunnelTile(title: "불완전 표시", value: "\(figures.incomplete.formatted())회",
+                           caption: "예산 부족·미확인 의존으로 필요한 본문 일부 제외",
+                           warn: figures.incomplete > 0)
+    }
+
+    // MARK: Recent deliveries
+
+    private var recentEvents: [UsageEvent] {
+        guard model.savingsDisplayAvailable else { return [] }
+        let cutoff = ui.period == .today ? Calendar.current.startOfDay(for: Date())
+            : Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+        return model.recent.filter { $0.timestamp >= cutoff.timeIntervalSince1970 }
+    }
+
+    private var recentCard: some View {
+        let events = recentEvents
+        return card {
+            HStack {
+                Text("최근 컨텍스트 전달").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("전체 보기") {
+                    ui.tab = .activity
+                    ui.windowPage = .history
+                }
+                .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+            }
+            if events.isEmpty { note(ui.period == .today ? "오늘 전달한 기록이 아직 없어요." : "최근 7일 동안 전달한 기록이 없어요.") }
+            ForEach(Array(events.prefix(5).enumerated()), id: \.offset) { _, event in
+                Divider().opacity(0.6)
+                DeliveryRow(event: event, hidden: ui.hidePrivateDetails)
+            }
+        }
+    }
+
+    // MARK: Project index
+
+    private var indexCard: some View {
+        card {
+            Text("프로젝트 인덱스").font(.headline).accessibilityAddTraits(.isHeader)
+            if model.contextUse.projects.isEmpty {
+                note("아직 ContextOS를 쓴 프로젝트가 없어요.")
+            } else if model.indexStatuses.isEmpty {
+                note("인덱스 상태를 확인하고 있어요.")
+            }
+            ForEach(Array(model.indexStatuses.enumerated()), id: \.element.id) { index, status in
+                Divider().opacity(0.6)
+                IndexRow(status: status, label: ui.hidePrivateDetails ? "프로젝트 \(index + 1)" : nil,
+                         showsBuildLog: !ui.hidePrivateDetails)
+            }
+        }
+    }
+
+    // MARK: Reference figures
+
+    private var reference: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionCaption("참고 지표 · 이 Mac의 로컬 기록 기준 · " + ui.period.rawValue)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 10, alignment: .top)], spacing: 10) {
+                usageCard
+                modelsCard
+                savingsAndTime
+            }
+        }
+    }
 
     private var usageCard: some View {
-        let today = MainDashboardEvidence.tokenTotal(usage, collection: collecting, fresh: model.hasFreshConcurrentUsage())
-        let sentence: String = !collecting ? "로그 집계가 꺼져 있어요"
-            : !fresh ? "집계를 확인하고 있어요"
-            : today.map { "오늘 \(TodayDashboardData.tokens($0)) 토큰 썼어요" }
-                // Right after launch the logs are still being read in bounded
-                // chunks: no figure yet is not the same as no use today.
-                ?? (reading ? "오늘 기록을 읽고 있어요" : "아직 오늘 기록이 없어요")
+        let total: Int64? = fresh ? (ui.period == .today ? usage.today : usage.weekTotal) : nil
         return card {
-            Text(Date().formatted(date: .complete, time: .omitted)).font(.subheadline).foregroundStyle(.secondary)
-            Text(sentence)
-                .font(.system(size: 28, weight: .bold)).tracking(-0.5).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.6)
-                .rollingFigure(sentence, reduced: reduced)
-                .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
-            if fresh {
-                HStack(spacing: 10) {
+            HStack {
+                Text("AI 사용량").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("한도 아님").font(.caption).foregroundStyle(.secondary)
+            }
+            if !collecting {
+                note("AI 로컬 로그 집계가 꺼져 있어요. 로그에는 대화와 도구 출력이 포함될 수 있어요.")
+                Button("집계 켜기") { settings.agentLogsEnabled = true }
+            } else if !fresh {
+                note(reading ? "기록을 읽고 있어요." : "최신 집계를 확인하고 있어요.")
+            } else {
+                Text(total.map { TodayDashboardData.tokens($0) + " 토큰" } ?? (reading ? "기록을 읽고 있어요" : "기록 없음"))
+                    .font(.system(size: 22, weight: .bold)).monospacedDigit()
+                    .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
+                if ui.period == .today {
                     note(reading ? "집계 중 · 더 늘 수 있어요"
                          : TodayDashboardData.comparisonSentence(today: usage.today, yesterday: usage.yesterday))
-                    if usage.health != "로컬 기록 집계" {
-                        Button { showCollection = true } label: {
-                            Label(usage.health, systemImage: "info.circle").font(.caption)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(usage.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
-                        .popover(isPresented: $showCollection, arrowEdge: .bottom) { collectionDetail }
+                }
+                TodayWeekChart(days: TodayDashboardData.week(model.concurrentUsage), reading: reading)
+                if usage.health != "로컬 기록 집계" {
+                    Button { showCollection = true } label: {
+                        Label(usage.health, systemImage: "info.circle").font(.caption)
                     }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(usage.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
+                    .popover(isPresented: $showCollection, arrowEdge: .bottom) { collectionDetail }
                 }
             }
-            HStack(alignment: .top, spacing: 8) {
-                savingsTile
-                TodayDevelopmentCard(model: workTime)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 6)
         }
     }
 
@@ -216,125 +308,47 @@ struct TodayDashboard: View {
         .padding(14).frame(width: 300, alignment: .leading)
     }
 
-    private var savingsTile: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("덜 전달한 토큰 · 추정").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                .minimumScaleFactor(0.8)
-            TodayFigure(text: hasOptimizations ? TokenEstimator.korean(model.todaySaved) : "—",
-                        known: hasOptimizations, color: Brand.positive)
-            note(model.savingsStatus ?? (hasOptimizations
-                 ? "누적 \(TokenEstimator.korean(model.totalSaved)) · \(model.queryCount.formatted())회" : "최적화 기록 없음"))
-            note("청구액 아님")
-        }
-        .todayTile()
-        .help("ContextOS가 선택한 컨텍스트와 전체 파일 크기를 비교한 추정치예요.")
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
-    // MARK: Breakdown
-
-    private var projectsCard: some View {
-        let shares = TodayDashboardData.projects(model.concurrentUsage.week)
-        return card {
-            heading("어디에 썼는지", trailing: "7일")
-            if shares.rows.isEmpty { note("확인 가능한 프로젝트 기록이 없어요") }
-            ForEach(Array(shares.rows.enumerated()), id: \.element.id) { index, project in
-                TodayShareRow(rank: index + 1,
-                              name: ui.hidePrivateDetails ? "프로젝트 \(index + 1)" : project.name,
-                              value: project.percent == 0 ? "<1%" : "\(project.percent)%",
-                              parts: [(project.claude, Brand.claude), (project.codex, Brand.codex)],
-                              fraction: Double(project.percent) / 100,
-                              spoken: "Claude \(TodayDashboardData.tokens(project.claude)), Codex \(TodayDashboardData.tokens(project.codex))")
-            }
-            if shares.otherCount > 0 { note("기타 \(shares.otherCount)개 · \(shares.otherPercent)%") }
-        }
-    }
-
     private var modelsCard: some View {
-        let preview = ModelUsagePreview(model.concurrentUsage.todayModels)
+        let preview = ModelUsagePreview(TodayDashboardData.models(model.concurrentUsage, period: ui.period))
         return card {
-            heading("모델", trailing: "오늘")
-            if preview.visible.isEmpty { note("확인 가능한 오늘 모델 기록이 없어요") }
-            ForEach(preview.visible) { item in
-                TodayShareRow(name: (item.key.provider == "Claude Code" ? "Claude" : item.key.provider) + " · " + item.key.model,
-                              value: TodayDashboardData.tokens(item.tokens),
-                              parts: [(item.tokens, Brand.color(forAgent: item.key.provider))],
-                              fraction: preview.totalTokens > 0 ? Double(item.tokens) / Double(preview.totalTokens) : 0,
-                              spoken: item.key.provider)
-            }
-            if preview.hiddenCount > 0 { note("기타 \(preview.hiddenCount)개 · \(TodayDashboardData.tokens(preview.hiddenTokens))") }
-        }
-    }
-
-    private func heading(_ title: String, trailing: String) -> some View {
-        HStack {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            Spacer()
-            Text(trailing).font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private var recentCard: some View {
-        let events = model.savingsDisplayAvailable ? model.recent : []
-        return card {
-            HStack {
-                Text("최근 최적화").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if events.count > 3 {
-                    Button(showAllRecent ? "접기" : "전체 보기") { showAllRecent.toggle() }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+            Text("모델").font(.subheadline.weight(.semibold))
+            if !fresh || preview.visible.isEmpty { note("확인 가능한 모델 기록이 없어요") }
+            if fresh {
+                ForEach(preview.visible) { item in
+                    TodayShareRow(name: (item.key.provider == "Claude Code" ? "Claude" : item.key.provider) + " · " + item.key.model,
+                                  value: TodayDashboardData.tokens(item.tokens),
+                                  parts: [(item.tokens, Brand.color(forAgent: item.key.provider))],
+                                  fraction: preview.totalTokens > 0 ? Double(item.tokens) / Double(preview.totalTokens) : 0,
+                                  spoken: item.key.provider)
                 }
-            }
-            if events.isEmpty { note("확인된 최적화 기록이 아직 없어요.") }
-            ForEach(Array(events.prefix(showAllRecent ? events.count : 3).enumerated()), id: \.offset) { _, event in
-                Divider().opacity(0.6)
-                recentRow(event)
+                if preview.hiddenCount > 0 { note("기타 \(preview.hiddenCount)개 · \(TodayDashboardData.tokens(preview.hiddenTokens))") }
             }
         }
     }
 
-    private func recentRow(_ event: UsageEvent) -> some View {
-        let date = Date(timeIntervalSince1970: event.timestamp)
-        let when = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
-        let project = ui.hidePrivateDetails ? "프로젝트 숨김" : (event.project as NSString).lastPathComponent
-        return HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(ui.hidePrivateDetails || event.query.isEmpty ? "컨텍스트 최적화" : event.query)
-                    .font(.system(size: 13)).lineLimit(1)
-                Text("\(project) · 파일 \(event.fileCount)개 · \(when)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    private var savingsAndTime: some View {
+        let known = model.savingsDisplayAvailable && model.queryCount > 0
+        let saved = ui.period == .today ? model.todaySaved : model.weekSaved
+        return card {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("덜 전달한 토큰 · 추정").font(.subheadline).foregroundStyle(.secondary)
+                Text(known ? "약 " + TokenEstimator.korean(saved) : "—")
+                    .font(.system(size: 18, weight: .semibold)).monospacedDigit()
+                note(model.savingsStatus ?? "도구 호출 \(figures.calls)회에서만 생김 · 전체 파일을 읽었을 거라는 가정 · 청구액 아님")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("−" + TokenEstimator.korean(event.savedTokens))
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Brand.positive)
-                Text("\(TokenEstimator.korean(event.fullTokens)) → \(TokenEstimator.korean(event.selectedTokens))")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .help("전체 파일 추정 토큰 → 선택해 전달한 추정 토큰")
-            }
-            .monospacedDigit().fixedSize()
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: Empty states
-
-    private var enableLogsCard: some View {
-        card {
-            Text("AI 로컬 로그 집계가 꺼져 있어요").font(.headline)
-            note("켜면 사용량, 7일 흐름, 프로젝트와 모델이 보여요. 로그에는 대화와 도구 출력이 포함될 수 있어요.")
-            Button("집계 켜기") { settings.agentLogsEnabled = true }
+            .help("ContextOS가 선택한 컨텍스트와 전체 파일 크기를 비교한 추정치예요.")
+            Divider().opacity(0.6).padding(.vertical, 4)
+            TodayDevelopmentCard(model: workTime, weekSelected: ui.period == .week)
         }
     }
+
+    // MARK: First run
 
     private var firstRun: some View {
         card {
             Text("세 단계면 기록이 쌓여요").font(.title3.bold()).accessibilityAddTraits(.isHeader)
             step(1, "AI 도구 연결", detail: nil, done: model.connected) {
-                Button("AI 연결로 이동", action: openConnections)
+                Button("연결로 이동") { ui.windowPage = .connections }
             }
             Divider()
             step(2, "로컬 로그 집계 켜기", detail: "로그에는 대화와 도구 출력이 포함될 수 있어요.", done: collecting) {
@@ -364,6 +378,128 @@ struct TodayDashboard: View {
     }
 }
 
+/// One step of the hints → calls → reuse row.
+private struct FunnelTile: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let title: String
+    let value: String
+    var suffix: String? = nil
+    let caption: String
+    var fraction: Double? = nil
+    var warn = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(value).font(.system(size: 28, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(warn ? Brand.caution : Color.primary)
+                    .rollingFigure(value, reduced: reduced)
+                if let suffix { Text(suffix).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1).minimumScaleFactor(0.6)
+            if let fraction {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule().fill(Brand.accent).frame(width: geo.size.width * fraction)
+                    }
+                }
+                .frame(height: 5)
+            }
+            Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .dashboardCard(radius: 20, padding: 16)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One `read_optimized` delivery: what it was for, and whether it was complete.
+struct DeliveryRow: View {
+    let event: UsageEvent
+    let hidden: Bool
+
+    var body: some View {
+        let date = Date(timeIntervalSince1970: event.timestamp)
+        let when = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
+        let project = hidden ? "프로젝트 숨김" : (event.project as NSString).lastPathComponent
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hidden || event.query.isEmpty ? "컨텍스트 전달" : event.query)
+                    .font(.system(size: 13)).lineLimit(1)
+                Text("\(project) · 파일 \(event.fileCount)개 · \(when)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(TokenEstimator.korean(event.fullTokens)) → \(TokenEstimator.korean(event.selectedTokens))")
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                .help("전체 파일 추정 토큰 → 선택해 전달한 추정 토큰")
+            if let pill = Self.pill(event.omitted) {
+                Text(pill.text)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(pill.warn ? Brand.caution : Brand.positive)
+                    .padding(.horizontal, 8).frame(height: 22)
+                    .background((pill.warn ? Brand.caution : Brand.positiveDot).opacity(0.14), in: Capsule())
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Nil for deliveries recorded before completeness was kept.
+    static func pill(_ omitted: Int?) -> (text: String, warn: Bool)? {
+        guard let omitted else { return nil }
+        return omitted > 0 ? ("불완전 · \(omitted)개", true) : ("완전", false)
+    }
+}
+
+/// One project's index: a status dot, its state in words, and its build log.
+private struct IndexRow: View {
+    let status: ProjectIndexStatus
+    let label: String?
+    let showsBuildLog: Bool
+
+    var body: some View {
+        let state = IndexRowText.of(status)
+        HStack(spacing: 10) {
+            Circle().fill(state.color).frame(width: 8, height: 8).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label ?? (status.root as NSString).lastPathComponent).font(.system(size: 13)).lineLimit(1)
+                Text(state.detail).font(.caption).foregroundStyle(state.warn ? Brand.caution : Color.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showsBuildLog {
+                Button("빌드 로그") { BuildLogWindow.show(debtProject: status.root) }
+                    .buttonStyle(PanelPressStyle())
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 9).frame(height: 24)
+                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The words and color for an index row, decided without a view.
+enum IndexRowText {
+    static func of(_ status: ProjectIndexStatus, now: Date = Date())
+        -> (detail: String, warn: Bool, color: Color) {
+        if let recovered = status.recoveredAt {
+            return ("손상 감지 후 다시 만듦 · " + LiveHeader.ago(recovered, now: now), false, Brand.codex)
+        }
+        switch status.state {
+        case .ready(let files):
+            let updated = status.updatedAt.map { " · " + LiveHeader.ago($0, now: now) + " 갱신" } ?? ""
+            return ("파일 \(files.formatted())개" + updated, false, Brand.positiveDot)
+        case .missing:
+            return ("인덱스 없음 · 다음 질의 때 만들어요", false, Color.secondary.opacity(0.55))
+        case .unreadable:
+            return ("인덱스를 읽지 못했어요 · 다음 질의 때 다시 확인", true, Brand.caution)
+        }
+    }
+}
+
 private extension View {
     /// A quieter block inside a card.
     func todayTile() -> some View {
@@ -386,41 +522,43 @@ private struct TodayFigure: View {
     }
 }
 
-/// 뭉치 and what the agents are doing right now.
+/// 뭉치 and ContextOS's own status, with the period every figure follows.
 private struct TodayStatusBanner: View {
-    @ObservedObject var live: LiveStatus
-    @ObservedObject var mascot: AppSettings
-    let sessions: [ObservedSession]
-    let collecting: Bool
-    let hidePrivateDetails: Bool
+    @EnvironmentObject private var model: DashboardModel
+    @ObservedObject private var settings = AppSettings.shared
+    @Binding var period: DashboardPeriod
     @Environment(\.colorScheme) private var colorScheme
     @State private var hidden = false
 
     var body: some View {
         TimelineView(PanelClockSchedule(paused: hidden)) { context in
-            let detail = LiveHeader.detail(live, enabled: collecting, hidePrivateDetails: hidePrivateDetails, now: context.date)
-            HStack(spacing: 12) {
-                MungchiFace(palette: MungchiPalette(hex: mascot.mascotTint, dark: colorScheme == .dark),
-                            gaze: collecting && live.working ? 1 : 0)
+            HStack(spacing: 14) {
+                MungchiFace(palette: MungchiPalette(hex: settings.mascotTint, dark: colorScheme == .dark),
+                            gaze: model.health == .active ? 1 : 0)
                     .frame(width: 34, height: 30)
                     // A pale or white 뭉치 would vanish into the white card.
-                    .frame(width: 46, height: 42)
+                    .frame(width: 48, height: 44)
                     .background(Brand.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 7) {
-                        Circle().fill(LiveHeader.statusColor(live, enabled: collecting))
-                            .frame(width: 7, height: 7).accessibilityHidden(true)
-                        Text(LiveHeader.phaseTitle(live, enabled: collecting)).font(.headline)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Circle().fill(LiveHeader.healthColor(model.health))
+                            .frame(width: 8, height: 8).accessibilityHidden(true)
+                        Text(model.health.title).font(.system(size: 20, weight: .bold))
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    Text([detail.status, detail.project].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(TodayStatusBanner.detail(model, now: context.date))
+                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 3) {
-                    ForEach(others, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                Spacer(minLength: 12)
+                Picker("기간", selection: $period) {
+                    ForEach(DashboardPeriod.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 140)
             }
             .dashboardCard(radius: 22, padding: 16)
         }
@@ -432,36 +570,41 @@ private struct TodayStatusBanner: View {
         }
     }
 
-    /// Known work in the tools the headline is not already about.
-    private var others: [String] {
-        guard collecting else { return [] }
-        return ["Claude Code", "Codex"].compactMap { agent in
-            guard agent != live.agent else { return nil }
-            let mine = sessions.filter { $0.agent == agent }
-            let working = mine.filter { $0.state == .working }.count
-            let waiting = mine.filter { $0.state == .waiting }.count
-            guard working + waiting > 0 else { return nil }
-            return agent + " " + MainDashboardEvidence.sessionLine(working: working, waiting: waiting)
+    /// "Claude Code · Codex 연결됨 · 마지막 도구 호출 3분 전 · 인덱스 최신 3/4"
+    static func detail(_ model: DashboardModel, now: Date) -> String {
+        var parts: [String] = []
+        let connected = model.agents.filter { $0.connection.isConfigured }.map(\.name)
+        parts.append(connected.isEmpty ? "연결된 AI 도구 없음" : connected.joined(separator: " · ") + " 연결됨")
+        if case .mismatched = model.runtimeCheck { parts.append("CLI·MCP 버전 확인 필요") }
+        parts.append(model.contextUse.lastCall.map { "마지막 도구 호출 " + LiveHeader.ago($0, now: now) } ?? "도구 호출 기록 없음")
+        let statuses = model.indexStatuses
+        if !statuses.isEmpty {
+            let ready = statuses.filter { if case .ready = $0.state { return true } else { return false } }.count
+            parts.append("인덱스 정상 \(ready)/\(statuses.count)")
         }
+        return parts.joined(separator: " · ")
     }
 }
 
 private struct TodayDevelopmentCard: View {
     @ObservedObject var model: WorkTimeController
+    let weekSelected: Bool
 
     var body: some View {
         let activity = model.snapshot.activity
         let time = activity.flatMap { $0.stale(at: Date()) ? nil : $0.estimatedNanoseconds }
-        VStack(alignment: .leading, spacing: 8) {
-            Text("개발 시간").font(.subheadline).foregroundStyle(.secondary)
-            TodayFigure(text: DashboardDuration.text(time), known: time != nil)
-            Text(model.foregroundEnabled ? model.developmentTimeStatus : "자동 기록이 꺼져 있어요")
+        VStack(alignment: .leading, spacing: 3) {
+            Text("개발 시간 · 오늘 · 추정").font(.subheadline).foregroundStyle(.secondary)
+            Text(DashboardDuration.text(time)).font(.system(size: 18, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(time != nil ? Color.primary : Color.secondary)
+            Text(model.foregroundEnabled
+                 ? (weekSelected ? "개발 시간은 오늘 기록만 있어요" : model.developmentTimeStatus)
+                 : "자동 기록이 꺼져 있어요")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.foregroundEnabled {
                 Button("기록 켜기") { model.setForegroundEnabled(true) }.controlSize(.small)
             }
         }
-        .todayTile()
         .help("IDE·터미널에서 활동한 시간을 추정해요. 5분간 입력이 없거나 잠금·절전 중이면 쉬어요. 입력 내용과 문서 제목은 읽지 않아요.")
     }
 }

@@ -318,7 +318,8 @@ public struct ContextService: Sendable {
         fullTokens: Int,
         deliveredTokens: Int,
         contextScore: Int,
-        fileCount: Int
+        fileCount: Int,
+        omitted: Int = 0
     ) {
         guard fullTokens > deliveredTokens else { return }   // nothing saved (e.g. all deduped)
         UsageStore.record(UsageEvent(
@@ -327,7 +328,8 @@ public struct ContextService: Sendable {
             selectedTokens: deliveredTokens,
             fullTokens: fullTokens,
             contextScore: contextScore,
-            fileCount: fileCount
+            fileCount: fileCount,
+            omitted: omitted
         ))
     }
 

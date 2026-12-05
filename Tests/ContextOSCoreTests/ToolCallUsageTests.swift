@@ -46,7 +46,7 @@ struct ToolCallUsageTests {
         let raw = try RawDatabase(database.path)
         #expect(raw.integer("SELECT COUNT(*) FROM tool_calls_daily;") == 2)
         #expect(raw.strings("SELECT name FROM pragma_table_info('tool_calls_daily') ORDER BY cid;")
-                == ["day", "project", "tool", "calls", "receipt_sent", "receipt_matched", "bodies_elided"])
+                == ["day", "project", "tool", "calls", "receipt_sent", "receipt_matched", "bodies_elided", "incomplete"])
         // The query history table is untouched by counting.
         #expect(raw.integer("SELECT COUNT(*) FROM usage;") == 0)
     }
@@ -158,6 +158,65 @@ struct ToolCallUsageTests {
         #expect(working.contains("receipt가 맞은 호출 4번에서 이미 보낸 본문 9개를 다시 보내지 않았습니다"))
         #expect(working.contains("  retired_tool: 1회"))
     }
+    @Test("Incomplete answers and agent calls are counted, with the hint left out of agent calls")
+    func incompleteAndClients() throws {
+        let store = try UsageStore(path: ":memory:")
+        let now = 1_800_001_800.0
+        try store.recordToolCall(ToolCallCount(tool: "read_optimized", project: "/a", incomplete: true, client: "Codex"), at: now)
+        try store.recordToolCall(ToolCallCount(tool: "read_optimized", project: "/a", client: "Codex"), at: now + 60)
+        try store.recordToolCall(ToolCallCount(tool: "get_project_rules", project: "/b", client: "Claude Code"), at: now + 30)
+        try store.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: "/b", client: "Claude Code"), at: now + 90)
+        try store.recordToolCall(ToolCallCount(tool: "restore_session", project: "/b"), at: now + 120)
+
+        #expect(try store.toolCallTotals(since: "0000-00-00")["read_optimized"] == ToolCallTotals(calls: 2, incomplete: 1))
+        let clients = try store.clientCallRows(since: "0000-00-00").sorted { $0.client < $1.client }
+        #expect(clients.map(\.client) == ["Claude Code", "Codex"])
+        #expect(clients.map(\.calls) == [1, 2])
+        #expect(clients[0].lastCall == now + 30)
+        #expect(clients[1].lastCall == now + 60)
+        let rows = try store.toolCallRows(since: "0000-00-00")
+        #expect(rows.count == 4)
+        #expect(rows.first { $0.tool == "read_optimized" }?.totals.incomplete == 1)
+    }
+
+    @Test("An older database gains the new columns, keeps its rows, and old deliveries stay of unknown completeness")
+    func migratesOlderDatabase() throws {
+        let database = try temporaryDatabase()
+        defer { try? FileManager.default.removeItem(at: database.directory) }
+        do {
+            let store = try UsageStore(path: database.path)
+            try store.recordToolCall(ToolCallCount(tool: "read_optimized", project: "/a"))
+            try store.record(UsageEvent(project: "/a", query: "q", selectedTokens: 10, fullTokens: 50,
+                                        contextScore: 80, fileCount: 2))
+        }
+        do {
+            let raw = try RawDatabase(database.path)
+            raw.execute("ALTER TABLE tool_calls_daily DROP COLUMN incomplete;")
+            raw.execute("ALTER TABLE usage DROP COLUMN omitted;")
+            raw.execute("DROP TABLE client_calls_daily;")
+        }
+        let store = try UsageStore(path: database.path)
+        // A second open finds the columns already there.
+        _ = try UsageStore(path: database.path)
+        try store.recordToolCall(ToolCallCount(tool: "read_optimized", project: "/a", incomplete: true, client: "Codex"))
+        try store.record(UsageEvent(project: "/a", query: "q2", selectedTokens: 10, fullTokens: 50,
+                                    contextScore: 80, fileCount: 2, omitted: 2))
+        #expect(try store.toolCallTotals(since: "0000-00-00")["read_optimized"] == ToolCallTotals(calls: 2, incomplete: 1))
+        #expect(try store.clientCallRows(since: "0000-00-00").map(\.calls) == [1])
+        let events = try store.checkedRecentEvents(limit: 5)
+        #expect(events.first { $0.query == "q" }?.omitted == nil)
+        #expect(events.first { $0.query == "q2" }?.omitted == 2)
+    }
+
+    @Test("MCP client names map to the agents the dashboard shows")
+    func agentLabels() {
+        #expect(ToolCallCount.agentLabel(forClient: "claude-code") == "Claude Code")
+        #expect(ToolCallCount.agentLabel(forClient: "Claude Desktop") == "Claude Code")
+        #expect(ToolCallCount.agentLabel(forClient: "codex-mcp-client") == "Codex")
+        #expect(ToolCallCount.agentLabel(forClient: "cursor") == "기타")
+        #expect(ToolCallCount.agentLabel(forClient: nil) == "기타")
+    }
+
 }
 
 private final class RawDatabase {
@@ -179,4 +238,9 @@ private final class RawDatabase {
     }
 
     func integer(_ sql: String) -> Int? { strings(sql).first.flatMap(Int.init) }
+
+    func execute(_ sql: String) {
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        precondition(result == SQLITE_OK, String(cString: sqlite3_errmsg(db)))
+    }
 }

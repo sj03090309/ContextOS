@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillHide(_ notification: Notification) {
-        dashboardUI.hidePrivateDetails = true
+        dashboardUI.surfaceClosed()
         if !isUsageReview { dashboardWindow.hidePrivateDetails() }
     }
 
@@ -181,6 +181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         // see `schedulePanelRelease`.
 
         mascot.start()
+        model.$health
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] health in self?.showHealth(health) }
+            .store(in: &subscriptions)
         Publishers.CombineLatest(model.$todaySaved, AppSettings.shared.$showMenuBarSavings)
             .map { saved, show in show && saved > 0 ? TokenEstimator.korean(saved) : "" }
             .removeDuplicates()
@@ -196,6 +201,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
             .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
             .kern: -0.1
         ])
+    }
+
+    private func showHealth(_ health: ContextHealth) {
+        guard let button = statusItem?.button, let host = mascot.host else { return }
+        host.show(health, dark: button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let words: String? = switch health {
+        case .active: "작동 중"
+        case .idle: "연결됨, 최근 호출 없음"
+        case .attention: "확인 필요"
+        case .unknown: nil
+        }
+        let label = ["ContextOS 대시보드", words].compactMap { $0 }.joined(separator: " · ")
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
     }
 
     @objc private func openUsageFromMenu() { showUsage() }
@@ -250,7 +269,7 @@ extension AppDelegate {
     /// NSPopover keeps its hosted view alive after dismissal, so the dashboard
     /// has to be told to stop animating; nothing else will.
     func popoverWillClose(_ notification: Notification) {
-        dashboardUI.hidePrivateDetails = true
+        dashboardUI.surfaceClosed()
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -290,6 +309,9 @@ extension Notification.Name {
 final class MascotHostView: NSView {
     let poseLayer = CALayer()
     let artworkLayer = CALayer()
+    /// ContextOS's status as a small dot at the lower right, outside the pose
+    /// layer so 뭉치's motion never moves it.
+    let statusLayer = CALayer()
     var onEnvironmentChange: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -301,6 +323,29 @@ final class MascotHostView: NSView {
         artworkLayer.contentsGravity = .resizeAspect
         poseLayer.addSublayer(artworkLayer)
         layer?.addSublayer(poseLayer)
+        let side: CGFloat = 6.5
+        statusLayer.frame = CGRect(x: bounds.width - side - 0.5, y: 2.5, width: side, height: side)
+        statusLayer.cornerRadius = side / 2
+        statusLayer.borderWidth = 1
+        statusLayer.isHidden = true
+        layer?.addSublayer(statusLayer)
+    }
+
+    /// Green while agents use ContextOS, orange when something needs a look,
+    /// and a quieter 뭉치 with no dot while it sits connected but unused.
+    func show(_ health: ContextHealth, dark: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let color: NSColor? = switch health {
+        case .active: NSColor(srgbRed: 0.204, green: 0.780, blue: 0.349, alpha: 1)
+        case .attention: NSColor.systemOrange
+        case .idle, .unknown: nil
+        }
+        statusLayer.isHidden = color == nil
+        statusLayer.backgroundColor = color?.cgColor
+        statusLayer.borderColor = (dark ? NSColor.black : NSColor.white).withAlphaComponent(0.85).cgColor
+        artworkLayer.opacity = health == .idle ? 0.55 : 1
+        CATransaction.commit()
     }
 
     @available(*, unavailable)

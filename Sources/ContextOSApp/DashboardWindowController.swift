@@ -59,7 +59,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         NotificationCenter.default.post(name: .contextOSPopoverOpened, object: DashboardSurface.window)
     }
 
-    func hidePrivateDetails() { ui.hidePrivateDetails = true }
+    func hidePrivateDetails() { ui.surfaceClosed() }
 
     private func didClose() {
         guard trackVisibility else { return }
