@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import select
 import shutil
 import signal
 import stat
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]
@@ -27,6 +29,11 @@ INPUT_FILES = ('Package.swift', 'Package.resolved', 'AppIcon.icns', 'THIRD_PARTY
                'docs/PRIVACY.md', 'docs/INSTALL.md')
 IGNORED = {'.build', 'dist', '.git', '.contextos', '__pycache__', 'DerivedData',
            'xcuserdata', '.DS_Store'}
+# Output the watcher never needs to wake for; a stray event only costs one rescan.
+WATCH_IGNORED = IGNORED | {'.build-portable', '.swiftpm', '.audit', 'graphify-out', '.swift-cache'}
+SAFETY_SCAN = 30.0  # seconds between scans when the watcher is silent, in case an event was lost
+IDLE_WAIT = 1.0     # longest sleep, so a stop request is noticed within a second
+OWNED_BACKUP = re.compile(r'ContextOS\.previous-[0-9TZ]+-[a-f0-9]{8}\.app')
 STOP = False
 
 
@@ -37,9 +44,9 @@ def log(message):
 def snapshot(root=ROOT):
     """Only build inputs; generated products must never trigger another build.
 
-    This runs twice a second for as long as the service is loaded, so it reads
-    each directory once and each file's metadata once instead of resolving a
-    path object several times per file.
+    The loop runs it when the file watcher reports a change (or twice a second
+    when no watcher is available), so it reads each directory once and each
+    file's metadata once instead of resolving a path object several times per file.
     """
     root = os.fspath(root)
     result = {}
@@ -179,6 +186,154 @@ def install(candidate, app, output):
     return None
 
 
+def owned_backup(path, app):
+    """A previous bundle this service's installer left next to the installed app."""
+    return (path.parent == app.parent and OWNED_BACKUP.fullmatch(path.name) is not None
+            and path.is_dir() and not path.is_symlink())
+
+
+def archive_backup(bundle, folder):
+    """Keep a replaced app as a zip instead of a second ContextOS.
+
+    A bundle with the same identifier beside the installed one is registered by
+    Launch Services and Spotlight as another copy of the app. The zip is checked
+    before the bundle is removed.
+    """
+    bundle = Path(bundle)
+    target = folder / 'previous' / (bundle.stem + '.zip')
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    partial = target.with_suffix('.partial')
+    partial.unlink(missing_ok=True)
+    try:
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
+                        str(bundle), str(partial)], check=True, capture_output=True)
+        with zipfile.ZipFile(partial) as archive:
+            if archive.testzip() is not None:
+                raise ValueError('Backup archive is damaged: ' + partial.name)
+            if not any(name.endswith('.app/Contents/Info.plist') for name in archive.namelist()):
+                raise ValueError('Backup archive has no app bundle: ' + partial.name)
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    shutil.rmtree(bundle)
+    return target
+
+
+def keep_backup(bundle, app, folder):
+    """Archive an owned backup; on any problem keep the bundle and say so."""
+    path = Path(bundle)
+    if not owned_backup(path, app):
+        return path
+    try:
+        info(path)
+        return archive_backup(path, folder)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log('Kept ' + path.name + ' as a bundle; could not archive it: ' + str(error))
+        return path
+
+
+def prune_backup(name, app, folder):
+    """Delete a backup this service recorded; anything else is left alone."""
+    old = Path(name)
+    try:
+        if old.suffix == '.zip' and old.parent == folder / 'previous':
+            old.unlink(missing_ok=True)
+        elif owned_backup(old, app):
+            info(old)
+            shutil.rmtree(old)
+    except (OSError, ValueError):
+        log('Could not prune a previous development bundle: ' + str(old))
+
+
+def archive_recorded_backups(app, folder, state):
+    """Move backups from before this change into zips and forget ones that are gone."""
+    recorded = state.get('backups', [])
+    kept = [str(keep_backup(name, app, folder)) for name in recorded
+            if Path(name).exists()]
+    if kept != recorded:
+        state['backups'] = kept
+        write_state(folder, state)
+    return state
+
+
+class Watcher:
+    """Wakes the loop when build inputs may have changed.
+
+    A small helper sleeps inside FSEvents and prints a line per change. When it
+    is missing or stops, the loop scans twice a second as it always did, and the
+    helper is restarted every 30 seconds.
+    """
+
+    def __init__(self, helper, root=ROOT):
+        self.helper, self.root = helper, root
+        self.process = None
+        self.retry_at = 0.0
+        self.polling = False
+
+    def _start(self):
+        self.retry_at = time.monotonic() + 30
+        try:
+            self.process = subprocess.Popen(
+                [str(self.helper), 'watch', str(self.root), *sorted(WATCH_IGNORED)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(self.process.stdout.fileno(), False)
+        except OSError:
+            self.process = None
+
+    def wait(self, seconds):
+        """True when a scan is due: something changed, or watching is unavailable."""
+        if self.process is None or self.process.poll() is not None:
+            if self.process is not None:
+                self.process.stdout.close()
+                self.process = None
+            if time.monotonic() >= self.retry_at:
+                self._start()
+            if self.process is None or self.process.poll() is not None:
+                if not self.polling:
+                    self.polling = True
+                    log('File watcher unavailable; scanning twice a second until it restarts.')
+                time.sleep(0.5)
+                return True
+        if self.polling:
+            self.polling = False
+            log('File watcher running.')
+        ready, _, _ = select.select([self.process.stdout], [], [], seconds)
+        if not ready:
+            return False
+        try:
+            os.read(self.process.stdout.fileno(), 65536)
+        except BlockingIOError:
+            return False
+        return True
+
+    def close(self):
+        process, self.process = self.process, None
+        if process is None:
+            return
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        process.stdout.close()
+
+
+def build_watcher(folder):
+    """Compile the FSEvents helper next to the other service state. None: poll instead."""
+    target, partial = folder / 'app-watch', folder / 'app-watch.new'
+    try:
+        subprocess.run(['/usr/bin/xcrun', 'swiftc', str(ROOT / 'scripts/dev_app_control.swift'),
+                        '-o', str(partial)], check=True, capture_output=True, timeout=300)
+        partial.replace(target)  # a running helper keeps its old file
+    except (OSError, subprocess.SubprocessError) as error:
+        log('Could not build the file watcher; scanning twice a second instead. ' + str(error))
+        return None
+    return target
+
+
 def update(app, folder, state, files, fingerprint):
     """Prepare everything while the old app runs; quit only after verification."""
     with tempfile.TemporaryDirectory(prefix='dev-update-', dir=ROOT / 'dist') as temporary:
@@ -223,26 +378,21 @@ def update(app, folder, state, files, fingerprint):
                      error=None)
         backups = state.get('backups', [])
         if backup:
-            backups.append(str(backup))
+            # The new app is running, so the replaced one leaves the Applications folder.
+            backups.append(str(keep_backup(backup, app, folder)))
         # Preserve the pre-automation baseline and the latest previous build.
         # Only prune backups recorded as created by this service after successful launch.
         retained = backups[:1] + backups[-1:] if len(backups) > 1 else backups
         state['backups'] = list(dict.fromkeys(retained))
         write_state(folder, state)
         for name in backups[1:-1]:
-            old = Path(name)
-            if old.parent == app.parent and re.fullmatch(r'ContextOS\.previous-[0-9TZ]+-[a-f0-9]{8}\.app', old.name):
-                if old.is_dir() and not old.is_symlink():
-                    try:
-                        info(old)
-                        shutil.rmtree(old)
-                    except (OSError, ValueError):
-                        log('Could not prune a previous development bundle: ' + str(old))
+            if name not in state['backups']:
+                prune_backup(name, app, folder)
         log('Installed and relaunched ContextOS build ' + number + '. Eligible MCP sessions will load the update before their next request.')
         return True
 
 
-def run(app, folder, once=False, debounce=2.0):
+def run(app, folder, once=False, debounce=2.0, watcher=None):
     global STOP
     STOP = False
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -253,43 +403,54 @@ def run(app, folder, once=False, debounce=2.0):
         except BlockingIOError:
             raise ValueError('The development updater is already running for this checkout')
         state = read_state(folder)
+        try:
+            archive_recorded_backups(app, folder, state)
+        except (OSError, ValueError) as error:
+            log('Could not archive earlier backups: ' + str(error))
         previous = None
         fingerprint = None
         changed_at = time.monotonic()
         attempted = None
+        scan_due, scanned_at = True, 0.0
         log('Watching ' + str(ROOT) + ' → ' + str(app))
         while not STOP:
             try:
-                current = snapshot()
-                if current != previous:
-                    previous, changed_at = current, time.monotonic()
-                    attempted = None
-                    fingerprint = None
-                if once or time.monotonic() - changed_at >= debounce:
-                    if fingerprint is None:
-                        fingerprint = digest(current)
-                    installed_build = info(app).get('CFBundleVersion')
-                    needs_update = (fingerprint != state.get('fingerprint')
-                                    or state.get('target') != str(app)
-                                    or installed_build != state.get('build'))
-                    if needs_update and fingerprint != attempted:
-                        attempted = fingerprint
-                        deployed = update(app, folder, state, current, fingerprint)
-                        if once and not deployed:
-                            raise RuntimeError('Sources changed during the build; retry once or use run')
-                    elif not needs_update and state.get('error') is not None:
-                        # Reverting a failed edit can restore the already installed
-                        # source without a rebuild. Its old error is no longer active.
-                        state['error'] = None
-                        write_state(folder, state)
-                        log('Sources match the installed build; cleared the previous update error.')
-                    if once:
-                        return
+                # With a watcher the loop sleeps until it reports a change; the
+                # periodic scan only covers a lost event or a replaced app.
+                if watcher is None or scan_due or time.monotonic() - scanned_at >= SAFETY_SCAN:
+                    scan_due, scanned_at = False, time.monotonic()
+                    current = snapshot()
+                    if current != previous:
+                        previous, changed_at = current, time.monotonic()
+                        attempted = None
+                        fingerprint = None
+                    if once or time.monotonic() - changed_at >= debounce:
+                        if fingerprint is None:
+                            fingerprint = digest(current)
+                        installed_build = info(app).get('CFBundleVersion')
+                        needs_update = (fingerprint != state.get('fingerprint')
+                                        or state.get('target') != str(app)
+                                        or installed_build != state.get('build'))
+                        if needs_update and fingerprint != attempted:
+                            attempted = fingerprint
+                            scan_due = True  # the build took a while; look again afterwards
+                            deployed = update(app, folder, state, current, fingerprint)
+                            if once and not deployed:
+                                raise RuntimeError('Sources changed during the build; retry once or use run')
+                        elif not needs_update and state.get('error') is not None:
+                            # Reverting a failed edit can restore the already installed
+                            # source without a rebuild. Its old error is no longer active.
+                            state['error'] = None
+                            write_state(folder, state)
+                            log('Sources match the installed build; cleared the previous update error.')
+                        if once:
+                            return
             except InterruptedError:
                 if once:
                     raise  # A cancelled one-shot did not complete an installation.
                 return
             except Exception as error:
+                scan_due = True
                 if state.get('error') != str(error):
                     state['error'] = str(error)
                     write_state(folder, state)
@@ -297,7 +458,12 @@ def run(app, folder, once=False, debounce=2.0):
                 if once:
                     raise
                 # Retry on the next edit, avoiding an endless build/failure loop.
-            time.sleep(0.5)
+            if watcher is None:
+                time.sleep(0.5)
+            else:
+                # A save is waiting for its quiet period: keep ticking until it passes.
+                waiting = time.monotonic() - changed_at < debounce
+                scan_due = watcher.wait(0.25 if waiting else IDLE_WAIT) or waiting or scan_due
 
 
 def unload(domain):
@@ -352,7 +518,15 @@ def main():
         return
     signal.signal(signal.SIGTERM, lambda *_: request_stop())
     signal.signal(signal.SIGINT, lambda *_: request_stop())
-    run(app, folder, once=args.action == 'once')
+    watcher = None
+    if args.action == 'run':
+        helper = build_watcher(folder)
+        watcher = Watcher(helper) if helper else None
+    try:
+        run(app, folder, once=args.action == 'once', watcher=watcher)
+    finally:
+        if watcher:
+            watcher.close()
 
 
 def request_stop():
