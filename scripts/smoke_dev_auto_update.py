@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import stat
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 
@@ -59,6 +61,8 @@ class DevAutoUpdateTests(unittest.TestCase):
         controls = stack.enter_context(mock.patch.object(updater, 'control'))
         installs = stack.enter_context(mock.patch.object(updater, 'install'))
         launches = stack.enter_context(mock.patch.object(updater, 'launch'))
+        # Archiving runs real ditto; the tests of update() order and retention keep bundles in place.
+        stack.enter_context(mock.patch.object(updater, 'keep_backup', side_effect=lambda bundle, *_: Path(bundle)))
         return commands, controls, installs, launches
 
     def test_snapshot_excludes_products_and_private_indexes(self):
@@ -257,6 +261,147 @@ class DevAutoUpdateTests(unittest.TestCase):
         self.assertIn(backup, restores[0].args[0])
         self.assertEqual(state['fingerprint'], 'previous')
         self.assertFalse((self.folder / 'state.json').exists())
+
+    def owned(self, stamp='20260101T000000Z', suffix='00000001'):
+        bundle = self.bundle('Applications/ContextOS.previous-%s-%s.app' % (stamp, suffix))
+        executable = bundle / 'Contents/MacOS/ContextOSApp'
+        executable.parent.mkdir(parents=True)
+        executable.write_text('#!/bin/sh\n')
+        executable.chmod(0o755)
+        return bundle
+
+    def test_replaced_app_becomes_a_checked_zip_not_a_second_app(self):
+        bundle = self.owned()
+        original = (bundle / 'Contents/Info.plist').read_bytes()
+        kept = updater.keep_backup(bundle, self.app, self.folder)
+        self.assertEqual(kept, self.folder / 'previous' / (bundle.stem + '.zip'))
+        self.assertFalse(bundle.exists(), 'a bundle beside the installed app is a second ContextOS')
+        with zipfile.ZipFile(kept) as archive:
+            self.assertIn(bundle.name + '/Contents/Info.plist', archive.namelist())
+        restored = self.root / 'restored'
+        subprocess.run(['/usr/bin/ditto', '-x', '-k', str(kept), str(restored)], check=True)
+        self.assertEqual((restored / bundle.name / 'Contents/Info.plist').read_bytes(), original)
+        mode = (restored / bundle.name / 'Contents/MacOS/ContextOSApp').stat().st_mode
+        self.assertTrue(mode & stat.S_IXUSR, 'the restored app must stay executable')
+
+    def test_archive_failure_keeps_the_bundle(self):
+        bundle = self.owned()
+        with mock.patch.object(updater, 'archive_backup',
+                               side_effect=subprocess.CalledProcessError(1, ['ditto'])):
+            self.assertEqual(updater.keep_backup(bundle, self.app, self.folder), bundle)
+        self.assertTrue(bundle.exists())
+
+    def test_damaged_archive_never_removes_the_bundle(self):
+        bundle = self.owned()
+        with mock.patch.object(updater.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(updater.keep_backup(bundle, self.app, self.folder), bundle)
+        self.assertTrue(bundle.exists())
+        self.assertEqual(list((self.folder / 'previous').glob('*')), [])
+
+    def test_only_owned_backup_names_are_archived(self):
+        manual = self.bundle('Applications/ContextOS.previous-by-hand.app')
+        elsewhere = self.bundle('Elsewhere/ContextOS.previous-20260101T000000Z-00000001.app')
+        link = self.root / 'Applications/ContextOS.previous-20260101T000001Z-00000002.app'
+        link.symlink_to(self.owned('20260101T000002Z', '00000003'))
+        for path in (manual, elsewhere, link):
+            self.assertEqual(updater.keep_backup(path, self.app, self.folder), path)
+            self.assertTrue(path.exists())
+
+    def test_start_archives_earlier_backups_and_forgets_missing_ones(self):
+        gone = self.root / 'Applications/ContextOS.previous-20260101T000000Z-00000001.app'
+        latest = self.owned('20260101T000002Z', '00000003')
+        state = {'backups': [str(gone), str(latest)], 'build': '10'}
+        updater.archive_recorded_backups(self.app, self.folder, state)
+        archive = self.folder / 'previous' / (latest.stem + '.zip')
+        self.assertEqual(state['backups'], [str(archive)])
+        self.assertEqual(updater.read_state(self.folder)['backups'], [str(archive)])
+        self.assertTrue(archive.exists())
+        self.assertFalse(latest.exists())
+
+    def test_prune_removes_recorded_archives_and_nothing_else(self):
+        recorded = self.write('state/previous/ContextOS.previous-20260101T000000Z-00000001.zip')
+        foreign = self.write('Documents/ContextOS.previous-20260101T000000Z-00000002.zip')
+        with mock.patch.object(updater, 'log'):
+            updater.prune_backup(recorded, self.app, self.folder)
+            updater.prune_backup(foreign, self.app, self.folder)
+        self.assertFalse(recorded.exists())
+        self.assertTrue(foreign.exists())
+
+    def fake_helper(self, body):
+        helper = self.write('helper.sh', '#!/bin/sh\n' + body)
+        helper.chmod(0o755)
+        return helper
+
+    def test_watcher_wakes_on_a_change_and_sleeps_when_nothing_happens(self):
+        helper = self.fake_helper('echo ready\nsleep 0.5\necho changed\nsleep 30\n')
+        watcher = updater.Watcher(helper, self.root)
+        self.addCleanup(watcher.close)
+        self.assertTrue(watcher.wait(5))      # "ready"
+        self.assertTrue(watcher.wait(5))      # "changed"
+        self.assertFalse(watcher.wait(0.3))   # silent: no scan is due
+
+    def test_watcher_without_a_helper_falls_back_to_scanning(self):
+        watcher = updater.Watcher(self.root / 'missing-helper', self.root)
+        with mock.patch.object(updater.time, 'sleep') as sleep:
+            self.assertTrue(watcher.wait(5))
+            self.assertTrue(watcher.wait(5))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 0.5])
+
+    def test_watcher_restarts_a_helper_that_died(self):
+        helper = self.fake_helper('echo ready\nexit 0\n')
+        watcher = updater.Watcher(helper, self.root)
+        self.addCleanup(watcher.close)
+        self.assertTrue(watcher.wait(5))
+        watcher.process.wait()
+        watcher.retry_at = 0
+        self.assertTrue(watcher.wait(5))      # restarted: its "ready" line
+        self.assertFalse(watcher.polling)
+
+    class Scripted:
+        """A watcher that answers from a list, then asks the loop to stop."""
+        def __init__(self, answers):
+            self.answers, self.waits = list(answers), []
+
+        def wait(self, seconds):
+            self.waits.append(seconds)
+            if not self.answers:
+                updater.STOP = True
+                return False
+            return self.answers.pop(0)
+
+    def test_idle_loop_with_a_watcher_scans_only_after_a_change(self):
+        updater.write_state(self.folder, {'fingerprint': 'same', 'build': '10', 'target': str(self.app)})
+        watcher = self.Scripted([False, False, False, True])
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'unchanged': (1,)}) as scan, \
+                mock.patch.object(updater, 'digest', return_value='same'), \
+                mock.patch.object(updater, 'update') as update:
+            updater.run(self.app, self.folder, debounce=0, watcher=watcher)
+        self.assertEqual(scan.call_count, 2)  # at start, and once for the reported change
+        self.assertEqual(watcher.waits, [updater.IDLE_WAIT] * 5)
+        update.assert_not_called()
+
+    def test_reported_change_builds_the_latest_saved_source(self):
+        updater.write_state(self.folder, {'fingerprint': 'old', 'build': '10', 'target': str(self.app)})
+        saves = iter([{'a': (1,)}, {'a': (2,)}])
+        watcher = self.Scripted([True])
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', side_effect=lambda: next(saves)), \
+                mock.patch.object(updater, 'digest', side_effect=lambda files: str(files)), \
+                mock.patch.object(updater, 'update', return_value=True) as update:
+            updater.run(self.app, self.folder, debounce=0, watcher=watcher)
+        self.assertEqual([call.args[4] for call in update.call_args_list],
+                         [str({'a': (1,)}), str({'a': (2,)})])
+
+    def test_a_save_inside_the_quiet_period_keeps_the_loop_ticking(self):
+        watcher = self.Scripted([])
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'digest', return_value='x'), \
+                mock.patch.object(updater, 'update', return_value=True):
+            updater.run(self.app, self.folder, debounce=60, watcher=watcher)
+        self.assertEqual(watcher.waits, [0.25])
 
 
 if __name__ == '__main__':
