@@ -151,7 +151,11 @@ struct LiveHeader: View {
     }
 
     /// "방금", "3분 전", "2시간 전", "4일 전".
-    static func ago(_ date: Date, now: Date = Date()) -> String {
+    ///
+    /// Date arithmetic only. A `View` type is main-actor isolated, so without
+    /// `nonisolated` the plain-enum callers (`IndexRowText`, `ConnectionState`)
+    /// fail to compile with the Swift 6.1 toolchain used on GitHub's runners.
+    nonisolated static func ago(_ date: Date, now: Date = Date()) -> String {
         let seconds = Int(now.timeIntervalSince(date))
         if seconds < 60 { return "방금" }
         if seconds < 3600 { return "\(seconds / 60)분 전" }
