@@ -509,19 +509,6 @@ private extension View {
     }
 }
 
-private struct TodayFigure: View {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    let text: String
-    let known: Bool
-    var color: Color = .primary
-    var body: some View {
-        Text(text).font(.system(size: 25, weight: .semibold)).monospacedDigit()
-            .foregroundStyle(known ? color : Color.secondary)
-            .lineLimit(1).minimumScaleFactor(0.6)
-            .rollingFigure(text, reduced: reduced)
-    }
-}
-
 /// 뭉치 and ContextOS's own status, with the period every figure follows.
 private struct TodayStatusBanner: View {
     @EnvironmentObject private var model: DashboardModel

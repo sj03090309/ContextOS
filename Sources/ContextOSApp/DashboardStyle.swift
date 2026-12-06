@@ -146,15 +146,3 @@ struct PanelEmptyState: View {
         }.padding(.vertical, 5)
     }
 }
-
-struct PanelSectionHeading: View {
-    let title: String
-    let detail: String
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.system(size: 13, weight: .semibold))
-            Spacer(minLength: 8)
-            Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
-        }.padding(.horizontal, 2)
-    }
-}
