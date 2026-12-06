@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 18 * * 0'   # weekly, Sunday 18:00 UTC: the full check on both architectures
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        # A push to main checks one architecture. Pull requests, the weekly run and a
+        # manual run also cover Intel and the portable (Windows preparation) build.
+        runner: ${{ fromJSON(github.event_name == 'push' && '["macos-15"]' || '["macos-15", "macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -32,6 +37,7 @@ jobs:
       - name: Shared CLI/MCP contract and installation diagnosis
         run: python3 scripts/verify_contract.py --cli "$(swift build --show-bin-path)/contextos" --mcp "$(swift build --show-bin-path)/contextos-mcp" --contract-output "$RUNNER_TEMP/contextos-native-contract.json"
       - name: Portable source and fail-closed preparation checks (not a Windows runtime test)
+        if: github.event_name != 'push'
         run: |
           export CONTEXTOS_PORTABLE_BUILD=1
           swift build --scratch-path .build-portable --jobs 2
