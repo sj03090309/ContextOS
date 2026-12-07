@@ -18,7 +18,7 @@
 | 사용량·활동 | Claude Code·Codex 로컬 기록 집계(기본 꺼짐, 한 줄 2MiB 상한, 넘친 사용량 기록은 "큰 사용량 기록 누락"으로 표시), IDE·터미널(Terminal·iTerm2·Warp·Ghostty·WezTerm·Alacritty·kitty)·Zed·Sublime·Windsurf·Nova가 앞에 있을 때의 활동 시간, 메뉴바·대시보드·위젯. |
 | 파일 이름 표기 | 한글 등 비ASCII 파일 이름은 조합형(NFC)으로 기록하고 전달합니다. 사람이 입력하는 표기, Git이 보고하는 표기, `.gitignore`에 쓰는 표기와 같고 분해형보다 토큰이 적습니다. 그 표기로 같은 파일이 열릴 때만 쓰고, 예전 인덱스의 분해형 경로는 다음 질의 때 한 번 다시 기록합니다. |
 | 도구 호출 기록 | 성공한 MCP 도구 호출과 훅의 힌트 주입을 날짜·프로젝트·도구별 **횟수**로 셉니다. `read_optimized`는 receipt를 돌려준 횟수, 그 receipt가 살아 있는 전달 기록과 맞은 횟수, 생략한 본문 수도 셉니다. 2026-12-05부터 "불완전" 응답 수와, MCP `initialize`의 클라이언트 이름으로 나눈 도구별(Claude Code·Codex·기타) 일별 호출 수·마지막 호출 시각도 셉니다. 그 전에 시작한 MCP 프로세스는 Claude Code·Codex를 다시 시작해야 도구 이름이 기록됩니다. `contextos usage --days 7`로 봅니다. 요청 문장·파일 이름은 저장하지 않고 365일이 지난 날짜는 지웁니다(`PRIVACY.md`). |
-| 비밀값 가림 | 전달 코드, 규칙 파일, 세션 요약, 저장되는 질의에서 PEM 개인 키와 AWS·GitHub·Slack·Anthropic·OpenAI(`sk-proj-`)·Google·Stripe 키 형식을 `[ContextOS: 비밀값 가림]`으로 바꿉니다. |
+| 비밀값 가림 | 전달 코드, 규칙 파일, 세션 요약, 저장되는 질의에서 PEM 개인 키와 AWS·GitHub·Slack·Anthropic·OpenAI(`sk-proj-`)·Google·Stripe 키 형식을 `[ContextOS: 비밀값 가림]`으로 바꿉니다. 앞글자가 정해지지 않은 AWS 비밀 액세스 키(40자)는 `AWS_SECRET_ACCESS_KEY`·`secretAccessKey`처럼 이름이 붙은 값만 가립니다. |
 
 ## 제한 (알고 쓰는 것)
 

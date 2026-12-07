@@ -14,6 +14,8 @@ enum FakeSecrets {
     static let google = "AI" + "za" + String(repeating: "Gk7-", count: 8) + "abc"
     static let stripe = "sk" + "_live_" + String(repeating: "4eC", count: 8)
     static let stripeRestricted = "rk" + "_live_" + String(repeating: "9Zp", count: 8)
+    /// An AWS secret access key: 40 characters with no fixed prefix.
+    static let awsSecret = "wJalr" + "XUtnFEMI/K7MDENG/" + "bPxRfiCY" + String(repeating: "Q9", count: 5)
     static let all = [aws, awsSession, github, githubPAT, slack, anthropic, openAI, google, stripe, stripeRestricted]
 
     static let begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
@@ -37,6 +39,30 @@ final class SecretMaskerTests: XCTestCase {
         XCTAssertEqual(SecretMasker.masked("Authorization: Bearer \(FakeSecrets.github)"), "Authorization: Bearer \(marker)")
     }
 
+    func testAWSSecretKeyIsMaskedByItsName() {
+        let key = FakeSecrets.awsSecret
+        XCTAssertEqual(key.count, 40)
+        let cases = [
+            ("AWS_SECRET_ACCESS_KEY = \"\(key)\"", "AWS_SECRET_ACCESS_KEY = \"\(marker)\""),
+            ("AWS_SECRET_ACCESS_KEY=\(key)", "AWS_SECRET_ACCESS_KEY=\(marker)"),
+            ("aws_secret_access_key = \(key)", "aws_secret_access_key = \(marker)"),
+            ("  secretAccessKey: '\(key)',", "  secretAccessKey: '\(marker)',"),
+            ("\"SecretAccessKey\": \"\(key)\"", "\"SecretAccessKey\": \"\(marker)\""),
+            ("os.environ[\"AWS_SECRET_ACCESS_KEY\"] = \"\(key)\"", "os.environ[\"AWS_SECRET_ACCESS_KEY\"] = \"\(marker)\""),
+            ("env.setdefault(\"AWS_SECRET_ACCESS_KEY\", \"\(key)\")", "env.setdefault(\"AWS_SECRET_ACCESS_KEY\", \"\(marker)\")"),
+            ("var awsSecretKey = @\"\(key)\";", "var awsSecretKey = @\"\(marker)\";"),
+            ("aws configure set aws_secret_access_key \(key)", "aws configure set aws_secret_access_key \(key)")
+        ]
+        for (source, expected) in cases {
+            XCTAssertEqual(SecretMasker.masked(source), expected, source)
+        }
+        let both = "AWS_ACCESS_KEY_ID = \"\(FakeSecrets.aws)\"\nAWS_SECRET_ACCESS_KEY = \"\(key)\"\nclient(AWS_SECRET_ACCESS_KEY)"
+        let result = SecretMasker.mask(both)
+        XCTAssertEqual(result.count, 2)
+        XCTAssertEqual(result.text, "AWS_ACCESS_KEY_ID = \"\(marker)\"\nAWS_SECRET_ACCESS_KEY = \"\(marker)\"\nclient(AWS_SECRET_ACCESS_KEY)")
+        XCTAssertEqual(SecretMasker.mask(result.text).count, 0)
+    }
+
     func testIdentifiersAndPatternSourceAreLeftWhole() {
         // Intended behavior: only a complete, word-bounded value is masked; a
         // near miss is left whole rather than half-masked.
@@ -49,7 +75,14 @@ final class SecretMaskerTests: XCTestCase {
             "let short = \"" + String(FakeSecrets.github.dropLast()) + "\"",
             "let suffixed = \"" + FakeSecrets.github + "_v2\"",
             "func ghp_helper() { github_pat_count += 1 }",
-            "if key.hasPrefix(\"sk_live_\") || key.hasPrefix(\"xoxb-\") { reject() }"
+            "if key.hasPrefix(\"sk_live_\") || key.hasPrefix(\"xoxb-\") { reject() }",
+            // A name without a 40-character key value, or a value that is
+            // another identifier, a 41-character run or the wrong name.
+            "aws_secret_access_key=os.environ[\"AWS_SECRET_ACCESS_KEY\"]",
+            "SECRET_ACCESS_KEY = AWS_SECRET_ACCESS_KEY_FROM_THE_ENVIRONMENT",
+            "AWS_SECRET_ACCESS_KEY = \"" + FakeSecrets.awsSecret + "X\"",
+            "AWS_SESSION_TOKEN = \"" + FakeSecrets.awsSecret + "\"",
+            "let secretKeyLength = 40 // secret keys are 40 characters"
         ]
         for text in untouched {
             let result = SecretMasker.mask(text)

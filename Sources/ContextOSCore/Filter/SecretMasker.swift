@@ -1,8 +1,9 @@
 import Foundation
 
 /// Masks high-confidence secret values in project text before it reaches an
-/// agent or the local usage log: PEM private key bodies and a few well-known
-/// token shapes. Line count and surrounding code are kept. Generic
+/// agent or the local usage log: PEM private key bodies, a few well-known
+/// token shapes, and AWS secret access keys assigned to a name that says so.
+/// Line count and surrounding code are kept. Generic
 /// `password = ...` guesses are deliberately absent; this is not complete
 /// secret detection.
 public enum SecretMasker {
@@ -16,17 +17,18 @@ public enum SecretMasker {
     /// candidate prefix is returned untouched, before any regex work.
     public static func mask(_ text: String) -> (text: String, count: Int) {
         let hit = text.utf8.withContiguousStorageIfAvailable(candidates) ?? Array(text.utf8).withUnsafeBufferPointer(candidates)
-        guard hit.pem || hit.token else { return (text, 0) }
+        guard hit.pem || hit.token || hit.named else { return (text, 0) }
         var result = text, count = 0
         if hit.pem { count += maskPEM(&result) }
         if hit.token { count += maskTokens(&result) }
+        if hit.named { count += maskNamedValues(&result) }
         return count == 0 ? (text, 0) : (result, count)
     }
 
     public static func masked(_ text: String) -> String { mask(text).text }
 
     // Every pattern below needs one of these literal prefixes.
-    private static func candidates(_ b: UnsafeBufferPointer<UInt8>) -> (pem: Bool, token: Bool) {
+    private static func candidates(_ b: UnsafeBufferPointer<UInt8>) -> (pem: Bool, token: Bool, named: Bool) {
         func has(_ literal: StaticString, _ i: Int) -> Bool {
             let n = literal.utf8CodeUnitCount
             return i + n <= b.count && literal.withUTF8Buffer { l in (0..<n).allSatisfy { b[i + $0] == l[$0] } }
@@ -34,21 +36,27 @@ public enum SecretMasker {
         func byte(_ i: Int, in set: StaticString) -> Bool {
             i < b.count && set.withUTF8Buffer { $0.contains(b[i]) }
         }
-        var pem = false, token = false, i = 0
-        while i < b.count && !(pem && token) {
+        // "secret" in any case: an AWS secret key has no fixed prefix, so its
+        // variable name is what marks it.
+        func secretWord(_ i: Int) -> Bool {
+            i + 6 <= b.count && "secret".utf8.enumerated().allSatisfy { b[i + $0.offset] | 0x20 == $0.element }
+        }
+        var pem = false, token = false, named = false, i = 0
+        while i < b.count && !(pem && token && named) {
             switch b[i] {
             case UInt8(ascii: "P"): pem = pem || has("PRIVATE KEY", i)
             case UInt8(ascii: "A"): token = token || has("AKIA", i) || has("ASIA", i) || has("AIza", i)
             case UInt8(ascii: "g"): token = token || has("github_pat_", i)
                 || (byte(i + 1, in: "h") && byte(i + 2, in: "pousr") && byte(i + 3, in: "_"))
             case UInt8(ascii: "x"): token = token || (has("xox", i) && byte(i + 3, in: "abprs") && byte(i + 4, in: "-"))
-            case UInt8(ascii: "s"): token = token || has("sk-ant-", i) || has("sk-proj-", i)
+            case UInt8(ascii: "s"): token = token || has("sk-ant-", i) || has("sk-proj-", i); named = named || secretWord(i)
+            case UInt8(ascii: "S"): named = named || secretWord(i)
             case UInt8(ascii: "_"): token = token || has("_live_", i)
             default: break
             }
             i += 1
         }
-        return (pem, token)
+        return (pem, token, named)
     }
 
     private static let token = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])(?:" + [
@@ -69,6 +77,27 @@ public enum SecretMasker {
         out.append(contentsOf: text[last...])
         text = out
         return matches.count
+    }
+
+    /// `AWS_SECRET_ACCESS_KEY = "…"`, `aws_secret_access_key: …`,
+    /// `SecretAccessKey => "…"`, `env["AWS_SECRET_ACCESS_KEY"] = "…"` or
+    /// `setdefault("AWS_SECRET_ACCESS_KEY", "…")`: the name, at most two closing
+    /// quotes or brackets, a separator, an optional opening quote, then exactly
+    /// 40 key characters. Only the value (group 1) is masked.
+    private static let namedValue = try! NSRegularExpression(pattern:
+        #"(?i:(?<![A-Za-z0-9])(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key(?![A-Za-z0-9]))["'`\]\)]{0,2}\s*(?::=|=>|[:=,])\s*(?:[@rRbB]?["'`])?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=_-])"#)
+
+    private static func maskNamedValues(_ text: inout String) -> Int {
+        let ns = text as NSString
+        // A real key mixes in a digit, `/` or `+`; a 40-letter identifier
+        // (another variable's name) does not.
+        let ranges = namedValue.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { $0.range(at: 1) }
+            .filter { ns.substring(with: $0).contains { $0.isNumber || $0 == "/" || $0 == "+" } }
+        guard !ranges.isEmpty else { return 0 }
+        let out = NSMutableString(string: ns)
+        for range in ranges.reversed() { out.replaceCharacters(in: range, with: marker) }
+        text = out as String
+        return ranges.count
     }
 
     private static let pemMark = try! NSRegularExpression(pattern: "-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")

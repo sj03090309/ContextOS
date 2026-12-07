@@ -354,7 +354,7 @@ public struct CodeSlicer: Sendable {
             }
             guard i + 1 > bindingEnd, functionEnds.isEmpty, !declarationLines.contains(i + 1),
                   let name = Self.bindingName(lexicon.codeLines[i], language: language) else { continue }
-            bindingEnd = lexicon.declarationEnd(start: i)
+            bindingEnd = language == .csharp ? Self.csharpMemberEnd(lexicon, start: i) : lexicon.declarationEnd(start: i)
             // Keyword arguments and object fields inside an initializer are
             // not additional module variables with those same names.
             symbols.append(Symbol(name: name, kind: .variable, line: i + 1, endLine: bindingEnd))
@@ -424,8 +424,34 @@ public struct CodeSlicer: Sendable {
         return receivers
     }
 
+    /// A C# field, constant, event or property: modifiers, a type, then the
+    /// name followed by `=`, `;`, `{` or `=>`, or alone at the end of the line
+    /// when an Allman-style accessor block follows. Statements such as
+    /// `return x;` or `throw e;` start with a keyword and are not members.
+    private static let csharpMember = CompiledRegex(#"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|readonly|const|volatile|new|required|override|virtual|abstract|sealed|unsafe|extern|event|file)\s+)*(?!(?:return|throw|await|yield|using|namespace|goto|else|case|break|continue|class|struct|interface|enum|record|delegate|operator|implicit|explicit|lock|if|while|for|foreach|switch|catch|do|fixed)\b)[A-Za-z_][A-Za-z0-9_.]*(?:<[^;=()]*>)?(?:\[[\s,]*\])*\??\s+([A-Za-z_@][A-Za-z0-9_]*)\s*(?:=|;|\{|$)"#)
+
+    /// The last line of a C# member: its declaration, or the accessor block
+    /// that opens on the next line (`int Count` / `{` / `get { … }` / `}`).
+    private static func csharpMemberEnd(_ lexicon: SourceLexicon, start: Int) -> Int {
+        let lines = lexicon.codeLines
+        let tail = lines[start].trimmingCharacters(in: .whitespaces)
+        guard !tail.contains("=") && !tail.contains(";") && !tail.contains("{") else { return lexicon.declarationEnd(start: start) }
+        var next = start + 1
+        while next < lines.count && lines[next].trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+        guard next < lines.count, lines[next].trimmingCharacters(in: .whitespaces).hasPrefix("{") else { return start + 1 }
+        var depth = 0
+        for i in next..<lines.count {
+            for c in lines[i].utf8 {
+                if c == 123 { depth += 1 }
+                if c == 125 { depth -= 1; if depth == 0 { return i + 1 } }
+            }
+        }
+        return start + 1
+    }
+
     private static func bindingName(_ line: String, language: Language) -> String? {
         switch language {
+        case .csharp: return csharpMember.firstCaptured(in: line)
         case .swift: return swiftBinding.firstCaptured(in: line)
         case .python: return pythonBinding.firstCaptured(in: line) ?? pythonAnnotation.firstCaptured(in: line)
         case .typescript, .javascript: return HeuristicParser.boundValuePattern.firstCaptured(in: line)
