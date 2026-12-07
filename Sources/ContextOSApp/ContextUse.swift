@@ -14,8 +14,20 @@ struct ContextUse: Equatable, Sendable {
         var receiptMatched = 0
         var bodiesElided = 0
         var incomplete = 0
+        /// `remember` calls (notes saved or refused alike) and `recall` calls.
+        var remembered = 0
+        var recalled = 0
+        /// Answers and prompt hints that carried saved notes without a recall.
+        var notesShown = 0
 
         var isEmpty: Bool { hints == 0 && calls == 0 }
+        var hasMemory: Bool { remembered > 0 || recalled > 0 || notesShown > 0 }
+
+        /// One line for the memory counters, or nil before any memory use.
+        var memoryLine: String? {
+            guard hasMemory else { return nil }
+            return "기억 · 저장 요청 \(remembered.formatted())회 · 찾기 \(recalled.formatted())회 · 자동 전달 \(notesShown.formatted())회"
+        }
 
         /// Tool calls per hint, as a whole percent. Counters are per call, not
         /// per turn, so this can pass 100%.
@@ -28,8 +40,14 @@ struct ContextUse: Equatable, Sendable {
                 hints += totals.calls
                 return
             }
+            if tool == ToolCallCount.memoryNote {
+                notesShown += totals.calls
+                return
+            }
             calls += totals.calls
             incomplete += totals.incomplete
+            if tool == "remember" { remembered += totals.calls }
+            if tool == "recall" { recalled += totals.calls }
             if tool == "read_optimized" {
                 reads += totals.calls
                 receiptSent += totals.receiptSent
@@ -69,7 +87,7 @@ struct ContextUse: Equatable, Sendable {
             use.byDay[row.day, default: Figures()].add(tool: row.tool, row.totals)
             if row.day >= weekStart { use.week.add(tool: row.tool, row.totals) }
             if row.day == todayKey { use.today.add(tool: row.tool, row.totals) }
-            guard row.tool != ToolCallCount.promptHook, !row.project.isEmpty else { continue }
+            guard !ToolCallCount.passiveRows.contains(row.tool), !row.project.isEmpty else { continue }
             let known = projectLatest[row.project]
             projectLatest[row.project] = (max(known?.day ?? row.day, row.day), (known?.calls ?? 0) + row.totals.calls)
         }

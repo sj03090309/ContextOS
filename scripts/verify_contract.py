@@ -71,7 +71,8 @@ def main():
         if args.preparation:
             for index, tool in enumerate(contract["mcp_tools"], start=4):
                 requests.append({"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {
-                    "name": tool["name"], "arguments": {"path": str(project), "query": "login", "token_budget": 250}}})
+                    "name": tool["name"], "arguments": {"path": str(project), "query": "login", "text": "login",
+                                  "token_budget": 250}}})
         response = run(mcp, [], env, stdin="".join(json.dumps(r) + "\n" for r in requests))
         assert response.returncode == 0, "MCP did not exit cleanly on stdin EOF"
         messages = [json.loads(line) for line in response.stdout.splitlines()]
