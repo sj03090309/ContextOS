@@ -300,6 +300,31 @@ struct MainDashboardTests {
             win.close()
         }
     }
+    @Test func windowDockRevealsOnlyNearTheGlassOrTheBottomEdge() {
+        let size = CGSize(width: 1000, height: 700)
+        // Inset band 74pt high; glass 520pt wide, centred (240...760).
+        func area(_ x: CGFloat, _ y: CGFloat, shown: Bool) -> DockReveal.Pointer {
+            DockReveal.pointer(at: CGPoint(x: x, y: y), in: size, dockWidth: 520, band: 74, dockShown: shown)
+        }
+        #expect(DockReveal.pointer(at: nil, in: size, dockWidth: 520, band: 74, dockShown: false) == .outside)
+        #expect(DockReveal.pointer(at: CGPoint(x: 10, y: 10), in: .zero, dockWidth: 520, band: 74, dockShown: true) == .outside)
+        // On the glass, and within reach beside it.
+        #expect(area(500, 660, shown: false) == .nearDock)
+        #expect(area(240 - 40, 640, shown: false) == .nearDock)
+        // Beside the glass but far from it: still the page, the glass stays down.
+        #expect(area(60, 660, shown: false) == .onPage)
+        // The bottom edge strip works anywhere, like the system Dock.
+        #expect(area(20, 695, shown: false) == .nearDock)
+        // Above the band is the page; the shown glass keeps a little slack.
+        #expect(area(500, 610, shown: false) == .onPage)
+        #expect(area(500, 610, shown: true) == .nearDock)
+        #expect(area(500, 590, shown: true) == .onPage)
+        // Scrolling hides the glass only while the pointer is on the page.
+        #expect(DockReveal.hidesOnScroll(.onPage))
+        #expect(!DockReveal.hidesOnScroll(.outside))
+        #expect(!DockReveal.hidesOnScroll(.nearDock))
+    }
+
     @Test func dashboardRendersLightAndDark() throws {
         _ = NSApplication.shared
         let model = DashboardModel(startServices: false)

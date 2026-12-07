@@ -96,7 +96,7 @@ def main():
         server.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                       "clientInfo": {"name": "contextos-benchmark", "version": "1"}})
         tools, _ = server.request("tools/list", {})
-        assert len(tools["tools"]) == 6
+        assert len(tools["tools"]) == 8
         report["tools_list"] = {"tool_count": len(tools["tools"])}
         with tempfile.TemporaryDirectory(prefix="contextos-benchmark-") as directory:
             base = pathlib.Path(directory)
@@ -157,6 +157,24 @@ def main():
             ]:
                 text, _ = server.call(name, root, **arguments)
                 report[name] = {"responded": bool(text)}
+
+            # Project memory: a saved decision is found by recall, travels with
+            # reads of the file it names, and a secret is refused unsaved.
+            root = project("memory", {"auth/login.py": "def login():\n    return 'LOGIN_BODY'\n"})
+            saved, _ = server.call("remember", root, text="로그인 검증은 auth/login.py의 login에서만 한다",
+                                   kind="rule", files="auth/login.py")
+            note = re.search(r"\b(m[a-z0-9]{6})\b", saved).group(1)
+            recalled, _ = server.call("recall", root, query="로그인 검증 위치")
+            plain, _ = server.call("read_optimized", root, query="login", token_budget=8000, fresh=True)
+            secret, _ = server.request("tools/call", {"name": "remember", "arguments": {
+                "path": str(root), "text": "배포 키는 AKIAABCDEFGHIJKLMNOP 이다"}})
+            stored = (root / ".contextos" / "memory.md").read_text()
+            linked = [line for line in plain.splitlines() if note in line]
+            report["project_memory"] = {
+                "recall_found": note in recalled, "recall_tokens": estimate(recalled),
+                "linked_on_read": bool(linked), "linked_note_tokens": estimate("\n".join(linked)),
+                "secret_refused": secret.get("isError") is True and "AKIA" not in stored,
+                "git_ignored": (root / ".contextos" / ".gitignore").read_text() == "*\n"}
 
             root = project("privacy", {"public.py": "def login():\n    return 'PUBLIC_BODY'\n",
                          ".env": "DUMMY_PRIVATE_VALUE", "credentials.json": "DUMMY_PRIVATE_VALUE",
@@ -230,6 +248,9 @@ def main():
         assert report["session_dedup"]["other_context_body_present"]
         assert all(item["response_tokens"] <= item["budget"] for item in report["complete_response_budgets"])
         assert "symbols: 10" in report["forced_reindex"]["second"]
+        memory = report["project_memory"]
+        assert memory["recall_found"] and memory["linked_on_read"] and memory["secret_refused"] and memory["git_ignored"]
+        assert memory["linked_note_tokens"] <= 80, memory
         matrix_tests = pathlib.Path(__file__).with_name("test_verify_context_matrix.py")
         subprocess.run([sys.executable, str(matrix_tests), "--binary", args.binary], check=True)
 

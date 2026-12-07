@@ -132,6 +132,13 @@ struct ToolCallUsageTests {
         #expect(!empty.contains("반환율"))
         #expect(text([:], days: 1).contains("오늘 (2026-12-03)"))
 
+        #expect(empty.contains("기억 자동 전달(memory_note): 0회"))
+        // Notes handed over on their own are not tool calls.
+        let notesOnly = text([ToolCallCount.memoryNote: ToolCallTotals(calls: 4)])
+        #expect(notesOnly.contains("기억 자동 전달(memory_note): 4회"))
+        #expect(notesOnly.contains("기록된 호출이 없습니다"))
+        #expect(!notesOnly.contains("  memory_note: 4회"))
+
         let hintsOnly = text([ToolCallCount.promptHook: ToolCallTotals(calls: 9), "restore_session": ToolCallTotals(calls: 2)])
         #expect(hintsOnly.contains("힌트는 9번 넣었지만 read_optimized 호출은 없었습니다"))
         #expect(text(["restore_session": ToolCallTotals(calls: 2)]).contains("read_optimized 호출이 없어서"))

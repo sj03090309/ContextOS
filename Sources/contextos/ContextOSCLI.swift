@@ -187,13 +187,20 @@ struct Hook: ParsableCommand {
 
         // Skip files injected on the previous prompt of this session, so a long
         // session doesn't keep re-injecting the same context every turn.
-        let stateURL = Self.stateURL(root: root, sessionID: obj["session_id"] as? String)
+        let sessionID = obj["session_id"] as? String
+        let stateURL = Self.stateURL(root: root, sessionID: sessionID)
         let previous = Self.loadPreviousPaths(stateURL)
 
         let service = ContextService()
-        guard let (allPaths, text) = try? service.promptContext(
-            query: prompt, projectRoot: root, excluding: previous) else { return }
-        Self.savePreviousPaths(stateURL, allPaths)   // remember this turn's full set
+        let files = try? service.promptContext(query: prompt, projectRoot: root, excluding: previous)
+        if let files { Self.savePreviousPaths(stateURL, files.allPaths) }   // remember this turn's full set
+        // Saved notes the prompt touches, each at most once per session: a
+        // note does not change between turns the way relevant files do.
+        let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
+        let shownNotes = Self.loadPreviousPaths(notesURL)
+        let notes = ProjectMemory.promptHint(prompt: prompt, projectRoot: root, excluding: shownNotes)
+        guard files != nil || notes != nil else { return }
+        let text = [files?.text, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
         let payload: [String: Any] = [
             "hookSpecificOutput": [
@@ -206,10 +213,20 @@ struct Hook: ParsableCommand {
             // Counted only when a hint really went out, after it is written, so
             // injected hints can be compared with read_optimized calls. One
             // short best-effort write: this runs on every prompt.
-            UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),
-                                      maxWaitMilliseconds: 100)
+            if files != nil {
+                UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),
+                                          maxWaitMilliseconds: 100)
+            }
+            if let notes {
+                Self.savePreviousPaths(notesURL, Array((Array(shownNotes) + notes.ids).suffix(Self.notesPerSession)))
+                UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.memoryNote, project: root.path),
+                                          maxWaitMilliseconds: 100)
+            }
         }
     }
+
+    /// Notes remembered as shown in one session; older ids may show again.
+    static let notesPerSession = 200
 
     /// Fire a cross-process notification to the menu-bar app, giving the daemon
     /// a beat to deliver it before this short-lived process exits.
@@ -221,12 +238,13 @@ struct Hook: ParsableCommand {
 
     /// Per-(project, session) state file holding the last prompt's injected
     /// paths. Lives under .contextos (self-ignored), so it never dirties git.
-    private static func stateURL(root: URL, sessionID: String?) -> URL {
+    private static func stateURL(root: URL, sessionID: String?, kind: String? = nil) -> URL {
         // Sanitize to a stable filename. NB: String.hashValue is randomly seeded
         // per process, so it must NOT be used here — it'd differ every run.
         let sid = (sessionID ?? "default").filter { $0.isLetter || $0.isNumber || $0 == "-" }
         let key = sid.isEmpty ? "default" : String(sid.prefix(64))
-        return root.appendingPathComponent(".contextos/.hook-\(key).json")
+        // The key holds no ".", so a kind suffix cannot meet another session's file.
+        return root.appendingPathComponent(".contextos/.hook-\(key)\(kind.map { ".\($0)" } ?? "").json")
     }
 
     private static func loadPreviousPaths(_ url: URL) -> Set<String> {

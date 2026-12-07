@@ -50,8 +50,9 @@ public extension ContextService {
 
     /// A compact "state of the project" summary for the start of a session:
     /// git branch, uncommitted changes, recent commits, recent ContextOS
-    /// optimizations in this project, and index size.
-    func sessionSnapshot(projectRoot: URL) -> String {
+    /// optimizations in this project, the newest saved notes, and index size.
+    /// `memory` takes notes the caller already read; nil reads them here.
+    func sessionSnapshot(projectRoot: URL, memory: [String]? = nil) -> String {
         guard (try? ProjectFileAccess(root: projectRoot)) != nil else { return "Project is unavailable or protected." }
         var out = ["Session snapshot: \(projectRoot.path)"]
 
@@ -91,6 +92,8 @@ public extension ContextService {
                 }
             }
         }
+
+        out += memory ?? ProjectMemory.summaryLines(projectRoot: projectRoot)
 
         if let s = try? summary(projectRoot: projectRoot) {
             out.append("Index: \(s.files) files, \(s.symbols) symbols, \(TokenEstimator.humanReadable(s.estimatedTotalTokens)) if sent whole")
