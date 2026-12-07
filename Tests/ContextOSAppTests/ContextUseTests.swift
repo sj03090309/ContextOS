@@ -43,6 +43,21 @@ struct ContextUseTests {
         #expect(ContextUse.Figures().callsPerHint == nil)
     }
 
+    @Test("Memory calls count as calls; notes handed over on their own count apart")
+    func memory() {
+        let use = ContextUse.make(rows: [
+            row("2026-12-05", "/a", "remember", calls: 2),
+            row("2026-12-05", "/a", "recall", calls: 3),
+            row("2026-12-05", "/b", ToolCallCount.memoryNote, calls: 4),
+        ], clientRows: [], now: now, calendar: calendar)
+        #expect(use.today.calls == 5)
+        #expect(use.today.remembered == 2 && use.today.recalled == 3 && use.today.notesShown == 4)
+        #expect(use.today.memoryLine == "기억 · 저장 요청 2회 · 찾기 3회 · 자동 전달 4회")
+        // A project that only received notes is not one an agent called from.
+        #expect(use.projects == ["/a"])
+        #expect(ContextUse.Figures().memoryLine == nil)
+    }
+
     @Test("Agents keep their own today, week and last call")
     func clients() {
         let last = now.timeIntervalSince1970 - 300

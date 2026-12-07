@@ -6,6 +6,12 @@ public struct ToolCallCount: Sendable, Equatable {
     /// Row for a hint injected by the Claude Code prompt hook. Not an MCP tool;
     /// kept beside them so injected hints can be compared with real calls.
     public static let promptHook = "prompt_hook"
+    /// Row for saved notes handed over without a `recall` call: in the prompt
+    /// hook, `restore_session`, or after a context result for a file a note
+    /// names. Counted once per delivery, not per note; not a tool call either.
+    public static let memoryNote = "memory_note"
+    /// Rows that count deliveries ContextOS made on its own, not agent calls.
+    public static let passiveRows: Set<String> = [promptHook, memoryNote]
 
     public var tool: String
     public var project: String
@@ -22,6 +28,9 @@ public struct ToolCallCount: Sendable, Equatable {
     /// Which agent made the call, as `agentLabel(forClient:)` names it. Nil for
     /// the prompt hook, which is not a tool call.
     public var client: String?
+    /// Not stored: tells the caller this answer also carried saved notes, so
+    /// it adds one `memoryNote` row.
+    public var memoryDelivered = false
 
     public init(tool: String, project: String, receiptSent: Bool = false,
                 receiptMatched: Bool = false, bodiesElided: Int = 0,
@@ -116,18 +125,20 @@ public enum ToolCallReport {
                             firstDay: String, lastDay: String) -> String {
         let tools = MCPToolContract.all.compactMap { $0["name"] as? String }
         let hints = totals[ToolCallCount.promptHook]?.calls ?? 0
+        let notes = totals[ToolCallCount.memoryNote]?.calls ?? 0
         let reads = totals["read_optimized"] ?? ToolCallTotals()
-        let toolCalls = totals.filter { $0.key != ToolCallCount.promptHook }.values.reduce(0) { $0 + $1.calls }
+        let toolCalls = totals.filter { !ToolCallCount.passiveRows.contains($0.key) }.values.reduce(0) { $0 + $1.calls }
 
         var lines = [days <= 1 ? "ContextOS 도구 호출 기록 · 오늘 (\(lastDay))"
                                : "ContextOS 도구 호출 기록 · 최근 \(days)일 (\(firstDay) ~ \(lastDay))",
                      "", "도구별 호출"]
         for tool in tools { lines.append("  \(tool): \(totals[tool]?.calls ?? 0)회") }
         // Rows written by another version whose tool is not in this catalogue.
-        for tool in totals.keys.sorted() where tool != ToolCallCount.promptHook && !tools.contains(tool) {
+        for tool in totals.keys.sorted() where !ToolCallCount.passiveRows.contains(tool) && !tools.contains(tool) {
             lines.append("  \(tool): \(totals[tool]?.calls ?? 0)회")
         }
         lines.append("  프롬프트 힌트 주입(\(ToolCallCount.promptHook)): \(hints)회")
+        lines.append("  기억 자동 전달(\(ToolCallCount.memoryNote)): \(notes)회")
 
         if reads.calls > 0 {
             lines += ["", "read_optimized receipt",

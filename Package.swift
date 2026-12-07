@@ -14,7 +14,7 @@ let preparationSettings: [SwiftSetting] = portablePreparation ? [.define("CONTEX
 let preparationExcludes = [
     "Platform/macOS", "Analytics", "Git", "Health", "Integration", "Registry",
     "Indexer/Indexer.swift", "Indexer/ProjectScanner.swift",
-    "Service/ContextService.swift", "Service/SessionTools.swift"
+    "Service/ContextService.swift", "Service/SessionTools.swift", "Service/MemoryTools.swift"
 ]
 var products: [Product] = [
     .library(name: "ContextOSCore", targets: ["ContextOSCore"]),

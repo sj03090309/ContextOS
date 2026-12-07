@@ -40,6 +40,13 @@ def main():
                     assert by_name["index_project"]["annotations"]["readOnlyHint"] is False
                     assert "receipt" in by_name["read_optimized"]["inputSchema"]["properties"]
                     checks.append("tool annotations and receipt input advertised")
+                    # Memory writes are the only edits to project files besides the index.
+                    assert by_name["remember"]["annotations"]["readOnlyHint"] is False
+                    assert by_name["remember"]["annotations"]["destructiveHint"] is True
+                    assert by_name["remember"]["inputSchema"]["required"] == ["text"]
+                    assert by_name["recall"]["annotations"]["readOnlyHint"] is True
+                    assert by_name["recall"]["annotations"]["destructiveHint"] is False
+                    checks.append("memory tool annotations advertised")
             finally:
                 negotiation.close()
         server = MCP(args.binary, cwd=directory, environment={"CONTEXTOS_MODEL": "gpt-4"})
@@ -73,6 +80,13 @@ def main():
             ]:
                 invalid.append({"jsonrpc": "2.0", "id": len(invalid) + 10, "method": "tools/call",
                                 "params": {"name": "read_optimized", "arguments": {"query": "x", **bad_args}}})
+            for name, bad_args in [
+                ("remember", {}), ("remember", {"text": 3}), ("remember", {"text": "x", "kind": 1}),
+                ("remember", {"text": "x", "files": ["a.py"]}), ("recall", {"limit": 0}),
+                ("recall", {"limit": True}), ("recall", {"query": 7})
+            ]:
+                invalid.append({"jsonrpc": "2.0", "id": len(invalid) + 10, "method": "tools/call",
+                                "params": {"name": name, "arguments": bad_args}})
             for request in invalid:
                 response = exchange(json.dumps(request))
                 assert response.get("error", {}).get("code") in [-32600, -32602], response
@@ -89,6 +103,13 @@ def main():
             text, _ = server.call("read_optimized", root, query="selected", token_budget=8000.0)
             assert "CURRENT_BODY" in text
             checks.append("valid integral numeric budget and real body delivery")
+
+            # recall's query is optional and may be empty (newest notes); an
+            # empty memory answers without creating any file.
+            for arguments in [{}, {"query": ""}, {"query": "  ", "limit": 3}]:
+                response, _ = server.request("tools/call", {"name": "recall", "arguments": {"path": str(root), **arguments}})
+                assert not response.get("isError") and "memory.md" not in str(list((root / ".contextos").iterdir())), response
+            checks.append("optional empty recall query accepted without writing")
 
             def context(tool="read_optimized", **arguments):
                 call_args = {"path": str(root), "query": "entry.py", **arguments}

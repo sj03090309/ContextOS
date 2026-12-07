@@ -164,7 +164,16 @@ final class MCPServer {
             case "get_project_rules":
                 result = toolResult(toolProjectRules(args))
             case "restore_session":
-                result = toolResult(toolRestoreSession(args))
+                result = toolResult(toolRestoreSession(args, count: &count))
+            case "remember":
+                let reply = ProjectMemory.remember(text: string(args, "text") ?? "", kind: string(args, "kind"),
+                                                   files: string(args, "files"), replaces: string(args, "replaces"),
+                                                   projectRoot: projectRoot(from: args))
+                result = toolResult(reply.text, isError: reply.isError)
+            case "recall":
+                let reply = ProjectMemory.recall(query: string(args, "query"), limit: integer(args, "limit"),
+                                                 projectRoot: projectRoot(from: args))
+                result = toolResult(reply.text, isError: reply.isError)
             default:
                 reply(id: id, result: toolResult("Unknown tool: \(name)", isError: true))
                 return
@@ -173,6 +182,9 @@ final class MCPServer {
             // Counted only for a call that succeeded, and after its reply, so
             // the local counters can never fail, change or delay an answer.
             UsageStore.recordToolCall(count)
+            if count.memoryDelivered {
+                UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.memoryNote, project: count.project))
+            }
             #endif
         } catch let error as PlatformSupportError {
             reply(id: id, result: toolResult(error.localizedDescription, isError: true))
@@ -214,7 +226,17 @@ final class MCPServer {
             let selection = try service.relevantContext(query: query, projectRoot: root, tokenBudget: request.budget)
             guard !selection.isEmpty || !selection.omissions.isEmpty else { return request.noMatches() }
             count.incomplete = !selection.omissions.isEmpty
-            return request.result(request.plan(selection), status: selection.omissions.isEmpty ? "ok" : "incomplete")
+            var plan = request.plan(selection)
+            // Notes about the planned files, only while the whole answer fits.
+            let notes = ProjectMemory.linkedLines(paths: selection.included.map(\.path), projectRoot: root)
+            if !notes.isEmpty {
+                let candidate = plan + "\n" + notes.joined(separator: "\n")
+                if request.estimator.estimate(text: candidate) <= request.budget {
+                    plan = candidate
+                    count.memoryDelivered = true
+                }
+            }
+            return request.result(plan, status: selection.omissions.isEmpty ? "ok" : "incomplete")
         }
 
         // A model switch also starts a new history: the new reader may count
@@ -230,18 +252,27 @@ final class MCPServer {
         // Optional lines, most useful first; each is kept only while the whole
         // text, counted as sent, still fits the budget.
         var text = bundle, cost = delivered, sentReceipt = false
-        var extras: [(line: String, isReceipt: Bool)] = []
-        if !bundle.isEmpty, !receipt.isEmpty { extras.append((receipt, true)) }
+        var extras: [(line: String, kind: Extra)] = []
+        if !bundle.isEmpty, !receipt.isEmpty { extras.append((receipt, .receipt)) }
+        // A short sign that relevant code did not fit comes before saved notes:
+        // notes can still be fetched with recall, a missed selection cannot.
         if !bundle.isEmpty, let guidance = ContextOptimizer.scoreGuidance(included: selection.included, excluded: selection.excluded) {
-            extras.append(((bundle.hasSuffix("\n") ? "" : "\n") + "// " + guidance + "\n", false))
+            extras.append(("// " + guidance + "\n", .guidance))
         }
+        // Saved decisions about the delivered files: why this code is the way it is.
+        let notes = bundle.isEmpty ? [] : ProjectMemory.linkedLines(paths: selection.included.map(\.path), projectRoot: root)
+        if !notes.isEmpty { extras.append((notes.joined(separator: "\n") + "\n", .memory)) }
         for extra in extras {
-            let candidate = extra.isReceipt ? text + extra.line
-                : (sentReceipt ? String(text.dropLast(receipt.count)) + extra.line + receipt : text + extra.line)
+            let isReceipt = extra.kind == .receipt
+            // Comment lines start on a line of their own, inserted before the receipt.
+            let base = isReceipt || !sentReceipt ? text : String(text.dropLast(receipt.count))
+            let line = isReceipt || base.hasSuffix("\n") ? extra.line : "\n" + extra.line
+            let candidate = base + line + (isReceipt || !sentReceipt ? "" : receipt)
             let candidateCost = request.estimator.estimate(text: candidate)
             guard candidateCost <= request.budget else { continue }
             text = candidate; cost = candidateCost
-            if extra.isReceipt { sentReceipt = true }
+            if isReceipt { sentReceipt = true }
+            if extra.kind == .memory { count.memoryDelivered = true }
         }
         count.incomplete = !selection.omissions.isEmpty
         service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: cost,
@@ -279,13 +310,18 @@ final class MCPServer {
         return rules
     }
 
-    private func toolRestoreSession(_ args: [String: Any]) -> String {
+    private func toolRestoreSession(_ args: [String: Any], count: inout ToolCallCount) -> String {
         let root = projectRoot(from: args)
         // Best-effort index so the snapshot can report project size; a failure
         // here shouldn't block the git/status half of the summary.
         _ = try? service.ensureIndexed(projectRoot: root)
-        return service.sessionSnapshot(projectRoot: root)
+        let memory = ProjectMemory.summaryLines(projectRoot: root)
+        count.memoryDelivered = !memory.isEmpty
+        return service.sessionSnapshot(projectRoot: root, memory: memory)
     }
+
+    /// Optional lines after a `read_optimized` bundle, in priority order.
+    private enum Extra { case receipt, memory, guidance }
 
     // MARK: - Argument helpers
 
@@ -318,8 +354,11 @@ final class MCPServer {
             guard let property = properties[key] else { continue }
             switch property["type"] as? String {
             case "string":
+                // A required query must say something; recall's optional one
+                // may be empty and then lists the newest notes.
                 guard let string = value as? String, !string.contains("\0"),
-                      key != "query" || !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                      key != "query" || !required.contains("query")
+                        || !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             case "integer":
                 guard let number = integer(args, key), number >= (property["minimum"] as? Int ?? Int.min) else { return false }
             case "number":
