@@ -82,7 +82,13 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 | `index_project` | 강제 재인덱싱 |
 | `project_stats` | 인덱스 통계 |
 | `get_project_rules` | 루트의 규칙 파일(`.contextos/rules.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Copilot·Cursor·Windsurf 규칙) |
-| `restore_session` | 브랜치·미커밋 변경·최근 활동 요약 |
+| `restore_session` | 브랜치·미커밋 변경·최근 활동 요약, 저장된 기억 몇 줄 |
+| `remember` | 사용자가 정한 결정·규칙·교훈을 `.contextos/memory.md`에 한 줄 저장(비밀값·숨은 문자·지시문 형태는 거부) |
+| `recall` | 저장한 기억 찾기. 질의를 비우면 최신순 |
+
+### 프로젝트 기억
+
+`remember`가 쓰는 `.contextos/memory.md`는 사람이 읽고 고칠 수 있는 Markdown입니다. `.contextos/.gitignore`(`*`) 때문에 기본은 이 컴퓨터에만 남고, 팀과 나누려면 그 파일에 `!memory.md`를 더해 커밋합니다. 기억은 에이전트가 부르지 않아도 전달됩니다. 기억이 묶인 파일을 `read_optimized`·`get_relevant_context`로 읽으면 그 기억이 함께 붙고, Claude 훅은 프롬프트와 겹치는 기억을 세션마다 한 번만 붙입니다. 기억은 참고 자료이며 지금 코드·사용자 요청과 다르면 그쪽을 따르라고 함께 적습니다. 틀린 기억은 `remember`의 `replaces`로 바꾸거나 파일을 직접 고칩니다.
 
 ### 모델별 컨텍스트 예산
 

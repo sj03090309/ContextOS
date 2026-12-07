@@ -179,6 +179,11 @@ struct TodayDashboard: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2),
                           spacing: 10) { funnelTiles(rate) }
             }
+            if let memory = figures.memoryLine {
+                Label(memory, systemImage: "bookmark")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    .help("remember·recall 호출과, 프롬프트 힌트·restore_session·코드 결과에 저장된 기억을 붙인 횟수예요.")
+            }
         }
         .help("ContextOS가 이 Mac에 남긴 호출 횟수예요. 요청 문장이나 파일 이름은 기록하지 않아요.")
     }

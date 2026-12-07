@@ -55,10 +55,9 @@ struct MainDashboardView: View {
                 .padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
         }
-        // Content scrolls beneath the glass rather than stopping above it.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            MainDashboardDock().padding(.top, 8).padding(.bottom, 18)
-        }
+        // Content scrolls beneath the glass rather than stopping above it, and
+        // the glass rides down out of the way while the page is in use.
+        .modifier(AutoHidingDock { MainDashboardDock() })
         .background(SoftBackdrop().ignoresSafeArea())
         .tint(Brand.accent)
         .onAppear { model.setHistoryVisible(ui.windowPage == .history) }
@@ -143,6 +142,9 @@ struct DayContextCard: View {
                 tile("receipt 반환", "\(figures.receiptSent) / \(figures.reads)")
                 tile("불완전 표시", "\(figures.incomplete)회", warn: figures.incomplete > 0)
                 tile("AI 사용량", tokens.map { TokenEstimator.korean($0) } ?? "기록 없음")
+            }
+            if let memory = figures.memoryLine {
+                Label(memory, systemImage: "bookmark").font(.caption).foregroundStyle(.secondary)
             }
             if figures.isEmpty {
                 Text("이날 기록된 ContextOS 호출이 없어요.").font(.caption).foregroundStyle(.secondary)
@@ -235,6 +237,124 @@ private struct MainDashboardDock: View {
             model.refresh()
         }
         .keyboardShortcut("r", modifiers: .command)
+    }
+}
+
+/// Where the pointer is, for the window dock. The dock comes back when the
+/// pointer reaches the glass (or the window's bottom edge) or leaves the
+/// window, and rides down while the pointer works on the page above it.
+enum DockReveal {
+    enum Pointer: Equatable { case outside, nearDock, onPage }
+
+    /// Room the pointer may drift past the glass before it leaves, so a pointer
+    /// resting on the glass's rim cannot make it bob.
+    static let slack: CGFloat = 24
+    /// Sideways reach of the reveal area beyond the glass on each side.
+    static let reach: CGFloat = 48
+    /// A strip along the whole bottom edge also brings the glass back, as the
+    /// system Dock does, for a pointer that does not aim at the centre.
+    static let edge: CGFloat = 14
+    /// A pointer crossing the page on its way elsewhere does not send the glass
+    /// down; one that stays on the page this long does.
+    static let hideDelay: Duration = .milliseconds(320)
+
+    /// - Parameters:
+    ///   - size: the window content the pointer is measured in.
+    ///   - dockWidth: the glass's own width; it sits centred.
+    ///   - band: height of the bottom inset that holds the glass and its margins.
+    static func pointer(at location: CGPoint?, in size: CGSize, dockWidth: CGFloat,
+                        band: CGFloat, dockShown: Bool) -> Pointer {
+        guard let location, size.width > 0, size.height > 0 else { return .outside }
+        if location.y >= size.height - edge { return .nearDock }
+        let slack = dockShown ? Self.slack : 0
+        let top = size.height - max(0, band) - slack
+        let halfWidth = max(0, dockWidth) / 2 + reach + slack
+        return location.y >= top && abs(location.x - size.width / 2) <= halfWidth ? .nearDock : .onPage
+    }
+
+    /// Scrolling is using the page when the pointer is on it. A pointer on the
+    /// glass, or not seen yet (a window opened under a still pointer), keeps it.
+    static func hidesOnScroll(_ pointer: Pointer) -> Bool { pointer == .onPage }
+}
+
+/// The window's floating dock, kept out of the page's way: it slides below the
+/// window edge while the page is scrolled or the pointer works on it, and
+/// slides back when the pointer comes to it. The layout never moves, so content
+/// does not jump. VoiceOver, Switch Control and keyboard navigation keep the
+/// glass in place, as their focus would still reach a hidden one; Reduce Motion
+/// fades it.
+///
+/// State lives here, not in the page, so a pointer move redraws only the dock,
+/// and only when the pointer crosses into another `DockReveal.Pointer` area.
+struct AutoHidingDock<Dock: View>: ViewModifier {
+    @ViewBuilder let dock: Dock
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var shown = true
+    @State private var pointer = DockReveal.Pointer.outside
+    @State private var size = CGSize.zero
+    @State private var dockWidth: CGFloat = 0
+    @State private var band = GlassDock.inlineHeight + 26
+
+    func body(content: Content) -> some View {
+        let pinned = voiceOver || switchControl || NSApplication.shared.isFullKeyboardAccessEnabled
+        let hidden = !shown && !pinned
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                dock
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { dockWidth = $0 }
+                    .padding(.top, 8).padding(.bottom, 18)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { band = $0 }
+                    // Past the window edge, with room for the glass's shadow.
+                    .offset(y: hidden && !reduced ? band + 12 : 0)
+                    .opacity(hidden && reduced ? 0 : 1)
+                    .allowsHitTesting(!hidden)
+                    .animation(reduced ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.86),
+                               value: hidden)
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                var location: CGPoint?
+                if case .active(let point) = phase { location = point }
+                let next = DockReveal.pointer(at: location, in: size, dockWidth: dockWidth,
+                                              band: band, dockShown: shown)
+                guard next != pointer else { return }
+                pointer = next
+                if next != .onPage, !shown { shown = true }
+            }
+            .task(id: pointer) {
+                guard pointer == .onPage, shown else { return }
+                try? await Task.sleep(for: DockReveal.hideDelay)
+                if !Task.isCancelled, pointer == .onPage { shown = false }
+            }
+            .modifier(OnPageScroll {
+                if shown, DockReveal.hidesOnScroll(pointer) { shown = false }
+            })
+            .onChange(of: appearsActive) { _, active in
+                // A window brought back (closed with ⌘W and reopened, or after
+                // another app) never saw the old pointer leave: start shown.
+                guard active else { return }
+                shown = true
+                pointer = .outside
+            }
+    }
+}
+
+/// Runs `action` when the person starts scrolling the page. macOS 14 has no
+/// scroll phase; there the pointer alone moves the dock.
+private struct OnPageScroll: ViewModifier {
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .interacting { action() }
+            }
+        } else {
+            content
+        }
     }
 }
 
