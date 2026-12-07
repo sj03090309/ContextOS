@@ -282,6 +282,45 @@ struct LanguageCoverageTests {
         #expect(!result.content.contains("return 44;"))
         #expect(result.content.contains("// …"))
     }
+
+    @Test("A sliced C# method keeps the fields and properties it reads")
+    func csharpMembers() {
+        let filler = (0..<45).map { "        public int Unused\($0)()\n        {\n            return \($0);\n        }" }.joined(separator: "\n")
+        let source = """
+        namespace Shop
+        {
+            public class PaymentService
+            {
+                private readonly decimal _limit = 1_000_000m;
+                private const string Currency = "KRW";
+                private static int _unusedCounter;
+                public decimal Fee { get; set; } = 0.03m;
+                public bool Enabled
+                {
+                    get { return _enabled; }
+                }
+                private bool _enabled = true;
+                public string Label => Currency + " pay";
+
+                public decimal Charge(decimal amount)
+                {
+                    if (!Enabled || amount > _limit) throw new InvalidOperationException(Label);
+                    return amount * (1 + Fee);
+                }
+        \(filler)
+            }
+        }
+        """
+        let result = CodeSlicer().slice(source: source, language: .csharp, terms: ["charge"])
+        #expect(result.sliced)
+        for line in ["private readonly decimal _limit = 1_000_000m;", "public decimal Fee { get; set; } = 0.03m;",
+                     "get { return _enabled; }", "private bool _enabled = true;", "public string Label => Currency + \" pay\";",
+                     "private const string Currency = \"KRW\";"] {
+            #expect(result.content.contains(line), "\(line)")
+        }
+        #expect(!result.content.contains("_unusedCounter"))
+        #expect(!result.content.contains("return 44;"))
+    }
 }
 
 @Suite("Project import resolution")
