@@ -3,7 +3,7 @@
 `get_project_rules`가 이 파일을 에이전트에게 전달합니다. 짧게 유지합니다.
 
 ## 배포와 작업 위치
-- `~/Desktop/ContextOS` 체크아웃의 `Sources/`·`NativeWidgets/`·`scripts/` 등을 저장하면 개발용 자동 업데이트가 Release 빌드 후 `/Applications/ContextOS.app`을 교체합니다(`docs/DEVELOPMENT.md`). 끝나지 않은 작업은 git worktree에서 합니다.
+- `~/Desktop/coding/ContextOS` 체크아웃의 `Sources/`·`NativeWidgets/`·`scripts/` 등을 저장하면 개발용 자동 업데이트가 Release 빌드 후 `/Applications/ContextOS.app`을 교체합니다(`docs/DEVELOPMENT.md`). 끝나지 않은 작업은 git worktree에서 합니다.
 - Windows(`Windows/`, `Sources/CWindowsNative`, `Platform/Windows`)는 계획 단계입니다. 요청 없이 고치지 않습니다.
 - 공개 배포(서명·공증·판매)는 아직 범위 밖입니다.
 
