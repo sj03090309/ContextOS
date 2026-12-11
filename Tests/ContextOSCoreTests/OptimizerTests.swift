@@ -110,6 +110,30 @@ struct ContextOptimizerTests {
         #expect(selection.estimatedTokens <= 400)
     }
 
+    @Test("a test marker or one expanded word does not make a file the query focus")
+    func focusNeedsTwoTopics() throws {
+        let store = try IndexStore(path: ":memory:")
+        func add(_ path: String, _ symbol: String) throws {
+            let id = try store.insertFile(IndexedFile(relativePath: path, language: .python, byteSize: 1200,
+                                                      lineCount: 40, contentHash: "h", modifiedAt: 0))
+            try store.insertSymbol(Symbol(name: symbol, kind: .function, line: 1), fileID: id)
+        }
+        try add("django/humanize.py", "naturaltime")
+        try add("tests/test_filter.py", "test_filter_values")
+        try add("admin/date_time_shortcuts.py", "shortcuts")
+        // Enough other files that "filter", "time" and "date" are rare terms.
+        for index in 0..<20 { try add("pkg/module_\(index).py", "unrelated_\(index)") }
+        // As QueryRefiner expands "테스트" and "시간" for ContextService.
+        let snapshot = IndexSnapshot(files: try store.allFiles(), symbolsByFile: try store.symbolsByFile(),
+                                     importsByFile: try store.importsByFile())
+        let selection = ContextOptimizer().selectContext(
+            query: "naturaltime 필터 테스트 시간", from: snapshot, tokenBudget: 100_000,
+            overrideTerms: ["naturaltime", "filter", "test", "time", "date"],
+            termSources: ["time": "시간", "date": "시간"])
+        #expect(selection.included.contains { $0.path == "django/humanize.py" })
+        #expect(!selection.included.contains { $0.reasons.contains { $0.hasPrefix("query focus ") } })
+    }
+
     @Test("empty query yields empty selection")
     func emptyQuery() throws {
         let store = try makeStore()

@@ -34,13 +34,17 @@ public struct ContextOptimizer: Sendable {
     // Git recency boosts (Smart Context Builder): actively-edited files rise.
     private static let gitChangedBoost = 3.0
     private static let gitRecentBoost = 1.5
+    static let testMarkers: Set<String> = ["test", "tests", "spec", "specs"]
 
     public func selectContext(
         query: String,
         from snapshot: IndexSnapshot,
         tokenBudget: Int,
         signals: GitSignals = .empty,
-        overrideTerms: [String]? = nil
+        overrideTerms: [String]? = nil,
+        // Expanded term → the query word it came from ("시간" gives "time"
+        // and "date"), so one word cannot count as two topics.
+        termSources: [String: String] = [:]
     ) -> ContextSelection {
         // Use actively-refined terms when provided, else derive from the query.
         let terms = overrideTerms ?? TextTokens.queryTerms(TextTokens.withoutFileReferences(query))
@@ -199,8 +203,11 @@ public struct ContextOptimizer: Sendable {
                 let testPath = lexical.pathWords.contains("tests") || lexical.pathWords.contains("test")
                     || lexical.stemWords.contains("spec") || lexical.stemWords.contains("specs")
                 if testPath && !wantsTests && references.isEmpty { score *= 0.55 }
-                let stemMatches = lexical.stemWords.intersection(terms)
-                if stemMatches.count >= 2 && stemMatches.contains(where: { idf($0) >= 1 }) && (!testPath || wantsTests) {
+                // "test" in a test file's name marks it as a test, not its
+                // topic: "테스트를 돌려" must not make test_filter.py the focus
+                // of a request about a template filter.
+                let stemMatches = lexical.stemWords.intersection(terms).subtracting(Self.testMarkers)
+                if Set(stemMatches.map { termSources[$0] ?? $0 }).count >= 2 && stemMatches.contains(where: { idf($0) >= 1 }) && (!testPath || wantsTests) {
                     focusedFilePaths.insert(file.relativePath)
                     fileReasons.insert("query focus \(lexical.stem)", at: 0)
                 }

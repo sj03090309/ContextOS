@@ -277,13 +277,16 @@ public struct QueryRefiner: Sendable {
 
     /// Closest vocabulary word within a length-scaled edit-distance threshold.
     static func closest(_ term: String, in vocab: Set<String>) -> String? {
-        guard term.count >= 3 else { return nil }
+        // Three-letter words and changed first letters are rarely typos: in
+        // the A/B tasks they turned "pad" into "bad", "ago" into "agg" and
+        // "create" into "rate", and ranked files on the wrong word.
+        guard term.count >= 4, let first = term.first else { return nil }
         let maxDist = term.count >= 6 ? 2 : 1
         var best: String?
         var bestDist = maxDist + 1
         var ambiguous = false
         let termChars = Array(term)
-        for word in vocab where abs(word.count - term.count) <= maxDist {
+        for word in vocab where word.first == first && abs(word.count - term.count) <= maxDist {
             let d = editDistance(termChars, Array(word))
             if d > 0 && d < bestDist {
                 bestDist = d; best = word; ambiguous = false

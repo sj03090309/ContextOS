@@ -135,7 +135,9 @@ public struct ContextService: Sendable {
                                      importsByFile: try store.importsByFile())
         var selection = optimizer.selectContext(
             query: relativeQuery, from: snapshot, tokenBudget: tokenBudget,
-            signals: pendingSignals?.value ?? .empty, overrideTerms: refined?.terms
+            signals: pendingSignals?.value ?? .empty, overrideTerms: refined?.terms,
+            termSources: Dictionary((refined?.expansions ?? []).flatMap { expansion in
+                expansion.to.map { ($0, expansion.from) } }, uniquingKeysWith: { first, _ in first })
         )
         selection.query = query
         selection.refinement = refined
@@ -155,7 +157,6 @@ public struct ContextService: Sendable {
     public func promptContext(
         query: String,
         projectRoot: URL,
-        tokenBudget: Int = 2500,
         // Four, not six: in this Mac's Claude Code transcripts (499 hinted
         // turns, 2026-12-04) files listed fifth or sixth were opened, edited or
         // named afterwards 3 times out of 129 listings, a third of the rate of
@@ -163,35 +164,53 @@ public struct ContextService: Sendable {
         maxFiles: Int = 4,
         excluding: Set<String> = []
     ) throws -> (allPaths: [String], text: String)? {
-        var ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
-        guard !ranked.selection.included.isEmpty else { return nil }
+        let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
         // Quality gate for a hook that fires on *every* prompt: only inject when
-        // there's a real lexical/graph match. A selection driven purely by Git
-        // recency (no term matched) means the prompt wasn't a code task — e.g. a
-        // confirmation like "그렇게 해줘" — so injecting files would be noise.
-        let hasLexicalMatch = ranked.selection.included.contains { file in
-            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") || $0.contains(" → ") }
+        // there's a real lexical match. A selection driven purely by Git
+        // recency or import links (no term matched) means the prompt wasn't a
+        // code task — e.g. a confirmation like "그렇게 해줘" — so injecting
+        // files would be noise.
+        func isRequested(_ file: ScoredFile) -> Bool {
+            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }
         }
-        guard hasLexicalMatch else { return nil }
-        ranked.selection.tokenBudget = max(0, tokenBudget)
-        let selection = assembleBundle(ranked.selection, projectRoot: projectRoot, memory: nil, index: ranked.index).selection
-
-        let allPaths = selection.included.map(\.path)
+        let matched = ranked.selection.included.filter { file in
+            isRequested(file) || file.reasons.contains { $0.contains(" → ") }
+        }
+        guard !matched.isEmpty else { return nil }
+        // The hint is a list of paths, not bodies, so it lists the files the
+        // request matched, in rank order: files it named, then implementation
+        // files, then tests. It used to list the bundle read_optimized would
+        // send within 2,500 tokens; when the matched file itself did not fit,
+        // that bundle kept only the small files it imports, and the hint named
+        // those instead. Replaying the 20 A/B tasks (docs/AB_RESULTS_2026-12-11.md),
+        // the hint named a file the task needed in 4 of them before and 8 after.
+        func isTest(_ file: ScoredFile) -> Bool {
+            !Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers)
+        }
+        let others = matched.filter { !isRequested($0) }
+        let ordered = matched.filter(isRequested) + others.filter { !isTest($0) } + others.filter(isTest)
+        let allPaths = ordered.prefix(32).map(\.path)
         // Drop files already injected on the previous prompt, then cap — so a
         // long session doesn't re-inject the same files every turn.
-        let shown = selection.included.filter { !excluding.contains($0.path) }.prefix(maxFiles)
+        let shown = ordered.filter { !excluding.contains($0.path) }.prefix(maxFiles)
         guard !shown.isEmpty else { return nil }   // nothing new since last time
 
         let symbolsByPath = (try? ranked.index.store.symbols(forPaths: shown.map(\.path))) ?? [:]
 
-        var out = "[ContextOS] 이 요청에 관련된 파일 (선택 점수 \(selection.contextScore)/100). "
-        out += "본문이 필요하면 read_optimized를 호출하세요.\n"
-        if !selection.omissions.isEmpty { out += "필수 본문 일부 미포함: 예산 또는 의존 구현 확인이 필요합니다.\n" }
+        var out = "[ContextOS] 이 요청에 관련된 파일. 본문이 필요하면 read_optimized를 호출하세요.\n"
         for file in shown {
             let reason = file.reasons.first.map { " — \($0)" } ?? ""
             out += "- \(file.path)  (~\(TokenEstimator.abbrev(file.estimatedTokens)))\(reason)\n"
             if let syms = symbolsByPath[file.path], !syms.isEmpty {
-                let names = syms.prefix(6).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
+                // Symbols the request matched come first, so a large file
+                // points at the function asked about, not at its first lines.
+                let hits = Set(file.reasons.compactMap { reason -> String? in
+                    guard let range = reason.range(of: " → symbol ") else { return nil }
+                    let name = reason[range.upperBound...]
+                    return String(name.hasPrefix("~") ? name.dropFirst() : name)
+                })
+                let listed = syms.filter { hits.contains($0.name) } + syms.filter { !hits.contains($0.name) }
+                let names = listed.prefix(6).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
                 out += "    \(names)\n"
             }
         }

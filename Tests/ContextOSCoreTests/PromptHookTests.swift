@@ -55,6 +55,46 @@ final class PromptContextTests: XCTestCase {
         XCTAssertNil(second)
     }
 
+    private func listedPaths(_ hint: String) -> [String] {
+        hint.split(separator: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2).prefix { $0 != " " }) }
+    }
+
+    func testHintListsTheMatchedFileEvenWhenItIsLargerThanABundle() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The matched function alone is ~3,500 tokens: more than the 2,500 the
+        // hint's bundle used to hold, which then listed only what it imports.
+        let body = (0..<500).map { "    total += lines[\($0)] * 1\n" }.joined()
+        try ("from money import round_cents\n\ndef invoice_total(lines):\n    total = 0\n" + body + "    return round_cents(total)\n")
+            .write(to: root.appendingPathComponent("src/invoice.py"), atomically: true, encoding: .utf8)
+        try "def round_cents(value):\n    return round(value, 2)\n"
+            .write(to: root.appendingPathComponent("src/money.py"), atomically: true, encoding: .utf8)
+
+        let hint = try XCTUnwrap(ContextService(useGitSignals: false)
+            .promptContext(query: "invoice total is wrong", projectRoot: root)).text
+        XCTAssertEqual(listedPaths(hint).first, "src/invoice.py")
+        XCTAssertTrue(hint.contains("invoice_total"))
+        XCTAssertFalse(hint.contains("미포함"))
+    }
+
+    func testHintListsImplementationBeforeTests() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("tests"), withIntermediateDirectories: true)
+        try "def slugify(text):\n    return text.lower()\n"
+            .write(to: root.appendingPathComponent("src/slugify.py"), atomically: true, encoding: .utf8)
+        // The test matches more of the request's words, so it ranks higher.
+        try ("from src.slugify import slugify\n\ndef test_slugify_unicode_spaces():\n    assert slugify('a b')\n\n"
+             + "def test_slugify_unicode_dashes():\n    assert slugify('a-b')\n")
+            .write(to: root.appendingPathComponent("tests/test_slugify.py"), atomically: true, encoding: .utf8)
+
+        let hint = try XCTUnwrap(ContextService(useGitSignals: false).promptContext(
+            query: "slugify should keep unicode spaces; run the tests", projectRoot: root)).text
+        let listed = listedPaths(hint)
+        XCTAssertEqual(listed.first, "src/slugify.py")
+        XCTAssertTrue(listed.contains("tests/test_slugify.py"))
+    }
+
     func testHostGeneratedPromptsAreRecognised() {
         let generated: [String] = [
             "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>",

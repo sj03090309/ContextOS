@@ -45,6 +45,13 @@ struct QueryRefinerTests {
         #expect(r.corrections.isEmpty)
     }
 
+    @Test("ordinary words are not turned into different project words")
+    func noFirstLetterOrShortCorrections() {
+        let r = refiner.refine("padStart create ago", vocabulary: ["bad", "rate", "agg", "begin"])
+        #expect(r.corrections.isEmpty)
+        #expect(Set(["pad", "start", "create", "ago"]).isSubset(of: Set(r.terms)))
+    }
+
     @Test("edit distance is correct")
     func editDistance() {
         #expect(QueryRefiner.editDistance(Array("login"), Array("logn")) == 1)
