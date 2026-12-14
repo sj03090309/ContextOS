@@ -364,7 +364,7 @@ enum SnapshotOptimizerBaseline {
               "linked via src\/database.py",
               "linked via src\/jwt.py"
             ],
-            "score" : 4.0499999999999998
+            "score" : 2.8999999999999999
           },
           {
             "estimated_tokens" : 334,

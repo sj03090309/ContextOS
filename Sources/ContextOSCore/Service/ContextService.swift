@@ -171,7 +171,7 @@ public struct ContextService: Sendable {
         // code task — e.g. a confirmation like "그렇게 해줘" — so injecting
         // files would be noise.
         func isRequested(_ file: ScoredFile) -> Bool {
-            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }
+            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }
         }
         let matched = ranked.selection.included.filter { file in
             isRequested(file) || file.reasons.contains { $0.contains(" → ") }

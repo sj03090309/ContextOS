@@ -35,6 +35,49 @@ public struct ContextOptimizer: Sendable {
     private static let gitChangedBoost = 3.0
     private static let gitRecentBoost = 1.5
     static let testMarkers: Set<String> = ["test", "tests", "spec", "specs"]
+    static let maxNamedDefinitions = 3
+
+    /// ASCII identifiers in a query. `single` holds 4+ character words written as
+    /// code — in backticks, followed by `(`, after `.`, with `_` or inner capitals —
+    /// or (weaker evidence, kept in `weak` too) any ASCII word inside a sentence
+    /// in another script, as in "naturaltime을 고쳐 주세요".
+    private static func isHangul(_ c: Character) -> Bool {
+        c.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) || (0x1100...0x11FF).contains($0.value) || (0x3130...0x318F).contains($0.value) }
+    }
+
+    static func codeIdentifiers(in query: String) -> (all: Set<String>, single: Set<String>, weak: Set<String>) {
+        let chars = Array(query)
+        let foreignText = chars.contains { $0.isLetter && !$0.isASCII }
+        var backticked = false
+        var all = Set<String>(), single = Set<String>(), strong = Set<String>()
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "`" { backticked.toggle(); i += 1; continue }
+            guard c.isASCII, c.isLetter || c == "_" || c == "$" else { i += 1; continue }
+
+            var j = i
+            while j < chars.count, chars[j].isASCII, chars[j].isLetter || chars[j].isNumber || chars[j] == "_" || chars[j] == "$" { j += 1 }
+            // A piece of a word with non-ASCII letters ("naïve_x") is not an
+            // identifier; a Korean particle after it ("naturaltime을") is fine.
+            let gluedBefore = i > 0 && chars[i - 1].isLetter && !chars[i - 1].isASCII
+            let gluedAfter = j < chars.count && chars[j].isLetter && !chars[j].isASCII && !Self.isHangul(chars[j])
+            if gluedBefore || gluedAfter {
+                while j < chars.count, chars[j].isLetter || chars[j].isNumber || chars[j] == "_" { j += 1 }
+                i = j; continue
+            }
+            let word = String(chars[i..<j])
+            let lower = word.lowercased()
+            all.insert(lower)
+            let innerCapital = zip(word, word.dropFirst()).contains { $0.isLowercase && $1.isUppercase }
+            let marked = backticked || word.contains("_") || innerCapital
+                || (j < chars.count && chars[j] == "(") || (i > 0 && chars[i - 1] == ".")
+            if lower.count >= 4 && (marked || foreignText) { single.insert(lower) }
+            if lower.count >= 4 && marked { strong.insert(lower) }
+            i = j
+        }
+        return (all, single, single.subtracting(strong))
+    }
 
     public func selectContext(
         query: String,
@@ -48,7 +91,11 @@ public struct ContextOptimizer: Sendable {
     ) -> ContextSelection {
         // Use actively-refined terms when provided, else derive from the query.
         let terms = overrideTerms ?? TextTokens.queryTerms(TextTokens.withoutFileReferences(query))
-        let identifiers = Set(TextTokens.withoutFileReferences(query).split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
+        let rawQuery = TextTokens.withoutFileReferences(query)
+        let codeNames = Self.codeIdentifiers(in: rawQuery)
+        // ASCII runs are split from Hangul so "naturaltime을" still names `naturaltime`.
+        let identifiers = Set(rawQuery.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
+            .union(codeNames.all)
         let identifierLengths = Set(identifiers.map { $0.utf8.count })
         let wantsTests = !Set(terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"])
         let files = snapshot.files
@@ -101,6 +148,9 @@ public struct ContextOptimizer: Sendable {
         var lexicalByID: [Int64: LexicalFile] = [:]
         lexicalByID.reserveCapacity(files.count)
         var termDF: [String: Int] = [:]
+        // Files defining each exact symbol name: a one-word name only counts as
+        // named when few files define it (`rsolve`, not `get`).
+        var nameDF: [String: Int] = [:]
         for file in files {
             guard let id = file.id else { continue }
             let stem = PathResolution.stem(of: file.relativePath)
@@ -110,6 +160,11 @@ public struct ContextOptimizer: Sendable {
             var words = pathWords.union(stemWords)
             for symbol in symbolWords { words.formUnion(symbol.words) }
             for w in words { termDF[w, default: 0] += 1 }
+            if !codeNames.single.isEmpty {
+                for name in Set(symbolWords.map { $0.name.lowercased() }) where codeNames.single.contains(name) {
+                    nameDF[name, default: 0] += 1
+                }
+            }
             lexicalByID[id] = LexicalFile(stem: stem, stemWords: stemWords, pathWords: pathWords, symbols: symbolWords,
                                          importWords: Set((importsByFile[id] ?? []).flatMap { TextTokens.subwords(of: $0.module) }))
         }
@@ -190,15 +245,25 @@ public struct ContextOptimizer: Sendable {
                 // A named implementation is stronger evidence than several
                 // incidental words in a long test name. Restrict this bonus to
                 // composite identifiers so ordinary "login" queries retain
-                // their lexical/graph behavior.
+                // their lexical/graph behavior. A one-word name qualifies only
+                // when written as code (backticks, `name(`, ASCII inside a Korean
+                // sentence) and defined in at most three files.
                 let namedSymbols = lexical.symbols.filter {
-                    $0.words.count > 1 && identifierLengths.contains($0.name.utf8.count) && identifiers.contains($0.name.lowercased())
+                    guard identifierLengths.contains($0.name.utf8.count) else { return false }
+                    let name = $0.name.lowercased()
+                    if $0.words.count > 1 { return identifiers.contains(name) }
+                    return codeNames.single.contains(name) && (nameDF[name] ?? 0) <= Self.maxNamedDefinitions
                 }
                 let namedFile = lexical.stemWords.count > 1 && identifiers.contains(lexical.stem.lowercased())
                 if namedFile { namedFilePaths.insert(file.relativePath) }
                 if !namedSymbols.isEmpty || namedFile {
                     score += 24 * Double(namedSymbols.count + (namedFile ? 1 : 0))
-                    fileReasons.insert("named implementation \(namedSymbols.first?.name ?? lexical.stem)", at: 0)
+                    // An unmarked English word in a Korean sentence ("login 화면") may be
+                    // prose, not a name: it ranks the file but does not become a
+                    // read_optimized root the way a marked name or file stem does.
+                    let weakOnly = !namedFile && namedSymbols.allSatisfy { codeNames.weak.contains($0.name.lowercased()) }
+                    let name = namedSymbols.first?.name ?? lexical.stem
+                    fileReasons.insert(weakOnly ? "code name \(name)" : "named implementation \(name)", at: 0)
                 }
                 let testPath = lexical.pathWords.contains("tests") || lexical.pathWords.contains("test")
                     || lexical.stemWords.contains("spec") || lexical.stemWords.contains("specs")
@@ -244,6 +309,10 @@ public struct ContextOptimizer: Sendable {
         // 2. Import-graph expansion from the seed hits.
         let adjacency = buildAdjacency(files: files, importsByFile: importsByFile)
         let seeds = scores // snapshot before propagation
+        // A neighbour keeps only its strongest link. Summing every link let hub
+        // files imported by many weak matches (exceptions.py, numbers.py)
+        // outrank the file that matched the request.
+        var linkBoost: [Int64: Double] = [:]
         for (seed, base) in seeds {
             var visited: Set<Int64> = [seed]
             var frontier: [Int64] = [seed]
@@ -255,7 +324,7 @@ public struct ContextOptimizer: Sendable {
                     for neighbour in adjacency[node] ?? [] where !visited.contains(neighbour) {
                         visited.insert(neighbour)
                         next.append(neighbour)
-                        scores[neighbour, default: 0] += boost
+                        linkBoost[neighbour] = max(linkBoost[neighbour] ?? 0, boost)
                         let seedPath = byID[seed]?.relativePath ?? "?"
                         reasons[neighbour, default: []].append("linked via \(seedPath)")
                     }
@@ -264,6 +333,8 @@ public struct ContextOptimizer: Sendable {
                 hop += 1
             }
         }
+
+        for (id, boost) in linkBoost { scores[id, default: 0] += boost }
 
         // 3. Rank + greedily fill the budget.
         let candidates: [ScoredFile] = scores.compactMap { id, score in

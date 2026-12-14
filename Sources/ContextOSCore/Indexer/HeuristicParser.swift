@@ -4,7 +4,7 @@ import Foundation
 /// lexical view for comments, literals and source ranges. It does not perform
 /// type checking or provide the guarantees of a full language parser.
 public struct HeuristicParser: LanguageParser {
-    static let cacheRevision = "lexical-declarations-6"
+    static let cacheRevision = "lexical-declarations-7"
 
     public init() {}
 
@@ -55,6 +55,16 @@ public struct HeuristicParser: LanguageParser {
                     symbols.append(Symbol(name: name, kind: .function, line: lineNumber, endLine: end))
                     continue
                 }
+                // No `continue`: `const API_PATHS = require("./paths")` still needs its import edge.
+                if Self.isModuleConstant(name: name, line: line) {
+                    symbols.append(Symbol(name: name, kind: .variable, line: lineNumber, endLine: end))
+                }
+            }
+            // Module-level UPPER_CASE constants (`AI_NUMBERED_MARKERS = re.compile(…)`)
+            // are what prompts often name; index them so the name finds its file.
+            if language == .python, let name = Self.pythonConstantPattern.firstCaptured(in: line) {
+                symbols.append(Symbol(name: name, kind: .variable, line: lineNumber, endLine: lexicon.declarationEnd(start: index)))
+                continue
             }
             if language == .swift, Self.mayContainInitializer(line),
                let name = Self.swiftInitializerPattern.firstCaptured(in: line) {
@@ -241,6 +251,13 @@ public struct HeuristicParser: LanguageParser {
     private static func rules(for language: Language) -> [Rule] { cachedRules[language] ?? [] }
 
     static let boundValuePattern = rx(#"^\s*(?:(?:export|default|declare|public|private|protected|static|readonly|override|abstract)\s+)*(?:(?:const|let|var)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\??\s*:\s*[^=]+)?\s*="#)
+    private static let pythonConstantPattern = rx(#"^([A-Z][A-Z0-9]*_[A-Z0-9_]*)\s*(?::[^=]+)?=(?!=)"#)
+
+    /// A top-level `const`/`export const` binding whose name is UPPER_CASE with an underscore.
+    private static func isModuleConstant(name: String, line: String) -> Bool {
+        guard let first = line.first, !first.isWhitespace, name.contains("_") else { return false }
+        return name.allSatisfy { $0.isUppercase || $0.isNumber || $0 == "_" }
+    }
     private static let typeAliasPattern = rx(#"^\s*(?:(?:export|declare)\s+)*type\s+([A-Za-z_$][A-Za-z0-9_$]*)\b"#)
     private static let goImportSpec = rx(#"^\s*(?:[A-Za-z_.][A-Za-z0-9_]*\s+)?"([^"]+)""#)
     private static let swiftInitializerPattern = rx(#"^\s*(?:(?:public|private|fileprivate|internal|package|required|convenience|override|nonisolated)\s+)*(init)[?!]?\s*\("#)
