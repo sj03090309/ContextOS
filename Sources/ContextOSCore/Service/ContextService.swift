@@ -214,7 +214,55 @@ public struct ContextService: Sendable {
                 out += "    \(names)\n"
             }
         }
+        if let first = shown.first,
+           let snippet = Self.namedSnippet(first, query: query, symbols: symbolsByPath[first.path] ?? [], projectRoot: projectRoot) {
+            out += snippet
+        }
         return (allPaths, out)
+    }
+
+    /// Lines of a named function shown in the hint, at most.
+    static let snippetMaxLines = 60
+    static let snippetMaxCharacters = 3_000
+
+    /// The body of the function the prompt named, with line numbers, so the
+    /// agent can start from it instead of searching. Only when the first file
+    /// defines a name the prompt wrote as code (backticks, `name(`, `a.b`,
+    /// snake_case, camelCase) — an English word in a Korean sentence is not
+    /// enough — never for a sensitive path; secrets are masked as in read_optimized.
+    /// Among several such functions the shortest block wins.
+    static func namedSnippet(_ file: ScoredFile, query: String, symbols: [Symbol], projectRoot: URL) -> String? {
+        guard file.reasons.first.map({ $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }) == true,
+              !SensitiveFilePolicy.isSensitivePath(file.path),
+              Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers) else { return nil }
+        let names = ContextOptimizer.codeIdentifiers(in: TextTokens.withoutFileReferences(query))
+        // Five or more characters: `null` or `Half` in a prompt is rarely the function meant.
+        let marked = names.single.subtracting(names.weak).filter { $0.count >= 5 }
+        // Functions and methods only: the first lines of a 500-line class rarely hold what was asked.
+        func wanted(_ symbol: Symbol) -> Bool { (symbol.kind == .function || symbol.kind == .method) && marked.contains(symbol.name.lowercased()) }
+        guard symbols.contains(where: wanted),
+              let access = try? ProjectFileAccess(root: projectRoot),
+              let data = try? access.read(file.path, maximumBytes: 2_000_000),
+              let source = String(data: data, encoding: .utf8) else { return nil }
+        // The index keeps start lines only; parse this one file for block ends.
+        let candidates = HeuristicParser().parse(source: source, language: file.language).symbols
+            .filter(wanted)
+        guard let symbol = candidates.min(by: { $0.endLine - $0.line < $1.endLine - $1.line }) else { return nil }
+        let name = symbol.name
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        let start = symbol.line, end = min(symbol.endLine, lines.count)
+        guard start >= 1, start <= end else { return nil }
+        var body = "", shownEnd = start - 1
+        for number in start...min(end, start + snippetMaxLines - 1) {
+            let line = "\(number): \(lines[number - 1])\n"
+            if body.count + line.count > snippetMaxCharacters { break }
+            body += line
+            shownEnd = number
+        }
+        guard shownEnd >= start else { return nil }
+        let masked = SecretMasker.mask(body)
+        let more = shownEnd < end ? " (\(end - start + 1)줄 중 \(shownEnd - start + 1)줄)" : ""
+        return "\n\(file.path) L\(start)-\(end) `\(name)`\(more):\n" + masked.text
     }
 
     /// The selection plus a ready-to-send bundle of the included files' contents.
