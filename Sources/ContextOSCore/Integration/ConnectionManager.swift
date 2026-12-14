@@ -108,6 +108,9 @@ public struct ConnectionManager: Sendable {
                 try Self.updateHooks(&settings, event: event, insert: hook, expected: nil)
                 mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", event], after: hook))
             }
+            // Silent unless the outline is turned on in the app.
+            try Self.updateHooks(&settings, event: "PreToolUse", insert: hook, expected: nil, matcher: "Read")
+            mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", "PreToolUse"], after: hook))
             changes.append(try snapshot.change(settingsFile, after: settings.data))
         }
         let instructionFile = agent.files.last!
@@ -230,7 +233,7 @@ public struct ConnectionManager: Sendable {
                           && (try? JSONSerialization.jsonObject(with: after, options: .fragmentsAllowed)) != nil
                   case .hook:
                       return agent == .claudeCode && mutation.file == ".claude/settings.json"
-                          && [["hooks", "UserPromptSubmit"], ["hooks", "Stop"]].contains(mutation.path)
+                          && [["hooks", "UserPromptSubmit"], ["hooks", "Stop"], ["hooks", "PreToolUse"]].contains(mutation.path)
                           && (try? JSONSerialization.jsonObject(with: after)) is [String: Any]
                   case .instruction:
                       guard mutation.file == agent.files.last, mutation.path.isEmpty,
@@ -385,7 +388,8 @@ public struct ConnectionManager: Sendable {
         return try? JSONSettingsEditor.encode(normalized)
     }
 
-    static func updateHooks(_ editor: inout JSONSettingsEditor, event: String, insert: Data?, expected: Data?) throws {
+    static func updateHooks(_ editor: inout JSONSettingsEditor, event: String, insert: Data?, expected: Data?,
+                            matcher: String? = nil) throws {
         let path = ["hooks", event]
         let current = try editor.value(path)
         var expectedSignature: Data?
@@ -415,11 +419,15 @@ public struct ConnectionManager: Sendable {
                 } else { kept.append(entry) }
             }
             group["hooks"] = kept
-            if !kept.isEmpty || Set(group.keys) != ["hooks"] { output.append(group) }
+            // A group left with only a matcher was ours: drop it with its entry.
+            let emptied = kept.isEmpty && !entries.isEmpty && Set(group.keys).isSubset(of: ["hooks", "matcher"])
+            if !emptied && (!kept.isEmpty || Set(group.keys) != ["hooks"]) { output.append(group) }
         }
         if let insert {
             if expected != nil && !foundExpected { throw SettingsSafetyError.conflict("settings.json") }
-            output.append(["hooks": [try JSONSerialization.jsonObject(with: insert)]])
+            var group: [String: Any] = ["hooks": [try JSONSerialization.jsonObject(with: insert)]]
+            if let matcher { group["matcher"] = matcher }
+            output.append(group)
         }
         if current == nil && output.isEmpty { return }
         try editor.set(path, to: output.isEmpty ? nil : JSONSettingsEditor.encode(output))

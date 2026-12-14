@@ -10,8 +10,10 @@ public struct ToolCallCount: Sendable, Equatable {
     /// hook, `restore_session`, or after a context result for a file a note
     /// names. Counted once per delivery, not per note; not a tool call either.
     public static let memoryNote = "memory_note"
+    /// Row for a large whole-file read answered with an outline; not a tool call.
+    public static let readOutline = "read_outline"
     /// Rows that count deliveries ContextOS made on its own, not agent calls.
-    public static let passiveRows: Set<String> = [promptHook, memoryNote]
+    public static let passiveRows: Set<String> = [promptHook, memoryNote, readOutline]
 
     public var tool: String
     public var project: String
@@ -139,6 +141,7 @@ public enum ToolCallReport {
         }
         lines.append("  프롬프트 힌트 주입(\(ToolCallCount.promptHook)): \(hints)회")
         lines.append("  기억 자동 전달(\(ToolCallCount.memoryNote)): \(notes)회")
+        lines.append("  큰 파일 목차 먼저(\(ToolCallCount.readOutline)): \(totals[ToolCallCount.readOutline]?.calls ?? 0)회")
 
         if reads.calls > 0 {
             lines += ["", "read_optimized receipt",

@@ -162,6 +162,12 @@ struct Hook: ParsableCommand {
     static func handle(_ obj: [String: Any]) {
         let event = (obj["hook_event_name"] as? String) ?? "UserPromptSubmit"
 
+        // A tool is about to run, not a turn starting: only the outline applies.
+        if event == "PreToolUse" {
+            Self.outlineLargeRead(obj)
+            return
+        }
+
         // Real-time mascot control: the turn just ended → stop eating now.
         if event == "Stop" {
             Self.post(UsageStore.turnStopNotification)
@@ -223,6 +229,31 @@ struct Hook: ParsableCommand {
                                           maxWaitMilliseconds: 100)
             }
         }
+    }
+
+    /// Deny a whole read of a very large code file once, with its outline as
+    /// the reason. Silent (the read proceeds) unless the user turned this on.
+    static func outlineLargeRead(_ obj: [String: Any]) {
+        guard ReadOutline.isEnabled(), obj["tool_name"] as? String == "Read",
+              let input = obj["tool_input"] as? [String: Any], let cwd = obj["cwd"] as? String else { return }
+        let root = URL(fileURLWithPath: cwd).standardizedFileURL
+        // Only an already indexed project, whose .contextos ignores itself.
+        guard ContextService.looksLikeProjectRoot(root),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent(".contextos").path),
+              let path = ReadOutline.wholeReadPath(input: input, projectRoot: root) else { return }
+        // The message first: a file that passes anyway must not be marked.
+        guard !ReadOutline.hasReadRules(projectRoot: root),
+              let message = ReadOutline.message(path: path, projectRoot: root),
+              ReadOutline.claim(path: path, sessionID: obj["session_id"] as? String, projectRoot: root) else { return }
+        let payload: [String: Any] = ["hookSpecificOutput": [
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": message
+        ]]
+        guard let out = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        FileHandle.standardOutput.write(out)
+        UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.readOutline, project: root.path),
+                                  maxWaitMilliseconds: 100)
     }
 
     /// Notes remembered as shown in one session; older ids may show again.

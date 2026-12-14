@@ -34,6 +34,7 @@ public enum ClaudeIntegration {
         for event in ["UserPromptSubmit", "Stop"] {
             try ConnectionManager.updateHooks(&editor, event: event, insert: hook, expected: nil)
         }
+        try ConnectionManager.updateHooks(&editor, event: "PreToolUse", insert: hook, expected: nil, matcher: "Read")
         try transaction.apply([snapshot.change(name, after: editor.data)], agent: "Claude Code", action: "connect")
         return hadPrior
     }

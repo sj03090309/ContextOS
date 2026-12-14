@@ -19,6 +19,8 @@ struct ContextUse: Equatable, Sendable {
         var recalled = 0
         /// Answers and prompt hints that carried saved notes without a recall.
         var notesShown = 0
+        /// Large whole-file reads answered with an outline first.
+        var outlines = 0
 
         var isEmpty: Bool { hints == 0 && calls == 0 }
         var hasMemory: Bool { remembered > 0 || recalled > 0 || notesShown > 0 }
@@ -38,6 +40,10 @@ struct ContextUse: Equatable, Sendable {
         mutating func add(tool: String, _ totals: ToolCallTotals) {
             if tool == ToolCallCount.promptHook {
                 hints += totals.calls
+                return
+            }
+            if tool == ToolCallCount.readOutline {
+                outlines += totals.calls
                 return
             }
             if tool == ToolCallCount.memoryNote {

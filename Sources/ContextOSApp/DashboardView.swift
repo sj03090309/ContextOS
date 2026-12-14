@@ -306,6 +306,7 @@ struct DashboardView: View {
                     RuntimeCheckRow(compact: true)
                     AgentsList(compact: true)
                     LogCollectionToggle(compact: true)
+                    LargeReadToggle(compact: true)
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)

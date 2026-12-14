@@ -80,6 +80,7 @@ struct MainDashboardView: View {
             RuntimeCheckRow()
             AgentsList()
             LogCollectionToggle()
+            LargeReadToggle()
         }
     }
 

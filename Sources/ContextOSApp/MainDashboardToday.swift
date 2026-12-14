@@ -179,6 +179,11 @@ struct TodayDashboard: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2),
                           spacing: 10) { funnelTiles(rate) }
             }
+            if figures.outlines > 0 {
+                Label("큰 파일은 목차 먼저 · \(figures.outlines.formatted())회", systemImage: "list.bullet.indent")
+                    .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    .help("2만 자가 넘는 코드 파일을 통째로 읽으려 할 때, 함수 목차를 먼저 준 횟수예요.")
+            }
             if let memory = figures.memoryLine {
                 Label(memory, systemImage: "bookmark")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)

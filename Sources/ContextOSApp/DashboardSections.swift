@@ -999,6 +999,30 @@ struct LogCollectionToggle: View {
     }
 }
 
+/// The large-file outline switch, off until the user turns it on.
+struct LargeReadToggle: View {
+    var compact = false
+    @State private var enabled = ReadOutline.isEnabled()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("큰 파일은 목차 먼저 (Claude Code)", isOn: Binding(get: { enabled }, set: { on in
+                try? ReadOutline.setEnabled(on)
+                enabled = ReadOutline.isEnabled()
+            }))
+            .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+            Text("2만 자가 넘는 코드 파일을 통째로 읽으려 하면 함수 목차를 먼저 줘서 필요한 곳만 읽게 해요. 처음 켤 때는 '연결' 탭에서 Claude Code 연결 설정을 한 번 더 적용하세요. Claude Code에 Read 거부 규칙이 있으면 작동하지 않아요.")
+                .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // The menu-bar panel and the window each keep their own copy.
+        .onAppear { enabled = ReadOutline.isEnabled() }
+    }
+}
+
 /// A quiet sentence where a list would be.
 func emptyState(_ text: String) -> some View {
     Text(text)
