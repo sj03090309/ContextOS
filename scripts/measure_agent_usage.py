@@ -36,6 +36,8 @@ EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 # hook_additional_context, after the prompt it answers and before the first response.
 HINT = "[ContextOS] 이 요청에 관련된 파일"
 HINT_PATH = re.compile(r"^- (.+?)  \(~[^)]*\)", re.M)
+# Since 2026-12-15 the hint lists only files the prompt named, one line each.
+NAMED_HINT = "[ContextOS] 요청에 나온 이름이 있는 파일"
 RECEIPT = re.compile(r"^// receipt: ([a-z]{10})\b", re.M)
 ELIDED = re.compile(r"^// FILE: .+ \(이미 전달됨", re.M)
 WORKTREE = re.compile(r"/\.claude/worktrees/[^/]+")
@@ -75,7 +77,16 @@ def relative(path, cwd):
 def hint_paths(text):
     """Paths one hint listed: its "- <path>  (~N) — reason" lines. Hints written
     before 2026-09-25 quote the prompt in their header, so the list need not
-    start on the second line."""
+    start on the second line. A named-files hint lists "- <path>" or
+    "- <path>  L12 name" lines right under its header; a saved note further
+    down also starts with "- "."""
+    if NAMED_HINT in text:
+        paths = set()
+        for line in text[text.index(NAMED_HINT):].split("\n")[1:]:
+            if not line.startswith("- "):
+                break
+            paths.add(nfc(line[2:].split("  ")[0]))
+        return paths
     return {nfc(path) for path in HINT_PATH.findall(text[text.index(HINT):])}
 
 
@@ -348,7 +359,7 @@ class Scan:
         elif kind == "hook_additional_context":
             content = detail.get("content")
             for text in content if isinstance(content, list) else [content]:
-                if isinstance(text, str) and HINT in text:
+                if isinstance(text, str) and (HINT in text or NAMED_HINT in text):
                     self.hint(chain, entry, hint_paths(text), counted)
 
     def hint(self, chain, entry, paths, counted):

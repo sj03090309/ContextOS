@@ -150,69 +150,99 @@ public struct ContextService: Sendable {
         return assembleBundle(ranked.selection, projectRoot: projectRoot, memory: nil, index: ranked.index).selection
     }
 
-    /// A compact, injectable context for an editor prompt hook: the relevant
-    /// files with their key symbols, small enough to prepend to every prompt so
-    /// the agent reads precisely instead of grepping the repo. Returns nil when
-    /// nothing relevant is found. Records nothing — the caller decides.
+    /// The files a prompt pointed at directly, for an editor prompt hook: at
+    /// most two, one line each. Returns nil when the prompt names no file or
+    /// symbol of this project. Records nothing — the caller decides.
+    ///
+    /// The hint is paid for again on every turn of the session, and in 376
+    /// on/off task runs (2026-12) a hint that named the wrong file (a similar
+    /// name in another language) widened the search instead of shortening
+    /// it, while no run followed "call read_optimized". So a file is listed
+    /// only when
+    ///   (a) the prompt wrote its name or path (`ReadOutline.swift`, or the
+    ///       stem `ReadOutline` written as code), or
+    ///   (b) the prompt wrote, as code, the whole name of a symbol it defines.
+    /// "As code" is `ContextOptimizer.codeIdentifiers`' marking — backticks,
+    /// `name(`, `.name`, `_`, inner capitals — plus names like `HTTPClient`;
+    /// a plain word (`test`, `optimize`) never counts, nor does a partial
+    /// match (`~name`), a translated term, an import link or Git recency.
     public func promptContext(
         query: String,
         projectRoot: URL,
-        // Four, not six: in this Mac's Claude Code transcripts (499 hinted
-        // turns, 2026-12-04) files listed fifth or sixth were opened, edited or
-        // named afterwards 3 times out of 129 listings, a third of the rate of
-        // the first three places, while every listing costs every prompt.
-        maxFiles: Int = 4,
+        maxFiles: Int = 2,
         excluding: Set<String> = []
     ) throws -> (allPaths: [String], text: String)? {
         let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
-        // Quality gate for a hook that fires on *every* prompt: only inject when
-        // there's a real lexical match. A selection driven purely by Git
-        // recency or import links (no term matched) means the prompt wasn't a
-        // code task — e.g. a confirmation like "그렇게 해줘" — so injecting
-        // files would be noise.
-        func isRequested(_ file: ScoredFile) -> Bool {
-            file.reasons.contains { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }
+        let text = TextTokens.withoutFileReferences(query)
+        let names = ContextOptimizer.codeIdentifiers(in: text)
+        let marked = names.single.subtracting(names.weak)
+        // The prompt's ASCII words as written, four characters or more.
+        let written = Set(text.split { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }
+            .map(String.init).filter { $0.count >= 4 && names.all.contains($0.lowercased()) })
+        let writtenKeys = Set(written.map { $0.lowercased() })
+        let code = written.filter { TextTokens.subwords(of: $0).count > 1 || marked.contains($0.lowercased()) }
+        let codeKeys = Set(code.map { $0.lowercased() })
+
+        // The ranking already marks every file that could pass; the gate
+        // below checks each against the index instead of trusting the label.
+        func isRequested(_ file: ScoredFile) -> Bool { file.reasons.contains { $0.hasPrefix("requested file ") } }
+        let candidates = Array(ranked.selection.included.filter { file in
+            isRequested(file) || file.reasons.contains { $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }
+        }.prefix(64))
+        guard !candidates.isEmpty else { return nil }
+        let symbolsByPath = (try? ranked.index.store.symbols(forPaths: candidates.map(\.path))) ?? [:]
+
+        // A name more than three files answer to is not a pointer: `index.ts`
+        // in every package, `viewDidLoad` in every screen.
+        var fileNamed: [String: [String]] = [:]
+        var definitions: [String: [(path: String, symbol: Symbol)]] = [:]
+        for file in candidates {
+            if isRequested(file) {
+                fileNamed["/" + (file.path.split(separator: "/").last.map { $0.lowercased() } ?? ""), default: []].append(file.path)
+            } else if codeKeys.contains(PathResolution.stem(of: file.path).lowercased()) {
+                fileNamed[PathResolution.stem(of: file.path).lowercased(), default: []].append(file.path)
+            }
+            for symbol in symbolsByPath[file.path] ?? [] where codeKeys.contains(symbol.name.lowercased()) {
+                definitions[symbol.name.lowercased(), default: []].append((file.path, symbol))
+            }
         }
-        let matched = ranked.selection.included.filter { file in
-            isRequested(file) || file.reasons.contains { $0.contains(" → ") }
+        let named = Set(fileNamed.values.filter { $0.count <= ContextOptimizer.maxNamedDefinitions }.joined())
+        var namedSymbols: [String: [Symbol]] = [:]
+        for found in definitions.values {
+            // Where a file spells the name as the prompt does (`formatDuration`),
+            // one that differs in case (Go's `FormatDuration`) was not named.
+            let sameCase = found.filter { code.contains($0.symbol.name) }
+            let kept = sameCase.isEmpty ? found : sameCase
+            guard Set(kept.map(\.path)).count <= ContextOptimizer.maxNamedDefinitions else { continue }
+            for item in kept { namedSymbols[item.path, default: []].append(item.symbol) }
         }
-        guard !matched.isEmpty else { return nil }
-        // The hint is a list of paths, not bodies, so it lists the files the
-        // request matched, in rank order: files it named, then implementation
-        // files, then tests. It used to list the bundle read_optimized would
-        // send within 2,500 tokens; when the matched file itself did not fit,
-        // that bundle kept only the small files it imports, and the hint named
-        // those instead. Replaying the 20 A/B tasks (docs/AB_RESULTS_2026-12-11.md),
-        // the hint named a file the task needed in 4 of them before and 8 after.
+
         func isTest(_ file: ScoredFile) -> Bool {
             !Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers)
         }
-        let others = matched.filter { !isRequested($0) }
-        let ordered = matched.filter(isRequested) + others.filter { !isTest($0) } + others.filter(isTest)
-        let allPaths = ordered.prefix(32).map(\.path)
+        // Rank order within each group: files named as files, then
+        // implementation files defining a named symbol, then tests.
+        let passed = candidates.filter { named.contains($0.path) || namedSymbols[$0.path] != nil }
+        let others = passed.filter { !named.contains($0.path) }
+        let ordered = passed.filter { named.contains($0.path) } + others.filter { !isTest($0) } + others.filter(isTest)
+        let allPaths = ordered.map(\.path)
         // Drop files already injected on the previous prompt, then cap — so a
         // long session doesn't re-inject the same files every turn.
         let shown = ordered.filter { !excluding.contains($0.path) }.prefix(maxFiles)
-        guard !shown.isEmpty else { return nil }   // nothing new since last time
+        guard !shown.isEmpty else { return nil }   // nothing passed, or nothing new since last time
 
-        let symbolsByPath = (try? ranked.index.store.symbols(forPaths: shown.map(\.path))) ?? [:]
-
-        var out = "[ContextOS] 이 요청에 관련된 파일. 본문이 필요하면 read_optimized를 호출하세요.\n"
+        var out = "[ContextOS] 요청에 나온 이름이 있는 파일:\n"
         for file in shown {
-            let reason = file.reasons.first.map { " — \($0)" } ?? ""
-            out += "- \(file.path)  (~\(TokenEstimator.abbrev(file.estimatedTokens)))\(reason)\n"
-            if let syms = symbolsByPath[file.path], !syms.isEmpty {
-                // Symbols the request matched come first, so a large file
-                // points at the function asked about, not at its first lines.
-                let hits = Set(file.reasons.compactMap { reason -> String? in
-                    guard let range = reason.range(of: " → symbol ") else { return nil }
-                    let name = reason[range.upperBound...]
-                    return String(name.hasPrefix("~") ? name.dropFirst() : name)
-                })
-                let listed = syms.filter { hits.contains($0.name) } + syms.filter { !hits.contains($0.name) }
-                let names = listed.prefix(6).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
-                out += "    \(names)\n"
+            // One line: the path, then where the names the prompt wrote are
+            // defined in it — the gate's symbols first, then any other symbol
+            // whose whole name is a word of the prompt (`claim` in a named file).
+            let gate = (namedSymbols[file.path] ?? []).sorted { $0.line < $1.line }
+            let extra = (symbolsByPath[file.path] ?? []).filter { symbol in
+                let name = symbol.name.lowercased()
+                return writtenKeys.contains(name) && !TextTokens.stopwords.contains(name) && !gate.contains(symbol)
             }
+            let lines = (gate + extra).prefix(3).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
+            out += "- \(file.path)\(lines.isEmpty ? "" : "  " + lines)\n"
         }
         if let first = shown.first,
            let snippet = Self.namedSnippet(first, query: query, symbols: symbolsByPath[first.path] ?? [], projectRoot: projectRoot) {

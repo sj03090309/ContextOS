@@ -36,12 +36,15 @@ final class HintSnippetTests: XCTestCase {
         XCTAssertFalse(hint.contains("def format_ago"), hint)   // only the named block
     }
 
-    func testUnmarkedWordInKoreanSentenceGetsNoBody() throws {
+    func testUnmarkedWordInKoreanSentenceGetsNoHint() throws {
         let root = try makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
-        let hint = try XCTUnwrap(ContextService().promptContext(query: "naturaltime에 depth 인자를 추가해 주세요", projectRoot: root)).text
-        XCTAssertTrue(hint.contains("src/humanize.py"))
-        XCTAssertFalse(hint.contains("def naturaltime"), hint)
+        // An ASCII word in a Korean sentence may be prose: without backticks,
+        // `(`, `.`, `_` or inner capitals it names neither a body nor a file.
+        XCTAssertNil(try ContextService().promptContext(query: "naturaltime에 depth 인자를 추가해 주세요", projectRoot: root))
+        let called = try XCTUnwrap(ContextService().promptContext(query: "naturaltime()에 depth 인자를 추가해 주세요", projectRoot: root)).text
+        XCTAssertTrue(called.hasPrefix("[ContextOS] 요청에 나온 이름이 있는 파일:\n- src/humanize.py  L4 naturaltime\n"), called)
+        XCTAssertTrue(called.contains("4: def naturaltime(value):\n"), called)
     }
 
     func testLongFunctionIsCutAndSaysSo() throws {

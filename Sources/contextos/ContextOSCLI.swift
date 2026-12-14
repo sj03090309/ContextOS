@@ -129,8 +129,9 @@ struct RestoreSettings: ParsableCommand {
 // MARK: - contextos hook
 
 /// Claude Code hook. On `UserPromptSubmit` it (a) signals the menu-bar mascot to
-/// start eating this instant and (b) injects the relevant-files context; on
-/// `Stop` it signals the mascot to stop. Always exits 0 (never blocks the turn).
+/// start eating this instant and (b) injects the files the prompt named, the
+/// project's test command (once) and saved notes; on `Stop` it signals the
+/// mascot to stop. Always exits 0 (never blocks the turn).
 struct Hook: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Claude Code hook (reads stdin JSON; injects context + drives the mascot in real time)."
@@ -209,8 +210,12 @@ struct Hook: ParsableCommand {
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
         let shownNotes = Self.loadPreviousPaths(notesURL)
         let notes = ProjectMemory.promptHint(prompt: prompt, projectRoot: root, excluding: shownNotes)
-        guard files != nil || notes != nil else { return }
-        let text = [files?.text, notes?.text].compactMap { $0 }.joined(separator: "\n")
+        // How this project runs its tests, once per session, whether or not
+        // the prompt named a file.
+        let runner = TestRunnerHint.lineOnce(
+            projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"))
+        guard files != nil || notes != nil || runner != nil else { return }
+        let text = [files?.text, runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
         let payload: [String: Any] = [
             "hookSpecificOutput": [
@@ -220,8 +225,9 @@ struct Hook: ParsableCommand {
         ]
         if let out = try? JSONSerialization.data(withJSONObject: payload) {
             FileHandle.standardOutput.write(out)
-            // Counted only when a hint really went out, after it is written, so
-            // injected hints can be compared with read_optimized calls. One
+            // Counted only when a file hint really went out, after it is written,
+            // so injected hints can be compared with read_optimized calls: a
+            // prompt that got only the test command or a note is not one. One
             // short best-effort write: this runs on every prompt.
             if files != nil {
                 UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),

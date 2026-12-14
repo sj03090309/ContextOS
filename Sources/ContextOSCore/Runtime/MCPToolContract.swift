@@ -5,24 +5,18 @@ import Foundation
 /// Schemas are plain JSON dictionaries (JSON Schema) so they serialize directly.
 public enum MCPToolContract {
 
+    /// Sent with every `initialize` and kept in the host's context for every
+    /// turn, so it holds only what no tool description says: when to call,
+    /// the receipt rule and what an omission means.
     public static let usageInstructions = """
-    For code tasks, use ContextOS before broad file searches. At session start, \
-    get_project_rules and restore_session provide rules and current state; reuse \
-    them if already available. Use read_optimized directly when you need code; \
-    get_relevant_context is for a file plan, so you need not call both for the \
-    same query. Describe the concrete task and include known symbols or paths. \
-    The active model is detected automatically in Claude Code; pass the model \
-    ID only if your host differs. Pass remaining context when known. Start with a \
-    4000-8000 estimated token budget and narrow to functions when \
-    possible. A read_optimized result can end with a receipt: pass it as \
-    `receipt` on your next read_optimized call in the same conversation and \
-    bodies you already received are elided. Only pass a receipt from your own \
-    earlier result; a subagent, a new or cleared conversation, or a compacted \
-    context omits it to get full bodies. \
-    A required-code omission means context is incomplete: request the listed \
-    helper specifically or increase the budget before changing its caller. \
-    Queries update the index automatically; index_project is for forced rebuilds. \
-    Save a decision, rule or lesson the user settles with remember, and check \
+    For code tasks, call read_optimized before broad file searches, naming \
+    the task and known symbols or paths. A result can end with a receipt: \
+    pass it as `receipt` on your next read_optimized call in the same \
+    conversation and bodies you already have are elided. Only pass a receipt \
+    from your own result; a subagent, a new or cleared conversation, or a \
+    compacted context omits it. A required-code omission means the context \
+    is incomplete: request the listed helper or raise the budget before \
+    changing its caller. Save what the user settles with remember; check \
     recall before changing code it may cover.
     """
 
