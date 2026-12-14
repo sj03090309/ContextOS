@@ -88,7 +88,7 @@ struct LiveHeader: View {
             else if live.snapshot.planning { parts.append("AI가 ContextOS에 요청 중") }
             else if live.phase != .unknown { parts.append(phaseTitle(live, enabled: true)) }
         }
-        parts.append(lastCall.map { "AI의 마지막 요청 " + ago($0, now: now) } ?? "AI의 요청 기록 없음")
+        parts.append(lastCall.map { "마지막 요청 " + ago($0, now: now) } ?? "AI의 요청 기록 없음")
         return parts.joined(separator: " · ")
     }
 
