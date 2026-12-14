@@ -94,6 +94,13 @@ public enum TokenCountingProfile: String, Sendable, CaseIterable {
             if id.range(of: #"^gpt-5(?:\.[1-6])?(?:-(?:codex(?:-max|-mini|-spark)?|pro|mini|nano|chat-latest|sol|terra|luna))?$"#,
                         options: .regularExpression) != nil { return .o200k }
             if id.range(of: #"^gemini-[0-9]"#, options: .regularExpression) != nil { return .gemini }
+            // A hook reports the real ID, which can be newer than the list
+            // above. Every listed Claude from 4.7 on counts the modern way, so
+            // an unlisted family-generation[-minor] ID of generation 5 or later
+            // does too. Generation 4 and earlier, where both ways exist, and
+            // any other shape stay unrecognized.
+            if id.range(of: #"^claude-(?:opus|sonnet|haiku|fable|mythos)-(?:[5-9]|[1-9][0-9])(?:-[0-9]{1,2})?$"#,
+                        options: .regularExpression) != nil { return .modernClaude }
             return .multilingual
         }
     }

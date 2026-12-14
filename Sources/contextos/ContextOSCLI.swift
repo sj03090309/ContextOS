@@ -162,6 +162,10 @@ struct Hook: ParsableCommand {
     static func handle(_ obj: [String: Any]) {
         let event = (obj["hook_event_name"] as? String) ?? "UserPromptSubmit"
 
+        // Tool and stop events name the session's model; the MCP server, which
+        // is told nothing, reads it from here. Before the returns below.
+        Self.recordModel(obj)
+
         // A tool is about to run, not a turn starting: only the outline applies.
         if event == "PreToolUse" {
             Self.outlineLargeRead(obj)
@@ -256,6 +260,20 @@ struct Hook: ParsableCommand {
                                   maxWaitMilliseconds: 100)
     }
 
+    /// Leave the model this event names where the MCP server looks for it.
+    /// Only in a project that already has `.contextos` (`record` creates no
+    /// folder), unchanged records are not rewritten, and nothing here can
+    /// fail the hook.
+    static func recordModel(_ obj: [String: Any]) {
+        guard let model = obj["model"] as? String else { return }
+        let cwd = (obj["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
+        let root = URL(fileURLWithPath: cwd).standardizedFileURL
+        guard ContextService.looksLikeProjectRoot(root) else { return }
+        let window = ((obj["context_window"] as? [String: Any])?["context_window_size"] as? NSNumber)?.intValue
+        SessionModel.record(model: model, contextWindow: window,
+                            at: Self.stateURL(root: root, sessionID: obj["session_id"] as? String, kind: "model"))
+    }
+
     /// Notes remembered as shown in one session; older ids may show again.
     static let notesPerSession = 200
 
@@ -275,6 +293,7 @@ struct Hook: ParsableCommand {
         let sid = (sessionID ?? "default").filter { $0.isLetter || $0.isNumber || $0 == "-" }
         let key = sid.isEmpty ? "default" : String(sid.prefix(64))
         // The key holds no ".", so a kind suffix cannot meet another session's file.
+        // `SessionModel.fileName` builds the "model" kind's name the same way.
         return root.appendingPathComponent(".contextos/.hook-\(key)\(kind.map { ".\($0)" } ?? "").json")
     }
 

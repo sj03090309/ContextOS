@@ -11,7 +11,8 @@ public enum MCPToolContract {
     them if already available. Use read_optimized directly when you need code; \
     get_relevant_context is for a file plan, so you need not call both for the \
     same query. Describe the concrete task and include known symbols or paths. \
-    Pass the active model ID and remaining context when known. Start with a \
+    The active model is detected automatically in Claude Code; pass the model \
+    ID only if your host differs. Pass remaining context when known. Start with a \
     4000-8000 estimated token budget and narrow to functions when \
     possible. A read_optimized result can end with a receipt: pass it as \
     `receipt` on your next read_optimized call in the same conversation and \

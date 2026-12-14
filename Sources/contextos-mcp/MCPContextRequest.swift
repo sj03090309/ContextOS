@@ -6,12 +6,14 @@ import ContextOSCore
 /// tools, prior turns, reasoning and the effective window of its deployment.
 struct MCPContextRequest {
     let model: String?
+    let source: SessionModel.Source
     let profile: TokenCountingProfile
     let estimator: TokenEstimator
     let budget: Int
 
-    init(model: String?, limit: Int?, remaining: Int?, reserved: Int?, scale: Double?) {
+    init(model: String?, source: SessionModel.Source, limit: Int?, remaining: Int?, reserved: Int?, scale: Double?) {
         self.model = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.source = source
         profile = .resolve(model: self.model)
         estimator = TokenEstimator(profile: profile, scale: scale ?? profile.measuredToolTextScale)
         let limit = max(0, limit ?? 8000)
@@ -32,12 +34,16 @@ struct MCPContextRequest {
         }
         let count = body == text ? (estimatedTokens ?? estimator.estimate(text: body)) : estimator.estimate(text: body)
         let unscaled = estimator.scale == 1 ? count : TokenEstimator(profile: profile).estimate(text: body)
+        var meta: [String: Any] = [
+            "profile": profile.rawValue, "budget": budget, "estimated_tokens": count,
+            "unscaled_tokens": unscaled, "token_scale": estimator.scale, "status": status,
+            "model_source": source.rawValue
+        ]
+        // Which model the profile was chosen for, and who named it.
+        if let model, !model.isEmpty { meta["model"] = model }
         return [
             "content": [["type": "text", "text": body]], "isError": false,
-            "_meta": ["sj03090309.github.io/contextos": [
-                "profile": profile.rawValue, "budget": budget, "estimated_tokens": count,
-                "unscaled_tokens": unscaled, "token_scale": estimator.scale, "status": status
-            ]]
+            "_meta": ["sj03090309.github.io/contextos": meta]
         ]
     }
 

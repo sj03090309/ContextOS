@@ -7,10 +7,10 @@ import Foundation
 /// process while the model loses earlier tool results. A body may therefore be
 /// elided only for a caller that proves it received the earlier response, by
 /// returning that response's receipt. No receipt, an unknown or expired one, a
-/// different model or `fresh` starts a new history, so the worst case is a
-/// resend, never code withheld from a context that never saw it.
+/// model that counts text differently or `fresh` starts a new history, so the
+/// worst case is a resend, never code withheld from a context that never saw it.
 public final class DeliveryLanes: @unchecked Sendable {
-    private struct Lane { let memory: SessionMemory; let model: String?; var used: Date }
+    private struct Lane { let memory: SessionMemory; var model: String?; var used: Date }
     private var lanes: [String: Lane] = [:]
     private let lock = NSLock()
     private let limit: Int
@@ -28,8 +28,10 @@ public final class DeliveryLanes: @unchecked Sendable {
                         now: Date = Date()) -> (receipt: String, memory: SessionMemory, continued: Bool) {
         lock.lock(); defer { lock.unlock() }
         lanes = lanes.filter { let age = now.timeIntervalSince($0.value.used); return age >= 0 && age <= ttl }
-        if !fresh, let receipt, var lane = lanes[receipt], lane.model == model {
+        if !fresh, let receipt, var lane = lanes[receipt], Self.sameReader(lane.model, model) {
             lane.used = now
+            // Once a history has a named model, a later ID is compared with that.
+            if model?.isEmpty == false { lane.model = model }
             lanes[receipt] = lane
             return (receipt, lane.memory, true)
         }
@@ -41,6 +43,19 @@ public final class DeliveryLanes: @unchecked Sendable {
         let lane = Lane(memory: SessionMemory(ttl: ttl), model: model, used: now)
         lanes[id] = lane
         return (id, lane.memory, false)
+    }
+
+    /// Whether two calls' models count delivered text the same way, so a
+    /// history built for one still holds for the other. The model of a call
+    /// can be learned between two calls (none, then the session's ID) or be
+    /// written two ways (`…-5-5`, `…-5-5[1m]`); neither is a new reader. Two
+    /// different IDs that are both unrecognized may be different tokenizers
+    /// behind the same fallback profile, so they stay a model change.
+    static func sameReader(_ earlier: String?, _ later: String?) -> Bool {
+        if earlier == later { return true }
+        let profile = TokenCountingProfile.resolve(model: earlier)
+        guard profile == TokenCountingProfile.resolve(model: later) else { return false }
+        return profile != .multilingual || earlier?.isEmpty != false || later?.isEmpty != false
     }
 
     public var count: Int {

@@ -214,11 +214,14 @@ final class MCPServer {
         guard let query = string(args, "query"), !query.isEmpty else { throw ToolError.missing("query") }
         let suppliedReceipt = planOnly ? nil : string(args, "receipt")
         count.receiptSent = suppliedReceipt?.isEmpty == false
+        let root = projectRoot(from: args)
+        let chosen = SessionModel.choose(argument: string(args, "model"),
+                                         environment: ProcessInfo.processInfo.environment["CONTEXTOS_MODEL"],
+                                         session: sessionModel(projectRoot: root))
         let request = MCPContextRequest(
-            model: string(args, "model") ?? ProcessInfo.processInfo.environment["CONTEXTOS_MODEL"],
+            model: chosen.model, source: chosen.source,
             limit: integer(args, "token_budget"), remaining: integer(args, "remaining_context_tokens"),
             reserved: integer(args, "reserved_tokens"), scale: (args["token_scale"] as? NSNumber)?.doubleValue)
-        let root = projectRoot(from: args)
         let service = ContextService(optimizer: ContextOptimizer(estimator: request.estimator))
 
         guard request.budget > 0 else { return request.result("", status: "no_budget") }
@@ -239,8 +242,8 @@ final class MCPServer {
             return request.result(plan, status: selection.omissions.isEmpty ? "ok" : "incomplete")
         }
 
-        // A model switch also starts a new history: the new reader may count
-        // or hold the earlier text differently.
+        // A switch to a model that counts text differently also starts a new
+        // history: the earlier bodies were budgeted for another reader.
         let lane = lanes.resolve(receipt: suppliedReceipt, model: request.model, fresh: args["fresh"] as? Bool == true)
         count.receiptMatched = lane.continued
         let receipt = request.receiptLine(lane.receipt)
@@ -286,6 +289,16 @@ final class MCPServer {
             result["_meta"] = meta
         }
         return result
+    }
+
+    /// The model Claude Code's hooks recorded for this session, read only
+    /// when a call and the environment name none. Only Claude Code has such
+    /// hooks: for another agent a record in the same project would be some
+    /// other tool's model, so it is not consulted.
+    private func sessionModel(projectRoot: URL) -> String? {
+        let sessionID = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ID"]
+        guard sessionID?.isEmpty == false || clientLabel == ManagedAgent.claudeCode.rawValue else { return nil }
+        return SessionModel.read(projectRoot: projectRoot, sessionID: sessionID)?.model
     }
 
     private func toolProjectStats(_ args: [String: Any]) throws -> String {

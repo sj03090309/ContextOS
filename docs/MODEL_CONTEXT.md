@@ -103,7 +103,7 @@ DeepSeek의 thinking 모드에서는 요청에 tools를 제공하면 이전 턴�
 
 ## 모델 정보가 MCP의 동작을 어떻게 바꾸는가
 
-1. **어떤 모델이 읽는지 확인한다.** ContextOS가 협상하는 MCP 규격의 `initialize.clientInfo`는 클라이언트를 식별한다. `tools/call`은 도구 이름과 인자를 전달한다. Codex·Copilot 같은 제품명에서 활성 모델이나 잔여 창을 알아낼 수 없으므로 호출의 `model`, 고정 배포의 `CONTEXTOS_MODEL`, 다국어 기본값 순서로 선택한다. 모델이 바뀌거나 `fresh: true`로 대화를 압축했다고 알리면 본문 전달 이력을 새로 시작한다. [MCP 초기화](https://modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle) · [MCP 도구 호출](https://modelcontextprotocol.io/specification/2024-11-05/server/tools)
+1. **어떤 모델이 읽는지 확인한다.** ContextOS가 협상하는 MCP 규격의 `initialize.clientInfo`는 클라이언트를 식별한다. `tools/call`은 도구 이름과 인자를 전달한다. Codex·Copilot 같은 제품명에서 활성 모델이나 잔여 창을 알아낼 수 없으므로 호출의 `model`, 고정 배포의 `CONTEXTOS_MODEL`, Claude Code 훅이 남긴 세션 모델, 다국어 기본값 순서로 선택한다. 세션 모델은 Claude Code의 도구·종료 훅 입력에 실린 모델 ID를 프로젝트 `.contextos`에 적어 둔 것으로, 그 세션의 기록이 없으면 같은 프로젝트의 12시간 이내 가장 최근 기록을 쓴다. Claude Code에서만 동작하고(Codex는 미지원), 훅이 모델을 받는 때(첫 `Read` 또는 첫 턴 종료) 뒤부터 그 세션의 값이 적용되며 모델을 바꾼 직후 한 턴은 이전 모델로 셀 수 있다. 어느 것이 쓰였는지는 결과 메타데이터의 `model`과 `model_source`(`argument`·`environment`·`session`·`default`)에 나온다. 모델이 바뀌거나 `fresh: true`로 대화를 압축했다고 알리면 본문 전달 이력을 새로 시작한다. [MCP 초기화](https://modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle) · [MCP 도구 호출](https://modelcontextprotocol.io/specification/2024-11-05/server/tools)
 2. **도구가 쓸 수 있는 몫을 계산한다.** `min(token_budget, max(0, remaining_context_tokens - reserved_tokens))`를 사용한다. 잔량을 생략하면 요청 예산(기본 8,000)을 쓴다. 모델의 광고 창 크기나 추론 강도 이름을 특정 토큰 수로 환산하지 않는다. 호스트가 답변, 사고 과정, 다음 도구 결과에 필요한 여유를 직접 반영할 수 있다.
 3. **실제로 보낼 텍스트를 센다.** 공개 인코더 9종으로 얻은 밀도 계수를 이용해 ASCII 단어·숫자·공백·문장부호·한글·한자·가나·그 밖의 유니코드 스칼라를 한 번씩 읽는다. 현행 Codex GPT-6 계열과 Claude 두 세대, Gemini는 공급자가 공개한 영문 비율을 영문 구간에 적용한다. GPT-6의 실제 BPE 사전은 확인되지 않았고, 이 프로필의 한국어·코드에는 다국어 추정치를 쓴다. 미등록 모델은 전체 텍스트에 다국어 추정치를 사용한다. 호출자가 동일 종류의 도구 텍스트를 독립적으로 측정했다면 `token_scale`로 자기 배포를 보정할 수 있다. [OpenAI 영문 근사치](https://help.openai.com/en/articles/4936856-understanding-and-counting-tokens) · [Claude 토큰 단위](https://platform.claude.com/docs/en/about-claude/glossary) · [Gemini 토큰 단위](https://ai.google.dev/gemini-api/docs/tokens) · [고정 데이터와 추정 재현 코드](../Tests/Fixtures/TokenEstimator/calibrate.py)
 4. **예산 안에 필요한 단위를 담는다.** 본문과 필수 구현을 먼저 배치한 뒤 남은 공간에 시그니처를 담는다. 헤더·중복 표식·누락 안내도 비용에 들어간다. 파일 목록만 요청해도 출력 텍스트에 같은 상한이 적용된다. 중복 표식이 원문보다 비싸면 원문을 보낸다. 독립적으로 확인한 잔여 예산이 0이면 프로젝트를 읽거나 인덱싱할 필요 없이 빈 결과와 상태를 반환한다.
@@ -122,7 +122,7 @@ Claude 4.7 이후는 공개 토크나이저가 없어 코드와 한국어에 다
 - 작은 결과의 비율이 더 높은 것은 호출마다 붙는 포장(결과 60자 이하 770건의 중앙값 24토큰)이 섞이기 때문입니다.
 - 이전 응답에 사고 과정이 있으면 그 토큰이 다음 입력에 다 실리지 않아 이 방법은 결과를 **적게** 셉니다. 따라서 실제 배율은 위 값 이상입니다.
 - 그래서 `model`이 이 세대로 확인된 호출에는 기본 배율 **1.4**를 곱합니다. 모든 측정값보다 낮아서, 예산을 절반 가까이 넘기던 것이 몇 % 넘는 정도로 줄고 덜 보내는 일은 표본 안에서 없습니다. 호출자가 `token_scale`을 주면 그 값이 대신 쓰입니다. 응답 메타데이터의 `token_scale`과 `unscaled_tokens`에 그대로 드러납니다.
-- 한 사람의 Mac, 한 호스트(Claude Code), 코드와 한국어가 섞인 결과로 잰 값입니다. 다른 호스트나 내용에서는 다를 수 있습니다. `model`을 넘기지 않은 호출은 어느 모델인지 알 수 없어 그대로 둡니다.
+- 한 사람의 Mac, 한 호스트(Claude Code), 코드와 한국어가 섞인 결과로 잰 값입니다. 다른 호스트나 내용에서는 다를 수 있습니다. `model`을 넘기지 않은 호출은 Claude Code라면 훅이 남긴 세션 모델로 같은 배율을 적용하고, 그 밖에는 어느 모델인지 알 수 없어 그대로 둡니다. 목록에 없는 새 Claude ID도 `claude-<계열>-<5 이상>[-<부 버전>]` 꼴이면 같은 프로필로 봅니다.
 
 ## 추정 오차 검증
 
