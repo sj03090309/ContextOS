@@ -85,7 +85,7 @@ struct MainDashboardView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            pageHeader("설정", "뭉치, 개발 시간, 위젯, 개인 정보와 앱 설정")
+            pageHeader("설정", "뭉치, 코딩 시간, 위젯, 개인 정보와 앱 설정")
             SettingsOverlay(workTime: workTime, showsClose: false)
                 .frame(maxWidth: 560, alignment: .leading)
         }
@@ -138,9 +138,9 @@ struct DayContextCard: View {
             Text(ui.selectedDay == nil ? "오늘" : CalendarCard.dayTitle(day))
                 .font(.headline).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                tile("힌트 → 호출", "\(figures.hints) → \(figures.calls)")
-                tile("receipt 반환", "\(figures.receiptSent) / \(figures.reads)")
-                tile("불완전 표시", "\(figures.incomplete)회", warn: figures.incomplete > 0)
+                tile("파일 안내 → AI의 요청", "\(figures.hints) → \(figures.calls)")
+                tile("다시 안 보내기", "\(figures.receiptSent) / \(figures.reads)")
+                tile("빠진 코드 있음", "\(figures.incomplete)회", warn: figures.incomplete > 0)
                 tile("AI 사용량", tokens.map { TokenEstimator.korean($0) } ?? "기록 없음")
             }
             if let memory = figures.memoryLine {

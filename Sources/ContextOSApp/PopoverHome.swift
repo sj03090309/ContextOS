@@ -48,21 +48,22 @@ struct PopoverHome: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("오늘 ContextOS").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("오늘 AI를 도운 기록").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
-                    Text("힌트 → 호출 → 재사용").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
-                    tile("\(today.hints)", nil, "힌트")
-                    tile("\(today.calls)", today.callsPerHint.map { "\($0)%" }, "도구 호출")
-                    tile("\(today.receiptSent)", "/\(today.reads)", "receipt")
+                    tile("\(today.hints)", nil, "파일 안내")
+                    tile("\(today.calls)", today.callsPerHint.map { "\($0)%" }, "AI의 요청")
+                    tile("\(today.receiptSent)", "/\(today.reads)", "다시 안 보냄")
                 }
+                Text("질문에 맞는 파일을 알려 주고, AI가 이미 받은 코드는 다시 안 보내요")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if today.incomplete > 0 {
-                    Text("불완전 \(today.incomplete)회 · 필요한 본문 일부 제외")
-                        .font(.system(size: 11)).foregroundStyle(Brand.caution)
+                    Text("빠진 코드 있음 \(today.incomplete)회 · 필요한 코드를 일부 못 보냈어요")
+                        .font(.system(size: 12)).foregroundStyle(Brand.caution)
                 } else if today.isEmpty {
                     Text("오늘 기록된 ContextOS 호출이 아직 없어요")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,7 +261,7 @@ private struct PopoverDevelopmentRow: View {
     var body: some View {
         let activity = model.estimatedActivity
         let value = activity.estimatedNanoseconds.map { DashboardDuration.text($0) }
-        PopoverRow(symbol: "clock", tint: Brand.accent, title: "개발 시간 · 추정",
+        PopoverRow(symbol: "clock", tint: Brand.accent, title: "코딩한 시간 · 추정",
                    value: value.map { $0 + (activity.partial ? " · 일부 기록" : "") } ?? model.developmentTimeStatus,
                    compact: compact, open: open)
             .help("지원 IDE·터미널에서 활동한 시간의 추정치예요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")

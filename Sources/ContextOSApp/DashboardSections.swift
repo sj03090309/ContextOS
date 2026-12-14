@@ -85,10 +85,10 @@ struct LiveHeader: View {
         var parts: [String] = []
         if enabled {
             if live.snapshot.optimizing { parts.append("파일 최적화 호출 중") }
-            else if live.snapshot.planning { parts.append("ContextOS 도구 호출 중") }
+            else if live.snapshot.planning { parts.append("AI가 ContextOS에 요청 중") }
             else if live.phase != .unknown { parts.append(phaseTitle(live, enabled: true)) }
         }
-        parts.append(lastCall.map { "마지막 호출 " + ago($0, now: now) } ?? "도구 호출 기록 없음")
+        parts.append(lastCall.map { "AI의 마지막 요청 " + ago($0, now: now) } ?? "AI의 요청 기록 없음")
         return parts.joined(separator: " · ")
     }
 
@@ -127,7 +127,7 @@ struct LiveHeader: View {
                        now: Date) -> (status: String, project: String?) {
         guard enabled else { return ("설정에서 AI 로그 집계를 켤 수 있어요", nil) }
         if live.snapshot.optimizing { return ("파일 최적화 호출 중", nil) }
-        if live.snapshot.planning { return ("ContextOS 도구 호출 중", nil) }
+        if live.snapshot.planning { return ("AI가 ContextOS에 요청 중", nil) }
 
         let project = hidePrivateDetails ? nil : live.project
         if live.working {
@@ -328,7 +328,7 @@ struct CalendarCard: View {
             let usage = tokens > 0 ? TokenEstimator.korean(tokens) + " 토큰" : "AI 기록 없음"
             let use = model.contextUse.byDay[day]
             let context = use.map { figures in
-                " · 힌트 \(figures.hints)→호출 \(figures.calls)" + (figures.incomplete > 0 ? " · 불완전 \(figures.incomplete)" : "")
+                " · 파일 안내 \(figures.hints) · AI의 요청 \(figures.calls)" + (figures.incomplete > 0 ? " · 빠진 코드 \(figures.incomplete)" : "")
             } ?? ""
             detailContent(
                 title: Self.dayTitle(day),
@@ -836,7 +836,7 @@ private struct AgentCard: View {
                 fact("MCP 서버", agent.connection.isConfigured ? "✓ 설정됨" : "설정 안 됨",
                      tone: agent.connection.isConfigured ? .good : .plain)
                 hookFact
-                fact("마지막 도구 호출", lastCallText(client),
+                fact("AI의 마지막 요청", lastCallText(client),
                      tone: status == .quiet ? .warn : .plain)
                 fact("7일 호출", "\((client?.week ?? 0).formatted())회")
             }
@@ -857,7 +857,7 @@ private struct AgentCard: View {
     private var hookFact: some View {
         switch agent.promptHook {
         case .some(true):
-            fact("프롬프트 훅", "✓ 등록됨 · 오늘 힌트 \(model.contextUse.today.hints)회", tone: .good)
+            fact("프롬프트 훅", "✓ 등록됨 · 오늘 파일 안내 \(model.contextUse.today.hints)회", tone: .good)
         case .some(false):
             fact("프롬프트 훅", "등록 안 됨", tone: agent.connection.isConfigured ? .warn : .plain)
         case .none:

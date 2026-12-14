@@ -87,7 +87,7 @@ final class DashboardUIState: ObservableObject {
     /// Home, connections and history sit in the dock; usage and time open
     /// from home's rows and lead back to it.
     enum Page: String, CaseIterable {
-        case overview = "홈", connections = "연결", history = "기록", usage = "AI 사용량", time = "개발 시간"
+        case overview = "홈", connections = "연결", history = "기록", usage = "AI 사용량", time = "코딩한 시간"
 
         static let primary: [Self] = [.overview, .connections, .history]
         var label: String { rawValue }

@@ -171,7 +171,7 @@ struct TodayDashboard: View {
     private var funnel: some View {
         let rate = figures.callsPerHint
         return VStack(alignment: .leading, spacing: 8) {
-            sectionCaption("ContextOS가 실제로 쓰였는지 · 힌트 → 호출 → 재사용 · " + ui.period.rawValue)
+            sectionCaption("AI를 도운 기록 · " + ui.period.rawValue)
             // Four across when they fit, otherwise two by two; never a gap at the end.
             ViewThatFits(in: .horizontal) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 190), spacing: 10), count: 4),
@@ -190,18 +190,18 @@ struct TodayDashboard: View {
 
     @ViewBuilder
     private func funnelTiles(_ rate: Int?) -> some View {
-                FunnelTile(title: "① 힌트 주입", value: "\(figures.hints.formatted())회",
-                           caption: "프롬프트에 관련 파일을 붙인 횟수")
-                FunnelTile(title: "② 도구 호출", value: "\(figures.calls.formatted())회",
+                FunnelTile(title: "① 파일 안내", value: "\(figures.hints.formatted())회",
+                           caption: "질문에 맞는 파일을 알려 준 횟수")
+                FunnelTile(title: "② AI의 요청", value: "\(figures.calls.formatted())회",
                            suffix: rate.map { "· \($0)%" },
-                           caption: figures.hints > 0 ? "힌트 \(figures.hints)회 대비 호출 수" : "에이전트가 ContextOS 도구를 부른 횟수",
+                           caption: figures.hints > 0 ? "AI가 코드·규칙 등을 받아 간 횟수 · %는 파일 안내 \(figures.hints)회 대비" : "AI가 코드·규칙 등을 받아 간 횟수",
                            fraction: rate.map { min(1, Double($0) / 100) })
-                FunnelTile(title: "③ receipt 반환", value: "\(figures.receiptSent.formatted())",
+                FunnelTile(title: "③ 다시 안 보내기", value: "\(figures.receiptSent.formatted())",
                            suffix: "/ \(figures.reads.formatted())",
-                           caption: figures.bodiesElided > 0 ? "이미 받은 본문 \(figures.bodiesElided)개를 다시 보내지 않음"
-                                : "read_optimized 호출 중 receipt를 돌려준 수")
-                FunnelTile(title: "불완전 표시", value: "\(figures.incomplete.formatted())회",
-                           caption: "예산 부족·미확인 의존으로 필요한 본문 일부 제외",
+                           caption: figures.bodiesElided > 0 ? "AI가 이미 받은 코드 \(figures.bodiesElided)개를 다시 보내지 않음"
+                                : "코드를 받은 뒤 AI가 알려 와 중복을 뺄 수 있었던 횟수")
+                FunnelTile(title: "빠진 코드 있음", value: "\(figures.incomplete.formatted())회",
+                           caption: "필요한 코드를 일부 못 보낸 횟수",
                            warn: figures.incomplete > 0)
     }
 
@@ -339,7 +339,7 @@ struct TodayDashboard: View {
                 Text("덜 전달한 토큰 · 추정").font(.subheadline).foregroundStyle(.secondary)
                 Text(known ? "약 " + TokenEstimator.korean(saved) : "—")
                     .font(.system(size: 18, weight: .semibold)).monospacedDigit()
-                note(model.savingsStatus ?? "도구 호출 \(figures.calls)회에서만 생김 · 전체 파일을 읽었을 거라는 가정 · 청구액 아님")
+                note(model.savingsStatus ?? "AI의 요청 \(figures.calls)회에서만 생김 · 전체 파일을 읽었을 거라는 가정 · 청구액 아님")
             }
             .help("ContextOS가 선택한 컨텍스트와 전체 파일 크기를 비교한 추정치예요.")
             Divider().opacity(0.6).padding(.vertical, 4)
@@ -395,7 +395,7 @@ private struct FunnelTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Text(title).font(.body).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(value).font(.system(size: 28, weight: .bold)).monospacedDigit()
                     .foregroundStyle(warn ? Brand.caution : Color.primary)
@@ -412,7 +412,7 @@ private struct FunnelTile: View {
                 }
                 .frame(height: 5)
             }
-            Text(caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(caption).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .dashboardCard(radius: 20, padding: 16)
@@ -562,13 +562,13 @@ private struct TodayStatusBanner: View {
         }
     }
 
-    /// "Claude Code · Codex 연결됨 · 마지막 도구 호출 3분 전 · 인덱스 최신 3/4"
+    /// "Claude Code · Codex 연결됨 · AI의 마지막 요청 3분 전 · 인덱스 최신 3/4"
     static func detail(_ model: DashboardModel, now: Date) -> String {
         var parts: [String] = []
         let connected = model.agents.filter { $0.connection.isConfigured }.map(\.name)
         parts.append(connected.isEmpty ? "연결된 AI 도구 없음" : connected.joined(separator: " · ") + " 연결됨")
         if case .mismatched = model.runtimeCheck { parts.append("CLI·MCP 버전 확인 필요") }
-        parts.append(model.contextUse.lastCall.map { "마지막 도구 호출 " + LiveHeader.ago($0, now: now) } ?? "도구 호출 기록 없음")
+        parts.append(model.contextUse.lastCall.map { "AI의 마지막 요청 " + LiveHeader.ago($0, now: now) } ?? "AI의 요청 기록 없음")
         let statuses = model.indexStatuses
         if !statuses.isEmpty {
             let ready = statuses.filter { if case .ready = $0.state { return true } else { return false } }.count
@@ -586,11 +586,11 @@ private struct TodayDevelopmentCard: View {
         let activity = model.snapshot.activity
         let time = activity.flatMap { $0.stale(at: Date()) ? nil : $0.estimatedNanoseconds }
         VStack(alignment: .leading, spacing: 3) {
-            Text("개발 시간 · 오늘 · 추정").font(.subheadline).foregroundStyle(.secondary)
+            Text("코딩한 시간 · 오늘 · 추정").font(.subheadline).foregroundStyle(.secondary)
             Text(DashboardDuration.text(time)).font(.system(size: 18, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(time != nil ? Color.primary : Color.secondary)
             Text(model.foregroundEnabled
-                 ? (weekSelected ? "개발 시간은 오늘 기록만 있어요" : model.developmentTimeStatus)
+                 ? (weekSelected ? "코딩한 시간은 오늘 기록만 있어요" : model.developmentTimeStatus)
                  : "자동 기록이 꺼져 있어요")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.foregroundEnabled {

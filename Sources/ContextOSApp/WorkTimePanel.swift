@@ -24,7 +24,7 @@ struct DevelopmentTimeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text("오늘 개발 시간").font(.system(size: 12, weight: .medium))
+                Text("오늘 코딩한 시간").font(.system(size: 12, weight: .medium))
                 Spacer()
                 if snapshot.partial {
                     Text("일부 기록").font(.system(size: 9.5)).foregroundStyle(.secondary)
@@ -42,7 +42,7 @@ struct DevelopmentTimeCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashboardCard(radius: 22, padding: 18)
-        .help("지원 IDE·터미널의 활동으로 추정한 오늘의 개발 시간이에요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
+        .help("지원 IDE·터미널의 활동으로 추정한 오늘의 코딩한 시간이에요. 5분간 입력이 없거나 잠금·절전 중이면 기록을 쉬어요.")
         .accessibilityElement(children: .combine)
     }
 }
@@ -72,7 +72,7 @@ struct EditorUsageCard: View {
                 Spacer()
                 Text("이번 실행").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            .help("ContextOS를 연 뒤 각 IDE·터미널이 화면 앞에 있었던 시간이에요. 쉬는 시간도 포함하며 오늘 개발 시간과는 별도로 집계해요. 앱을 다시 열면 새로 시작해요.")
+            .help("ContextOS를 연 뒤 각 IDE·터미널이 화면 앞에 있었던 시간이에요. 쉬는 시간도 포함하며 오늘 코딩한 시간과는 별도로 집계해요. 앱을 다시 열면 새로 시작해요.")
             if entries.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("아직 사용 기록이 없어요").font(.system(size: 11, weight: .medium))
@@ -160,9 +160,9 @@ struct WorkTimeSettings: View {
     @ObservedObject var model: WorkTimeController
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("개발 시간").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            Text("코딩한 시간").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
-            SettingsSwitchRow(title: "개발 시간 자동 기록", isOn: Binding(get: { model.foregroundEnabled }, set: { model.setForegroundEnabled($0) }))
+            SettingsSwitchRow(title: "코딩 시간 자동 기록", isOn: Binding(get: { model.foregroundEnabled }, set: { model.setForegroundEnabled($0) }))
             Text("IDE·터미널에서 활동한 시간을 추정해요. 5분간 입력이 없거나 잠금·절전 중이면 쉬어요. 입력 내용과 문서 제목은 읽지 않아요.")
                 .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let status = model.activityStoreStatus {
@@ -185,7 +185,7 @@ struct WorkTimeSettings: View {
                         if model.manualRunning { model.pauseManual() } else { model.startManual() }
                     }.buttonStyle(PanelPressStyle())
                 }.font(.system(size: 11)).padding(.top, 8)
-                    .help("직접 켜는 별도 타이머예요. 오늘 개발 시간에 더하지 않아요.")
+                    .help("직접 켜는 별도 타이머예요. 오늘 코딩한 시간에 더하지 않아요.")
             }.font(.system(size: 11))
         }
     }
@@ -206,7 +206,7 @@ struct WidgetDisplaySettings: View {
     private func label(for metric: SmallWidgetMetric) -> String {
         switch metric {
         case .tokens: "AI 사용량"
-        case .activity: "개발 시간"
+        case .activity: "코딩한 시간"
         case .workTimer: "작업 타이머"
         case .editorForeground: "IDE·터미널 사용 시간"
         }
