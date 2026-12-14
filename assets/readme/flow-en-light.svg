@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', Helvetica, Arial, sans-serif">
+<title>ContextOS · runs only on this Mac</title>
+<rect x="20" y="62" width="150" height="146" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="95.0" y="131.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">AI coding agent</text>
+<text x="95.0" y="150.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Claude Code · Codex</text>
+<rect x="300" y="20" width="380" height="320" rx="14" fill="none" stroke="#C2410C" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="490" y="44" font-size="13" font-weight="600" fill="#C2410C" text-anchor="middle">ContextOS · runs only on this Mac</text>
+<rect x="320" y="62" width="340" height="62" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="490.0" y="89.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Prompt hook</text>
+<text x="490.0" y="108.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">names the files your prompt mentions</text>
+<rect x="320" y="146" width="340" height="62" rx="10" fill="#ffffff" stroke="#C2410C" stroke-width="1.5"/>
+<text x="490.0" y="173.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">MCP server · 8 tools</text>
+<text x="490.0" y="192.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">sends only the functions needed</text>
+<rect x="320" y="238" width="160" height="70" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="400.0" y="269.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Menu bar app</text>
+<text x="400.0" y="288.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">connections · call history</text>
+<rect x="500" y="238" width="160" height="70" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+<text x="580.0" y="269.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Local index</text>
+<text x="580.0" y="288.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">files · symbols · imports</text>
+<rect x="740" y="238" width="160" height="70" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="820.0" y="269.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Project code</text>
+<text x="820.0" y="288.0" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">read-only · skips secret files</text>
+<line x1="172" y1="82" x2="309.0" y2="82.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M318,82 L309.0,86.5 L309.0,77.5 Z" fill="#59636e"/>
+<text x="235" y="76" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">prompt</text>
+<line x1="318" y1="104" x2="181.0" y2="104.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M172,104 L181.0,99.5 L181.0,108.5 Z" fill="#59636e"/>
+<text x="235" y="98" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">one-line hint</text>
+<line x1="172" y1="166" x2="309.0" y2="166.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M318,166 L309.0,170.5 L309.0,161.5 Z" fill="#59636e"/>
+<text x="235" y="160" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">read_optimized</text>
+<line x1="318" y1="188" x2="181.0" y2="188.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M172,188 L181.0,183.5 L181.0,192.5 Z" fill="#59636e"/>
+<text x="235" y="182" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">code slices</text>
+<line x1="580" y1="208" x2="580.0" y2="227.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M580,236 L575.5,227.0 L584.5,227.0 Z" fill="#59636e"/>
+<line x1="738" y1="273" x2="671.0" y2="273.0" stroke="#59636e" stroke-width="1.5"/>
+<path d="M662,273 L671.0,268.5 L671.0,277.5 Z" fill="#59636e"/>
+<text x="820" y="328" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">re-reads changed files only</text>
+<text x="460" y="368" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">No external AI API or remote server is used for analysis.</text>
+</svg>

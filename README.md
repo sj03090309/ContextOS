@@ -1,165 +1,156 @@
-<p align="center"><img src="assets/icon.png" width="100" alt="ContextOS 아이콘"></p>
+<p align="center"><img src="assets/icon.png" width="96" alt="ContextOS 아이콘"></p>
 <h1 align="center">ContextOS</h1>
-<p align="center">Claude Code · Codex를 위한 로컬 컨텍스트 도구</p>
+<p align="center"><b>Claude Code·Codex가 읽을 코드를 골라 건네는 macOS 메뉴 막대 앱</b><br>모든 분석은 이 Mac 안에서 끝납니다.</p>
 
-ContextOS는 작업에 관련된 파일·심볼을 찾고, 필요한 함수 본문과 주변 시그니처를 토큰 예산 안에서 선택하는 macOS 앱입니다. 분석과 집계에 자체 AI API·원격 서버를 사용하지 않습니다. 선택된 코드는 MCP 또는 Claude 훅을 통해 연결한 AI 에이전트에 전달됩니다.
+<p align="center">
+  <a href="https://github.com/sj03090309/ContextOS/actions/workflows/ci.yml"><img src="https://github.com/sj03090309/ContextOS/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-black" alt="macOS 14 이상">
+  <img src="https://img.shields.io/badge/Swift-6-F05138" alt="Swift 6">
+</p>
 
-**현재 버전: 2.1.0 · macOS 14+ · Swift 6.** 이 버전은 안전한 연결과 배포 준비를 위한 코드입니다. 로컬 시험용 패키징을 제공하며 Developer ID 서명·Apple 공증·공개 Release·판매 정책은 별도 단계입니다. [배포 준비 상태](docs/RELEASE.md)를 확인하세요. 지금 되는 것·제한·실제 세션에서 잰 값은 [현재 상태](docs/STATUS.md)에 모아 두었습니다.
+<p align="center">
+  <a href="#설치">설치</a> ·
+  <a href="#동작-원리">동작 원리</a> ·
+  <a href="#측정해-본-것">측정해 본 것</a> ·
+  <a href="docs/STATUS.md">현재 상태</a> ·
+  <a href="README.en.md">English</a>
+</p>
 
-Windows용은 **빌드 준비 단계**입니다. 같은 Swift 순수 로직·CLI 명령·MCP 도구 계약을 사용하지만, 프로젝트 읽기·인덱싱·연결 설정 변경·파일 감시·GUI는 제공하지 않습니다. 미구현 보안 어댑터를 우회하지 않고 오류로 중단합니다. [Windows 준비와 동일 버전 배포 계획](docs/WINDOWS.md)을 확인하세요. 이 준비 변경은 설치된 기존 앱에 자동 적용되지 않습니다.
+<p align="center"><img src="assets/readme/hero.png" width="860" alt="ContextOS 대시보드와 메뉴 막대 창"></p>
 
-## 주요 기능
+## 무엇을 하나요
 
-- 파일·심볼·import 관계를 프로젝트별 SQLite에 인덱싱하고 변경 파일만 재파싱합니다. 쿼리마다 크기·수정 시간뿐 아니라 파일 식별자·변경 시간도 확인해, 수정 시간을 보존한 파일 복원·교체를 반영합니다.
-- 파일명·심볼·경로·import의 어휘 매칭, IDF, import 그래프와 선택적 Git 신호로 관련 파일을 고릅니다. 규칙 기반 휴리스틱이며 정확도나 작업 성공을 보장하는 판정은 아닙니다.
-- Swift·Python·JS/TS는 파일 간 바인딩을 따라갑니다. TS/JS 경로 별칭(`tsconfig.json`·`jsconfig.json`, 하위 폴더 설정 포함), Go `go.mod`, Java/Kotlin 패키지, Rust `crate::` 경로도 해석하고, 모호하면 추측하지 않고 "확인 필요"로 표시합니다. 파싱 언어는 Swift, Python, JS/TS, Go, Rust, Java, Kotlin, C, C++, Objective-C, Ruby, C#, PHP, Dart, Scala입니다.
-- 함수 단위 슬라이싱, 예산에 맞는 주변 심볼 목차, 같은 대화 안의 중복 전달 제거를 제공합니다. 중복 생략은 직전 응답의 `receipt`를 돌려준 호출에만 적용되므로, 같은 MCP 연결을 쓰는 서브에이전트나 `/clear`·압축 뒤의 대화는 본문을 다시 받습니다. `fresh=true`는 receipt를 무시하고 모두 다시 보냅니다.
-- `.env`, 자격증명·개인 키 파일 등은 기본 제외합니다. 중첩 `.gitignore`를 적용하고 심볼릭 링크·루트 밖 본문 읽기를 제한합니다. 허용된 소스에 하드코딩한 비밀을 완전히 탐지하지는 못합니다.
-- Claude Code·Codex 연결/해제/복구는 미리보기 후 적용합니다. 사용자 키·다른 MCP·혼합 훅·주석을 보존하고 변경 전 private 백업을 남깁니다. 형식 오류·동시 수정이 감지되면 중단합니다.
-- Claude의 `UserPromptSubmit` 훅은 요청이 직접 가리킨 파일만 알려 줍니다. 요청에 파일 이름·경로가 그대로 나왔거나, 코드로 쓴 이름(camelCase·snake_case, 백틱, `이름(`, `.이름`)이 심볼 이름 전체와 같은 파일을 최대 2개, 파일당 한 줄(경로와 줄 번호)로 씁니다. 그런 파일이 없으면 아무것도 넣지 않고, 일부만 겹치는 이름이나 흔한 낱말로는 내지 않습니다. 함수 이름을 코드로 정확히 쓰면 그 함수 본문(최대 60줄)이 붙습니다. 루트에 `.venv/bin/pytest`나 `venv/bin/pytest`가 있으면 세션마다 한 번 `테스트 실행: .venv/bin/python -m pytest -q` 한 줄을 붙입니다. 루트에 없고 바로 아래 폴더 하나에만 있으면 `테스트 실행: cd backend && .venv/bin/python -m pytest -q`처럼 씁니다(둘 이상이면 생략). `CLAUDE.md`·`AGENTS.md`·`.claude/CLAUDE.md`·`CLAUDE.local.md`가 이미 가상환경 경로(`venv/bin/`)나 다른 실행 방법(`uv run`·`poetry run`·`make test`·`tox`·`nox`·`hatch`)을 알려 주면 생략하고, `pytest`라고만 적혀 있으면 붙입니다. 백그라운드 작업 알림이나 다른 세션이 쓴 메시지에는 넣지 않습니다. Codex는 MCP 등록과 지침을 제공합니다. 에이전트가 실제로 도구를 호출하는지는 해당 도구에서 확인해야 합니다.
-- "큰 파일은 목차 먼저"(Claude Code, 선택)는 기본으로 꺼져 있습니다. 연결을 적용하면 `PreToolUse`(`Read`) 훅이 함께 등록되어, 꺼져 있어도 `Read`마다 `contextos hook`이 실행됩니다(꺼져 있으면 세션 모델만 기록하고 그대로 통과). 설정에서 켜면 2만 자가 넘는 코드 파일을 통째로 읽으려는 `Read`를 세션·파일마다 한 번 선언 목차로 답하고, 같은 `Read`를 다시 부르면 그대로 읽힙니다. Claude 설정 파일의 `permissions`에 `Read` 거부·확인 규칙이 있거나 설정 파일을 읽지 못하면 작동하지 않습니다. **효과는 확인되지 않았습니다**(실측 24회에서 발동 0회).
-- 메뉴바 앱과 창 대시보드는 홈·연결·기록·설정 화면으로 이뤄집니다. 홈 맨 위에 ContextOS가 작동 중인지(최근 24시간 호출 여부, CLI·MCP 버전 일치)를 두고, 그 아래에 힌트 → 도구 호출 → receipt 반환 → 불완전 횟수, 최근 전달, 프로젝트 인덱스 상태, 참고 지표(AI 사용량·모델·추정 절감·개발 시간)를 보여 줍니다. 연결 화면은 도구마다 MCP 설정·프롬프트 훅·마지막 실제 호출을 따로 보여 줍니다. Git 빌드 로그·코드 부채 휴리스틱과 마스코트도 있습니다. Gemini/Cursor/Windsurf는 설치 여부만 탐지하며, 설정을 바꾸는 연결 기능은 Claude Code·Codex만 제공합니다.
-- AI 로컬 로그 집계는 기본 꺼짐입니다. 설정에서 세션 파일에 대화·도구 출력이 포함될 수 있음을 확인한 뒤 켜고, 언제든 중지할 수 있습니다. 기존 원본·저장 기록은 삭제하지 않습니다.
+AI 코딩 도구는 필요한 코드를 찾으려고 파일을 통째로 읽거나 여러 번 검색합니다. ContextOS는 프로젝트를 미리 색인해 두었다가, 도구가 물으면 파일 전체 대신 **관련 있는 함수만 잘라서** 건넵니다.
 
-토큰 수는 로컬 근사치입니다. 전체 파일 대비 선택한 텍스트의 추정 차이는 실제 모델 청구액 절감·모델별 호환성·생산성·수익성이 검증됐다는 뜻이 아닙니다. 기존 UI 자료와 수치는 현재 릴리스의 외부 고객 실험을 대신하지 않습니다.
+토큰이 실제로 줄어드는지는 아직 측정으로 확인되지 않았습니다. 자세한 결과는 [측정해 본 것](#측정해-본-것)에 있습니다.
 
-배포 점검 기록은 [2026-11-03 상세 분석](docs/PRODUCTION_AUDIT_2026-11-03.md)에 있습니다. 로컬 앱 검증과 공개 배포용 Developer ID·공증·Gatekeeper 검증을 각각 기록합니다.
+- **필요한 코드만 잘라서.** AI 도구가 MCP(AI 도구가 외부 기능을 부르는 표준 방식) 도구 `read_optimized`를 부르면 관련 파일을 고르고 함수 본문과 주변 시그니처를 토큰 예산 안에 담습니다. 예산 때문에 필요한 코드를 빼면 조용히 생략하지 않고 "불완전"으로 표시합니다.
+- **요청에 나온 파일은 한 줄로.** 요청을 보낼 때마다 실행되는 Claude Code 훅이, 요청에 파일·함수 이름이 정확히 나오면 그 위치를 최대 2개 알려 주고 함수면 본문도 붙입니다. 이름이 나오지 않으면 파일 안내를 붙이지 않습니다.
+- **모델에 맞춰 셉니다.** Claude Code가 훅에 알려 주는 현재 모델을 기록해 두고, 모델을 따로 넘기지 않아도 그 모델에 맞춘 추정 배율로 토큰 예산을 셉니다.
+- **설정은 미리 보고 바꿉니다.** Claude Code·Codex 연결은 바뀔 내용을 먼저 보여 주고, 적용 전에 백업을 남기며, 한 번에 되돌릴 수 있습니다.
+- **자체 서버가 없습니다.** 분석과 집계에 외부 AI API나 원격 서버를 쓰지 않습니다. 고른 코드는 연결한 AI 도구에만 건네고, 그 뒤는 그 도구의 정책을 따릅니다. `.env`·키 파일은 기본으로 읽지 않고, 전달하는 코드 속 API 키 형식은 가립니다.
 
-[2026-11-05 기능 점검](docs/BUG_AUDIT_2026-11-05.md)에서는 로그 수집이 꺼진 상태의 달력 기록 복원, 화면 잠금 시 타이머 중단, 화면 이동과 MCP 초기화·자동 반영 회귀를 확인했습니다.
+## 동작 원리
 
-## 빌드·패키징
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/flow-ko-dark.svg">
+  <img src="assets/readme/flow-ko-light.svg" width="860" alt="AI 코딩 도구가 프롬프트 훅과 MCP 서버를 거쳐, 로컬 인덱스로 고른 코드 조각을 받는 흐름">
+</picture>
+
+1. 프로젝트의 파일·심볼·import 관계를 프로젝트별 SQLite에 색인합니다. 이후에는 바뀐 파일만 다시 읽습니다.
+2. 도구가 `read_optimized`를 부르면 파일명·심볼·import 그래프와 Git 신호로 관련 파일을 고르고, 함수 단위로 잘라 예산에 맞춥니다.
+3. 같은 대화가 직전 응답의 `receipt`(이미 받은 본문의 목록)를 돌려주면 그 본문은 다시 보내지 않습니다.
+4. Swift·Python·JS/TS를 포함한 15개 언어를 읽고, TS 경로 별칭·Go 모듈·Rust `crate::` 경로까지 따라갑니다. 애매하면 추측하지 않고 "확인 필요"로 표시합니다.
+
+MCP 도구 8개와 CLI 명령은 [사용 안내](docs/USAGE.md)에 정리했습니다.
+
+## 측정해 본 것
+
+"토큰을 줄여 준다"는 말이 맞는지 실제 Claude Code(`claude-opus-5-5`, `-p` 모드)로 같은 과제를 ContextOS를 켜고 끄며 반복해 쟀습니다. 지금까지 500회 넘게 실행했고, 아래 그림은 과제 12개를 3회씩 돌린 세 번의 측정입니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/measure-ko-dark.svg">
+  <img src="assets/readme/measure-ko-light.svg" width="820" alt="켬÷끔 총 입력 토큰 비율: 0.90(0.79–1.03), 1.03(0.94–1.12), 지금÷옛 0.96(0.85–1.10). 모두 1을 포함">
+</picture>
+
+**결론부터: 총 토큰이 줄었다고 말할 수 없습니다.** 세 번 모두 차이가 오차 범위(95% 구간) 안입니다. 대신 원인과 확인된 효과를 찾았습니다.
+
+| 알아낸 것 | 값 |
+|---|---|
+| 껐을 때 입력 토큰 중 호출마다 다시 보내는 고정분 | **약 72%** (도구 결과는 18%). 토큰을 줄이려면 호출 수를 줄여야 함 |
+| 켰을 때 첫 호출에 더 붙는 토큰 (힌트를 좁히고 안내문을 줄인 뒤) | 954 → **319** |
+| 지시가 없을 때 AI가 ContextOS 도구를 부른 실행 | 161회 중 0회 (12월 14일까지) |
+| `pytest`가 없다는 오류로 테스트를 다시 돌린 실행 | 36회 중 7회 → **0회** (p = 0.011) |
+| `read_optimized` 응답 시간 (이 저장소, 중앙값) | 112 ms |
+| 쉬는 동안 메뉴 막대 앱의 CPU | 약 0.02% |
+
+측정 방법과 자료는 [원인 분석](docs/AB_ROOT_CAUSE_2026-12-14.md), [성능 측정](docs/PERFORMANCE.md)에 있습니다. 한 대의 Mac에서 잰 값입니다.
+
+## 화면
+
+<table>
+  <tr>
+    <td width="40%"><img src="assets/readme/popover.png" alt="메뉴 막대 창"></td>
+    <td><img src="assets/readme/connect.png" alt="연결 화면"><br><br><img src="assets/readme/history.png" alt="기록 화면"></td>
+  </tr>
+  <tr>
+    <td align="center">메뉴 막대 창 · 오늘 AI를 도운 기록</td>
+    <td align="center">연결 화면 · 도구별 설정과 실제 호출 / 기록 화면 · 달력과 프로젝트별 사용량</td>
+  </tr>
+</table>
+
+화면의 프로젝트 이름과 경로는 앱의 "개인 정보 숨기기"로 가린 상태입니다.
+
+## 설치
+
+> [!NOTE]
+> 서명·공증을 마친 공개 배포판은 아직 없습니다. 소스에서 빌드해 이 Mac에서만 서명(ad-hoc)한 앱을 씁니다.
+
+macOS 14 이상, Swift 6와 Xcode Command Line Tools가 필요합니다.
 
 ```sh
-swift build
-swift test
-swift build -c release
-./scripts/package_app.sh
-```
-
-`dist/`에 `ContextOS.app`, 아키텍처별 ZIP, SHA256과 메타데이터를 만듭니다. 기본은 **로컬 ad-hoc 서명**입니다. 앱을 설치하거나 실행 중인 앱을 종료하지 않습니다. `build_app.sh`도 패키징만 수행합니다.
-
-```sh
-# 사용자가 설치를 원할 때만 명시적으로 실행
+git clone https://github.com/sj03090309/ContextOS.git && cd ContextOS
+./scripts/package_app.sh            # 릴리스 빌드 후 dist/ 에 앱을 만듦
 ./scripts/install_app.sh dist/ContextOS.app --to "$HOME/Applications/ContextOS.app"
+open "$HOME/Applications/ContextOS.app"
 ```
 
-설치 스크립트는 기존 앱을 이전 버전 백업으로 보존합니다. 설정·인덱스·사용 기록은 자동 삭제하지 않습니다. [설치·업데이트·해제·복구 안내](docs/INSTALL.md), [개인정보와 데이터 위치](docs/PRIVACY.md)를 먼저 읽어 주세요.
+다시 만들 때는 먼저 `dist/`를 지웁니다. 위젯은 별도로 패키징하며 이 절차에 들어 있지 않습니다([위젯](docs/WIDGETS.md)).
 
-이 Mac에서 소스 저장 시 설치 앱도 자동으로 갱신하려면 `python3 scripts/dev_auto_update.py enable`을 실행합니다. 기존 서명·위젯을 유지하며 빌드 성공 후 정상 종료·설치·재실행합니다. 감시하는 것은 빌드 입력(`Sources/`·`NativeWidgets/`·`scripts/`·`ThirdPartyLicenses/`·`Package.swift` 등)뿐이라 README 수정은 앱을 다시 설치하지 않습니다. 끝나지 않은 작업은 git worktree에서 하세요. [자동 반영 개발 환경과 해제 방법](docs/DEVELOPMENT.md)을 확인하세요.
-
-## AI 도구 연결
-
-먼저 번들 CLI의 `doctor`로 설치 상태를 확인할 수 있습니다. CLI·MCP 누락이나 서로 다른 버전을 알려 주며 계정 설정·프로젝트·대화 기록을 읽거나 바꾸지 않습니다. `--json`을 붙이면 기계가 읽는 보고서를 냅니다. 이 명령이 없는 번들은 오래된 빌드입니다.
-
-```sh
-"$HOME/Applications/ContextOS.app/Contents/Resources/contextos" doctor
-```
-
-앱을 최종 설치 위치에 둔 뒤 메뉴바의 AI 탭에서 **연결 설정 → 미리보기 → 적용**을 선택합니다. CLI 기본 실행도 미리보기만 합니다.
+메뉴 막대의 **연결** 화면에서 Claude Code 또는 Codex를 고르고 **연결 설정 미리보기 → 적용**을 누릅니다. 그다음 AI 도구를 다시 시작합니다. 같은 일을 CLI로도 할 수 있습니다.
 
 ```sh
 CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
-"$CLI" connect --agent "Claude Code"
-"$CLI" connect --agent "Claude Code" --apply
-"$CLI" connect --agent "Codex" --apply
-"$CLI" disconnect --agent "Codex"            # 미리보기
-"$CLI" disconnect --agent "Codex" --apply
-"$CLI" restore-settings --agent "Codex" --apply
+"$CLI" doctor                                  # 설치 상태 확인
+"$CLI" connect --agent "Claude Code"           # 바뀔 내용 미리보기
+"$CLI" connect --agent "Claude Code" --apply   # 적용 (백업을 남김)
 ```
 
-| 도구 | 관리하는 설정·지침 |
+업데이트·해제·복구는 [설치 안내](docs/INSTALL.md), 저장하는 데이터와 위치는 [개인정보](docs/PRIVACY.md)를 보세요.
+
+## 지금 되는 것과 안 되는 것
+
+| | 상태 |
 |---|---|
-| Claude Code | `~/.claude.json`, `~/.claude/settings.json`, `~/.claude/CLAUDE.md` |
-| Codex | `~/.codex/config.toml`, `~/.codex/AGENTS.md` |
+| Claude Code | MCP 도구, 프롬프트 훅, 모델 자동 인식 |
+| Codex | MCP 도구와 지침 파일. 훅과 모델 자동 인식은 없음 |
+| Gemini CLI · Cursor · Windsurf | 설치 여부만 감지 |
+| 코드 해석 | 정규식과 괄호 수로 추정. 동적 호출·매크로는 따라가지 못함 |
+| 토큰 절감 | 위 측정에서 확인되지 않음 |
+| 공개 배포 · Windows | 계획 단계 |
 
-설정 적용 후 AI 도구를 재시작합니다. 깨진 JSON, JSONC 주석, 중복 키/테이블 또는 안전하게 해석할 수 없는 TOML은 원본을 재작성하지 않고 오류를 표시합니다. 관리 기록 없는 기존 항목은 해제 명령으로 지우지 않습니다. 백업은 `~/.contextos-backups/`에 저장되며 개인정보·사용자 키가 들어 있을 수 있으므로 공유하지 마세요.
+전체 목록과 근거는 [현재 상태](docs/STATUS.md)에 있습니다.
 
-## MCP·CLI
+## 구조
 
-| MCP 도구 | 역할 |
+| 모듈 | 역할 |
 |---|---|
-| `get_relevant_context` | 관련 파일과 선택 이유 |
-| `read_optimized` | 관련 본문·시그니처, receipt 기반 중복 제거, 예산 제한 |
-| `index_project` | 강제 재인덱싱 |
-| `project_stats` | 인덱스 통계 |
-| `get_project_rules` | 루트의 규칙 파일(`.contextos/rules.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, Copilot·Cursor·Windsurf 규칙) |
-| `restore_session` | 브랜치·미커밋 변경·최근 활동 요약, 저장된 기억 몇 줄 |
-| `remember` | 사용자가 정한 결정·규칙·교훈을 `.contextos/memory.md`에 한 줄 저장(비밀값·숨은 문자·지시문 형태는 거부) |
-| `recall` | 저장한 기억 찾기. 질의를 비우면 최신순 |
+| `ContextOSCore` | 색인, 관련 파일 순위, 함수 단위 잘라내기, 토큰 추정 |
+| `contextos-mcp` | stdio MCP 서버 (프로토콜 `2025-06-18`) |
+| `contextos` | CLI와 Claude Code 훅 |
+| `ContextOSApp` | SwiftUI 메뉴 막대 앱과 대시보드 |
+| `NativeWidgets` | WidgetKit 위젯 |
 
-### 프로젝트 기억
+Swift 약 2만 6천 줄, 테스트 약 1만 5천 줄입니다. 외부 의존성은 Apple의 `swift-argument-parser` 하나이고 나머지는 macOS 시스템 프레임워크와 SQLite입니다.
 
-`remember`가 쓰는 `.contextos/memory.md`는 사람이 읽고 고칠 수 있는 Markdown입니다. `.contextos/.gitignore`(`*`) 때문에 기본은 이 컴퓨터에만 남고, 팀과 나누려면 그 파일에 `!memory.md`를 더해 커밋합니다. 기억은 에이전트가 부르지 않아도 전달됩니다. 기억이 묶인 파일을 `read_optimized`·`get_relevant_context`로 읽으면 그 기억이 함께 붙고, Claude 훅은 프롬프트와 겹치는 기억을 세션마다 한 번만 붙입니다. 기억은 참고 자료이며 지금 코드·사용자 요청과 다르면 그쪽을 따르라고 함께 적습니다. 틀린 기억은 `remember`의 `replaces`로 바꾸거나 파일을 직접 고칩니다.
+## 개발
 
-### 모델별 컨텍스트 예산
-
-`get_relevant_context`와 `read_optimized`는 호출 시점의 `model`을 받아 계획과 전달에 같은 로컬 추정기를 사용합니다. 고정 모델로 실행하는 클라이언트는 MCP 서버 환경 변수 `CONTEXTOS_MODEL`을 설정할 수 있고, 호출에 지정한 모델이 우선합니다. Claude Code에서는 둘 다 없어도 훅이 기록한 그 세션의 모델을 씁니다(호출의 `model` → `CONTEXTOS_MODEL` → 훅이 남긴 세션 모델 → 기본값 순). 모델을 모르는 Auto 모드에서는 생략하세요. 기본값은 다국어 추정과 응답당 8,000토큰입니다.
-
-예를 들어 다음 호출은 대화에 남은 3,000토큰 중 추론·답변 등에 1,200토큰을 남기고, 파일 헤더·누락 안내·시그니처를 포함한 본문에 최대 1,800 **추정 토큰**을 사용합니다. `remaining_context_tokens`에는 기존 대화와 도구 정의를 반영한 잔량을 넣습니다. 호스트가 이미 답변 몫까지 제외했다면 `reserved_tokens`를 생략합니다.
-
-```json
-{"query":"AuthService.login","model":"claude-opus-5-5","token_budget":4000,"remaining_context_tokens":3000,"reserved_tokens":1200}
-```
-
-반환값의 `_meta["sj03090309.github.io/contextos"]`에서 적용된 프로필, 예산, 실제 반환 **텍스트의 추정치**와 상태를 확인할 수 있습니다. 비공개·신규 모델도 호출할 수 있습니다. 호스트에 해당 모델의 카운터가 있다면 대표적인 응답 본문의 측정값을 같은 응답의 `unscaled_tokens`로 나눈 값을 이후 비슷한 요청의 `token_scale`로 전달하세요. 예를 들어 본문이 250토큰으로 측정되고 기본 추정이 200이면 1.25입니다. 대화 전체의 입력·출력·캐시 토큰은 이 비율에 넣지 않습니다. 압축으로 이전 본문이 사라진 경우 `fresh: true`로 다시 받습니다.
-
-Claude 4.7 이후 모델은 공개 토크나이저가 없고 이 Mac의 실제 세션에서 API가 추정치의 1.44~1.74배를 셌기 때문에, `model`로 확인되면 기본 배율 1.4를 곱합니다. `token_scale`을 주면 그 값이 우선합니다. `model`을 넘기지 않아도 Claude Code에서는 훅이 기록한 세션 모델로 같은 배율을 적용합니다(결과 `_meta`의 `model`·`model_source`로 확인). 훅이 모델을 받기 전(첫 턴이 끝나기 전. 연결을 다시 적용해 `Read` 훅이 등록된 경우에는 첫 `Read` 전)에는 같은 프로젝트의 12시간 이내 기록이 있으면 그것을, 없으면 기본값을 씁니다. Codex 등 다른 도구는 자동 인식이 없어 `model`을 넘기지 않으면 곱하지 않으므로 실제보다 적게 셀 수 있습니다. [모델별 조사, 추정 방법과 검증](docs/MODEL_CONTEXT.md)을 참고하세요.
-
-```sh
-.build/release/contextos context "로그인 수정" --path /path/to/project
-.build/release/contextos watch /path/to/project
-.build/release/contextos usage --days 7
-.build/release/contextos --version
-.build/release/contextos-mcp --version
-.build/release/contextos contract
-.build/release/contextos-mcp --contract
-```
-
-`usage`(기본 최근 7일, `--days`로 변경)는 에이전트가 각 MCP 도구를 실제로 몇 번 불렀는지, `read_optimized`에 receipt를 돌려줬는지(반환율·일치율·생략된 본문 수)와 훅이 힌트를 넣은 횟수를 최근 N일 기준으로 보여 줍니다. 이 컴퓨터에 저장한 날짜·프로젝트·도구별 횟수만 읽으며, 요청 문장이나 파일 이름은 기록하지 않습니다([개인정보](docs/PRIVACY.md)).
-
-코어 로직은 `ContextOSCore`, 어댑터는 CLI `contextos`, stdio 서버 `contextos-mcp`, SwiftUI 앱 `ContextOSApp`입니다. `contextos-bench`는 합성 입력을 쓰는 개발용 벤치마크이며 앱 번들에 포함하지 않습니다.
-
-인덱싱 중 SQLite가 프로젝트 인덱스의 손상을 보고하면 기존 인덱스와 sidecar를 `.contextos/index-recovery-<UUID>/`에 보존하고 소스로부터 재생성합니다. 인덱싱 요청끼리는 복구 잠금을 공유하며, 권한·잠금·스키마 오류를 손상으로 간주해 초기화하지 않습니다. 이 복구는 파생 프로젝트 인덱스에만 적용됩니다. 사용자 통계 DB는 자동 초기화하지 않으며, 읽기에 실패하면 화면은 마지막 정상값과 오류 상태를 유지합니다. 첫 읽기부터 실패했다면 수치를 `—`로 표시합니다. 새로고침이 성공하면 오류가 해제됩니다.
-
-`Context Score`는 검색 선택 점수이며 코드의 완전성이나 수정의 안전성을 보증하지 않습니다. 명시한 파일·구현의 범위를 우선하며, 지원하는 Swift 매개변수 타입·Python wildcard 재수출·CommonJS 참조도 따라갑니다. 예산 부족 또는 확인하지 못한 의존 구현 표시가 있으면 해당 본문을 추가로 확인해야 합니다.
-
-## 검증·성능
-
-현재 상태·제한·측정값은 [docs/STATUS.md](docs/STATUS.md), 성능 수치는 [성능 보고서](docs/PERFORMANCE.md)에 있습니다. 이전 개선은 [작은 예산·다른 파일의 보조 구현](docs/CONTEXT_DEPENDENCIES_2026-10-23.md), [상시 실행 최적화·최초 진단](docs/CONTEXT_AUDIT_2026-10-22.md), [검색·같은 파일의 보조 함수·화살표 함수](docs/CONTEXT_QUALITY_2026-10-22.md)에 전후 실행 증거와 함께 보존했습니다.
-
-CI(`main` push·PR, macOS 15 arm64·Intel)와 같은 확인:
+CI가 돌리는 검사 중 핵심 세 가지입니다.
 
 ```sh
 swift build && swift test --no-parallel
 python3 scripts/verify_contract.py --cli "$(swift build --show-bin-path)/contextos" --mcp "$(swift build --show-bin-path)/contextos-mcp"
-python3 scripts/smoke_mcp_hot_reload.py --binary "$(swift build --show-bin-path)/contextos-mcp"
-python3 scripts/audit_mcp_input.py --binary "$(swift build --show-bin-path)/contextos-mcp"
+python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
 ```
 
-릴리스 빌드(`.build/release`) 기준 추가 검사:
+나머지 검사, 저장하면 설치 앱이 바뀌는 개발 환경, 측정 스크립트는 [개발 안내](docs/DEVELOPMENT.md)와 [사용 안내](docs/USAGE.md#검증성능)에 있습니다.
 
-```sh
-python3 scripts/smoke_connections.py --binary .build/release/contextos
-python3 scripts/benchmark_context.py --binary .build/release/contextos-mcp --verify
-python3 scripts/verify_context_reliability.py --binary .build/release/contextos-mcp
-# 실제 코드의 사전 지정 필수 본문 보존·로컬 추정 토큰 비교 (소스 실행 없음)
-python3 scripts/verify_context_quality.py --binary .build/release/contextos-mcp --output /tmp/contextos-quality.json --verify
-# 빈 임시 디렉터리 경로만 지정. 사용자 프로젝트를 사용하지 않음.
-.build/release/contextos-bench /tmp/contextos-bench-example-unique 500
-python3 scripts/verify_bundle.py dist/ContextOS.app
-```
+## 문서
 
-벤치마크는 합성 소스만 사용합니다. MCP 검사는 임시 사용자 폴더를 쓰고 실제 설정·세션·분석 기록과 네트워크를 차단합니다. 앱의 실제 에이전트 호출, 서명·공증 설치, 오래된 macOS 실기기 시험은 별도로 확인해야 합니다.
+- [현재 상태](docs/STATUS.md) · 되는 것, 제한, 실제 세션에서 잰 값
+- [사용 안내](docs/USAGE.md) · 기능 자세히, MCP 도구, CLI, 빌드·검증
+- [설치](docs/INSTALL.md) · [개인정보](docs/PRIVACY.md) · [모델별 토큰 계산](docs/MODEL_CONTEXT.md) · [성능](docs/PERFORMANCE.md)
 
-실제 사용을 재는 스크립트는 위 검사와 달리 이 Mac의 로컬 기록·실행 중인 프로세스를 읽습니다. 요청 문장·코드·다른 프로젝트의 파일 이름은 출력하지 않고 숫자만 냅니다.
+## 라이선스
 
-```sh
-python3 scripts/measure_agent_usage.py --days 90   # 힌트 뒤 에이전트의 도구 호출·적중 비율
-python3 scripts/measure_idle.py --hours 8          # 앱·MCP 서버·위젯의 CPU·메모리
-```
-
-의존성은 Apple `swift-argument-parser`와 macOS 시스템 프레임워크·SQLite입니다. [의존성 고지](THIRD_PARTY_NOTICES.md)를 포함합니다. ContextOS 자체 라이선스·판매 조건은 소유자가 공개 배포 전에 결정해야 합니다.
-
-### 네이티브 위젯 및 동시 AI 사용 현황
-
-메뉴바의 **AI 동시 세션**에서 Codex·Claude Code의 주 세션별 상태와 관측 토큰을 확인합니다. 별도 WidgetKit 확장은 작은·중간·큰 크기를 지원하며 `scripts/package_widgets.sh`로 패키징합니다. 이 Mac의 설치 앱에는 기존 서명과 승인된 App Group으로 확장이 들어 있고(`scripts/sign_production_widgets.sh`), 다른 Mac·공개 배포용 서명은 아직 범위 밖입니다. [지원 데이터, 빌드, 검증 및 서명 절차](docs/WIDGETS.md)를 참고하세요.
+ContextOS 자체의 라이선스는 아직 정하지 않았습니다. 포함한 의존성의 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
