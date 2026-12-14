@@ -54,7 +54,10 @@ enum TextTokens {
     /// written against it: the `에서` of `models.py에서` is not a query term.
     static func withoutFileReferences(_ text: String) -> String {
         var result = "", position = text.startIndex
-        for range in fileReferenceRanges(in: text) {
+        // A reference can begin inside the particle skipped after the one
+        // before it (`a.c++을b.cpp로`: the second match starts at `을`). That
+        // one is left in the text; a range from `position` back to it traps.
+        for range in fileReferenceRanges(in: text) where range.lowerBound >= position {
             result += text[position..<range.lowerBound] + " "
             position = range.upperBound
             while position < text.endIndex, text[position].unicodeScalars.allSatisfy({

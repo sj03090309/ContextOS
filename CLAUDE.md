@@ -21,6 +21,7 @@ python3 scripts/verify_contract.py --cli "$(swift build --show-bin-path)/context
 python3 scripts/audit_mcp_input.py --binary "$(swift build --show-bin-path)/contextos-mcp"
 python3 scripts/benchmark_context.py --binary "$(swift build --show-bin-path)/contextos-mcp" --verify
 python3 scripts/smoke_mcp_hot_reload.py --binary "$(swift build --show-bin-path)/contextos-mcp"
+python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
 ```
 이식용 빌드는 `CONTEXTOS_PORTABLE_BUILD=1 swift build --scratch-path .build-portable` 후 `--filter PortableContractTests`로 확인합니다.
 

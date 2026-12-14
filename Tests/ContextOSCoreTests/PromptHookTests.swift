@@ -114,6 +114,52 @@ final class PromptContextTests: XCTestCase {
         XCTAssertEqual(try listed("utils/models.py의 save가 None을 돌려줘요"), ["utils/models.py"])
     }
 
+    func testAReferenceStartingInsideASkippedParticleDoesNotTrap() throws {
+        // The second match begins at the `을` already skipped after the first;
+        // the range between them ran backwards and ended the process.
+        let prompt = "src/main.c++을src/main.cpp로 바꿔줘"
+        XCTAssertEqual(TextTokens.fileReferences(in: prompt), ["src/main.c++", "을src/main.cpp"])
+        XCTAssertEqual(TextTokens.withoutFileReferences(prompt), " src/main.cpp로 바꿔줘")
+
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(["src/main.cpp": "int main() {\n    return 0;\n}\n"], to: root)
+        let service = ContextService(useGitSignals: false)
+        // The hook's path, then the ranking `get_relevant_context` and `read_optimized` use.
+        XCTAssertNoThrow(try service.promptContext(query: prompt, projectRoot: root))
+        XCTAssertEqual(try service.relevantContext(query: prompt, projectRoot: root, tokenBudget: 4_000).query, prompt)
+    }
+
+    func testAPromptNamingNothingAnswersBeforeTheIndexIsOpened() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService(useGitSignals: false)
+        let state = root.appendingPathComponent(".contextos")
+        let index = state.appendingPathComponent("index.sqlite")
+        let plain = ["로그인이 왜 느린지 알려줘", "결제 금액 계산을 다시 확인해줘", "tests are slow, why?", "naturaltime을 고쳐줘"]
+
+        // No `.contextos` yet: indexed as before, which makes the folder the
+        // hook's once-per-session files go in.
+        XCTAssertNil(try service.promptContext(query: plain[0], projectRoot: root))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: index.path))
+
+        // With the folder there, a prompt with no file reference, code name
+        // or capitalised word does not open or build the index.
+        try FileManager.default.removeItem(at: state)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        for prompt in plain { XCTAssertNil(try service.promptContext(query: prompt, projectRoot: root), prompt) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: index.path))
+
+        // Anything that could name a file still goes the whole way.
+        XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: "login.py를 고쳐줘", projectRoot: root)).text), ["src/login.py"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: index.path))
+        XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: "`charge` 가 틀려요", projectRoot: root)).text), ["src/billing.py"])
+        try write(["Makefile": "test:\n\tpytest\n"], to: root)
+        XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: "Makefile 좀 봐줘", projectRoot: root)).text), ["Makefile"])
+        let absolute = root.standardizedFileURL.path + "/src/login.py"
+        XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: absolute + " 열어줘", projectRoot: root)).text), ["src/login.py"])
+    }
+
     func testBacktickedStemAndExtensionlessFileNameAreNamedFiles() throws {
         let root = try makeProject()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -444,10 +490,11 @@ final class TestRunnerHintTests: XCTestCase {
             "poetry run python -m unittest 로 확인합니다.\n", "Run tox before pushing.\n", "테스트는 `make test`로 돌립니다.\n",
             "nox -s tests\n", "Use Hatch: `hatch test`.\n"
         ]
-        for file in ["CLAUDE.md", "AGENTS.md"] {
+        for file in ["CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
             for text in rules {
                 let root = try makeProject()
                 defer { try? FileManager.default.removeItem(at: root) }
+                try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
                 try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
                 XCTAssertNil(TestRunnerHint.line(projectRoot: root), "\(file): \(text)")
             }
@@ -455,10 +502,22 @@ final class TestRunnerHintTests: XCTestCase {
             // as do words that only contain a runner's name.
             let root = try makeProject()
             defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
             try "# 규칙\n- 커밋 메시지는 영어로 씁니다.\n- toxic 표현, equinox, hatchling, makefile 은 무관합니다.\n"
                 .write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
             XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q", file)
         }
+        // Only those four: a rule file somewhere else in the project is not read,
+        // and a linked `.claude` is not followed.
+        let root = try makeProject()
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-runner-rules-\(UUID().uuidString)")
+        defer { for url in [root, outside] { try? FileManager.default.removeItem(at: url) } }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        try rules[0].write(to: root.appendingPathComponent("docs/CLAUDE.md"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try rules[0].write(to: outside.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(".claude"), withDestinationURL: outside)
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q")
     }
 
     func testLineGoesOutOncePerSession() throws {

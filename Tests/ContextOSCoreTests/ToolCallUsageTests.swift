@@ -141,6 +141,8 @@ struct ToolCallUsageTests {
 
         let hintsOnly = text([ToolCallCount.promptHook: ToolCallTotals(calls: 9), "restore_session": ToolCallTotals(calls: 2)])
         #expect(hintsOnly.contains("힌트는 9번 넣었지만 read_optimized 호출은 없었습니다"))
+        // The hint no longer asks for a tool call, so its absence is not a refusal.
+        #expect(hintsOnly.contains("도구 호출을 권하지 않으므로") && !hintsOnly.contains("부르지 않았다는 뜻"))
         #expect(text(["restore_session": ToolCallTotals(calls: 2)]).contains("read_optimized 호출이 없어서"))
 
         let neverReturned = text(["read_optimized": ToolCallTotals(calls: 8)])

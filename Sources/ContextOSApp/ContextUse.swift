@@ -31,12 +31,6 @@ struct ContextUse: Equatable, Sendable {
             return "기억 · 저장 요청 \(remembered.formatted())회 · 찾기 \(recalled.formatted())회 · 자동 전달 \(notesShown.formatted())회"
         }
 
-        /// Tool calls per hint, as a whole percent. Counters are per call, not
-        /// per turn, so this can pass 100%.
-        var callsPerHint: Int? {
-            hints > 0 ? Int((Double(calls) / Double(hints) * 100).rounded()) : nil
-        }
-
         mutating func add(tool: String, _ totals: ToolCallTotals) {
             if tool == ToolCallCount.promptHook {
                 hints += totals.calls

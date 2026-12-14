@@ -179,7 +179,6 @@ public struct ContextService: Sendable {
         maxFiles: Int = 2,
         excluding: Set<String> = []
     ) throws -> (shownPaths: [String], sentPaths: [String], text: String)? {
-        let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
         let text = TextTokens.withoutFileReferences(query)
         let names = ContextOptimizer.codeIdentifiers(in: text)
         let marked = names.single.subtracting(names.weak)
@@ -187,6 +186,15 @@ public struct ContextService: Sendable {
         let written = Set(text.split { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }
             .map(String.init).filter { $0.count >= 4 && names.all.contains($0.lowercased()) })
         let writtenKeys = Set(written.map { $0.lowercased() })
+        // Most prompts name nothing. Without a file reference, a word written
+        // as code or a capitalised word (a file like `Makefile`), no file can
+        // pass the gate below, so answer before the index is checked and
+        // loaded. A project with no `.contextos` yet is still indexed: that
+        // creates the folder the hook's other once-per-session lines need.
+        if !Self.mayNameAFile(query: query, written: written, names: names, marked: marked, projectRoot: projectRoot) {
+            return nil
+        }
+        let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
         // A CamelCase word that is the project's or a target's name is the
         // product being talked about unless the writer marked it as code.
         let products = Self.productNames(projectRoot: projectRoot, paths: ranked.index.files.map(\.relativePath))
@@ -275,6 +283,30 @@ public struct ContextService: Sendable {
             out += snippet
         }
         return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out)
+    }
+
+    /// False only when `promptContext`'s gate cannot pass any file for this
+    /// prompt, whatever the index holds, and the project already has its
+    /// `.contextos` folder. Reads no file and opens no index.
+    private static func mayNameAFile(
+        query: String, written: Set<String>,
+        names: (all: Set<String>, single: Set<String>, weak: Set<String>, explicit: Set<String>),
+        marked: Set<String>, projectRoot: URL
+    ) -> Bool {
+        // The same three ways a file passes: named as a file (the ranking's
+        // references, read from the query as `rankedContext` rewrites it), a
+        // name written as code — before product names are taken out, which
+        // only removes some — or a capitalised word for an extensionless file.
+        let relativeQuery = query.replacingOccurrences(of: projectRoot.standardizedFileURL.path + "/", with: "")
+        if !TextTokens.fileReferences(in: relativeQuery).isEmpty { return true }
+        if written.contains(where: { word in
+            let key = word.lowercased()
+            return names.explicit.contains(key) || marked.contains(key)
+                || TextTokens.subwords(of: word).count > 1 || word.contains(where: \.isUppercase)
+        }) { return true }
+        var isDirectory: ObjCBool = false
+        return !(FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent(".contextos").path,
+                                                isDirectory: &isDirectory) && isDirectory.boolValue)
     }
 
     /// Folders whose children are a project's targets or packages.

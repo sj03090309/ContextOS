@@ -857,7 +857,10 @@ private struct AgentCard: View {
     private var hookFact: some View {
         switch agent.promptHook {
         case .some(true):
-            fact("프롬프트 훅", "✓ 등록됨 · 오늘 파일 안내 \(model.contextUse.today.hints)회", tone: .good)
+            // A hint goes out only when a request names a file or function,
+            // so a day without one is normal: say nothing rather than "0회".
+            let hints = model.contextUse.today.hints
+            fact("프롬프트 훅", hints > 0 ? "✓ 등록됨 · 오늘 파일 안내 \(hints)회" : "✓ 등록됨", tone: .good)
         case .some(false):
             fact("프롬프트 훅", "등록 안 됨", tone: agent.connection.isConfigured ? .warn : .plain)
         case .none:
@@ -1011,7 +1014,7 @@ struct LargeReadToggle: View {
                 enabled = ReadOutline.isEnabled()
             }))
             .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
-            Text("2만 자가 넘는 코드 파일을 통째로 읽으려 하면 함수 목차를 먼저 줘서 필요한 곳만 읽게 해요. 처음 켤 때는 '연결' 탭에서 Claude Code 연결 설정을 한 번 더 적용하세요. Claude Code에 Read 거부 규칙이 있으면 작동하지 않아요.")
+            Text("2만 자가 넘는 코드 파일을 통째로 읽으려 하면 함수 목차를 먼저 보여 줘요(효과는 아직 재지 못했어요). 처음 켤 때는 '연결' 탭에서 Claude Code 연결 설정을 한 번 더 적용하세요. Claude Code에 Read 거부·확인 규칙이 있으면 작동하지 않아요.")
                 .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

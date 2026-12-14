@@ -62,8 +62,7 @@ public enum ReadOutline {
     /// exclusively, so parallel reads cannot erase each other's record; any
     /// failure answers false and the read goes through.
     public static func claim(path: String, sessionID: String?, projectRoot: URL) -> Bool {
-        let digest = SHA256.hash(data: Data("\(sessionID ?? "default")\u{0}\(path)".utf8))
-        let name = ".outline-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        let name = markerName(path: path, sessionID: sessionID)
         let directory = Darwin.open(projectRoot.appendingPathComponent(".contextos").path,
                                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { return false }
@@ -72,6 +71,19 @@ public enum ReadOutline {
         guard marker >= 0 else { return false }
         Darwin.close(marker)
         return true
+    }
+
+    /// Whether `claim` already answered true for this session and file, so
+    /// the hook can let the second read through without parsing the file.
+    /// Anything at the marker's name counts: `claim` would fail on it too.
+    public static func isClaimed(path: String, sessionID: String?, projectRoot: URL) -> Bool {
+        var info = stat()
+        return lstat(projectRoot.appendingPathComponent(".contextos/" + markerName(path: path, sessionID: sessionID)).path, &info) == 0
+    }
+
+    private static func markerName(path: String, sessionID: String?) -> String {
+        let digest = SHA256.hash(data: Data("\(sessionID ?? "default")\u{0}\(path)".utf8))
+        return ".outline-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The project-relative path when `input` reads a whole file inside the

@@ -10,7 +10,8 @@ import Darwin
 /// runner is guessed.
 public enum TestRunnerHint {
     static let environments = [".venv", "venv"]
-    static let ruleFiles = ["CLAUDE.md", "AGENTS.md"]
+    /// Where Claude Code and Codex read a project's own rules.
+    static let ruleFiles = ["CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]
     /// A rule file that speaks of pytest or of another way to run tests is
     /// the user's own instruction, and a second command beside it could
     /// contradict it. `tox`, `nox` and `hatch` only as whole words.
@@ -19,8 +20,8 @@ public enum TestRunnerHint {
         options: [.caseInsensitive])
 
     /// `테스트 실행: .venv/bin/python -m pytest -q`, or nil when the project
-    /// has no pytest of its own or a root rule file already speaks of running
-    /// tests (`ruleWords`).
+    /// has no pytest of its own or one of the project's rule files
+    /// (`ruleFiles`) already speaks of running tests (`ruleWords`).
     public static func line(projectRoot: URL) -> String? {
         guard let access = try? ProjectFileAccess(root: projectRoot), let ruleWords,
               let environment = environments.first(where: { hasPytest(in: $0, root: access.root) }) else { return nil }
@@ -48,6 +49,7 @@ public enum TestRunnerHint {
         let record = Array("[\"pytest\"]".utf8)
         _ = Darwin.write(descriptor, record, record.count)
         Darwin.close(descriptor)
+        HookStateFiles.removeStale(in: marker.deletingLastPathComponent())
         return line
     }
 

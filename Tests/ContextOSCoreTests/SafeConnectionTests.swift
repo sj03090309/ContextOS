@@ -109,6 +109,115 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertTrue(try hookEntries("Stop").isEmpty)
     }
 
+    private func hookGroups(_ event: String) throws -> [[String: Any]] {
+        ((try json(".claude/settings.json")["hooks"] as? [String: Any])?[event] as? [[String: Any]]) ?? []
+    }
+
+    private func commands(_ group: [String: Any]) -> [String] {
+        ((group["hooks"] as? [[String: Any]]) ?? []).compactMap { $0["command"] as? String }
+    }
+
+    /// A new connection registers the hook for three events, the Read one
+    /// under its own matcher; disconnecting removes those entries and nothing
+    /// of the user's.
+    func testConnectRegistersThreeHookEventsAndDisconnectRemovesOnlyOurs() throws {
+        try write(".claude/settings.json", #"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/audit/guard"}]},{"matcher":"Read","hooks":[{"type":"command","command":"/audit/read-log","timeout":5}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"/audit/format"}]}]}}"#)
+        let userGroups = try hookGroups("PreToolUse") as NSArray
+        try manager.apply(manager.previewConnect(.claudeCode))
+
+        for event in ["UserPromptSubmit", "Stop"] {
+            let groups = try hookGroups(event)
+            XCTAssertEqual(groups.count, 1, event)
+            XCTAssertNil(groups.first?["matcher"], event)
+            XCTAssertEqual(commands(try XCTUnwrap(groups.first)), ["/audit/contextos hook"], event)
+        }
+        let groups = try hookGroups("PreToolUse")
+        XCTAssertEqual(groups.map { $0["matcher"] as? String }, ["Bash", "Read", "Read"])
+        XCTAssertEqual(groups.map(commands), [["/audit/guard"], ["/audit/read-log"], ["/audit/contextos hook"]])
+        XCTAssertEqual(try hookEntries("PostToolUse").count, 1)
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
+
+        try manager.apply(manager.previewDisconnect(.claudeCode))
+        XCTAssertEqual(try hookGroups("PreToolUse") as NSArray, userGroups)
+        XCTAssertEqual(try hookEntries("PostToolUse").compactMap { $0["command"] as? String }, ["/audit/format"])
+        let hooks = try XCTUnwrap(try json(".claude/settings.json")["hooks"] as? [String: Any])
+        XCTAssertNil(hooks["UserPromptSubmit"])
+        XCTAssertNil(hooks["Stop"])
+        XCTAssertFalse(try read(".claude/settings.json").contains("contextos"))
+    }
+
+    /// A connection made before the Read hook existed recorded two hooks.
+    /// Reconnecting adds the third and records it, and disconnecting then
+    /// removes all three.
+    func testReceiptWithTwoHooksGainsTheReadHookOnReconnect() throws {
+        try write(".claude/settings.json", #"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/audit/guard"}]}]}}"#)
+        try manager.apply(manager.previewConnect(.claudeCode))
+        // As the earlier release left it: no PreToolUse entry of ours, none recorded.
+        let receiptURL = home.appendingPathComponent(".contextos-backups/owners/claude.json")
+        var receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]
+        func recordedHooks(_ receipt: [String: Any]) -> [String] {
+            (receipt["mutations"] as! [[String: Any]]).filter { $0["kind"] as? String == "hook" }
+                .compactMap { ($0["path"] as? [String])?.last }
+        }
+        XCTAssertEqual(recordedHooks(receipt), ["UserPromptSubmit", "Stop", "PreToolUse"])
+        receipt["mutations"] = (receipt["mutations"] as! [[String: Any]]).filter { ($0["path"] as? [String]) != ["hooks", "PreToolUse"] }
+        try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
+        var settings = try json(".claude/settings.json")
+        var hooks = settings["hooks"] as! [String: Any]
+        hooks["PreToolUse"] = (hooks["PreToolUse"] as! [[String: Any]]).filter { $0["matcher"] as? String != "Read" }
+        settings["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: settings, options: [.withoutEscapingSlashes])
+            .write(to: home.appendingPathComponent(".claude/settings.json"))
+        XCTAssertEqual(try hookGroups("PreToolUse").map(commands), [["/audit/guard"]])
+
+        let reconnect = try manager.previewConnect(.claudeCode)
+        XCTAssertTrue(reconnect.hasChanges)
+        XCTAssertTrue(reconnect.files.contains(".claude/settings.json"))
+        try manager.apply(reconnect)
+        XCTAssertEqual(try hookGroups("PreToolUse").map(commands), [["/audit/guard"], ["/audit/contextos hook"]])
+        XCTAssertEqual(try hookEntries("UserPromptSubmit").count, 1)
+        XCTAssertEqual(try hookEntries("Stop").count, 1)
+        XCTAssertEqual(recordedHooks(try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]),
+                       ["UserPromptSubmit", "Stop", "PreToolUse"])
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
+
+        try manager.apply(manager.previewDisconnect(.claudeCode))
+        XCTAssertEqual(try hookGroups("PreToolUse").map(commands), [["/audit/guard"]])
+        XCTAssertTrue(try hookEntries("UserPromptSubmit").isEmpty)
+        XCTAssertTrue(try hookEntries("Stop").isEmpty)
+        XCTAssertFalse(try read(".claude/settings.json").contains("contextos"))
+    }
+
+    /// Removing our entry drops a group it leaves with nothing but a matcher;
+    /// a group that holds anything else of the user's stays.
+    func testRemovingOurHookDropsOnlyAGroupItEmptied() throws {
+        let ours: [String: Any] = ["type": "command", "command": "/audit/contextos hook", "timeout": 20]
+        let expected = try ConnectionManager.hookEntry(binary: "/audit/contextos")
+        let user: [String: Any] = ["type": "command", "command": "/audit/read-log"]
+        func removing(from groups: [[String: Any]]) throws -> [[String: Any]]? {
+            var editor = try JSONSettingsEditor(try JSONSerialization.data(withJSONObject: ["hooks": ["PreToolUse": groups]]), file: "settings.json")
+            try ConnectionManager.updateHooks(&editor, event: "PreToolUse", insert: nil, expected: expected)
+            return try editor.value(["hooks", "PreToolUse"]).map { try JSONSerialization.jsonObject(with: $0) as! [[String: Any]] }
+        }
+        func assertRemoving(from groups: [[String: Any]], leaves kept: [[String: Any]]?, line: UInt = #line) throws {
+            XCTAssertEqual(try removing(from: groups).map { $0 as NSArray }, kept.map { $0 as NSArray }, line: line)
+        }
+        let empty: [[String: Any]] = []
+        // Ours alone under a matcher, as connect writes it: the whole event goes.
+        try assertRemoving(from: [["matcher": "Read", "hooks": [ours]]], leaves: nil)
+        // Ours beside the user's entry: the group stays with theirs.
+        try assertRemoving(from: [["matcher": "Read", "hooks": [ours, user]]], leaves: [["matcher": "Read", "hooks": [user]]])
+        // A group carrying another key of the user's is kept, emptied.
+        try assertRemoving(from: [["matcher": "Read", "description": "mine", "hooks": [ours]]],
+                           leaves: [["matcher": "Read", "description": "mine", "hooks": empty]])
+        // A matcher group that was already empty was never ours.
+        try assertRemoving(from: [["matcher": "Write", "hooks": empty], ["matcher": "Read", "hooks": [ours]]],
+                           leaves: [["matcher": "Write", "hooks": empty]])
+        // The user's own Read group and ours side by side.
+        try assertRemoving(from: [["matcher": "Read", "hooks": [user]], ["matcher": "Read", "hooks": [ours]]],
+                           leaves: [["matcher": "Read", "hooks": [user]]])
+    }
+
     func testRemovedInstructionBlockAllowsReconnectButEditedBlockStillBlocks() throws {
         try write(".claude/CLAUDE.md", "# User rules\nkeep exactly\n")
         try manager.apply(manager.previewConnect(.claudeCode))

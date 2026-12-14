@@ -158,7 +158,7 @@ public enum ToolCallReport {
             meaning = "이 기간에 기록된 호출이 없습니다. 에이전트가 ContextOS 도구를 부르지 않았거나, 호출을 세는 버전으로 바뀐 뒤 아직 호출이 없었습니다."
         } else if reads.calls == 0 {
             meaning = hints > 0
-                ? "힌트는 \(hints)번 넣었지만 read_optimized 호출은 없었습니다. 에이전트가 힌트를 보고도 본문 도구를 부르지 않았다는 뜻입니다."
+                ? "힌트는 \(hints)번 넣었지만 read_optimized 호출은 없었습니다. 힌트는 파일 위치만 알려 주고 도구 호출을 권하지 않으므로, 에이전트가 기본 도구로 읽었을 수 있습니다."
                 : "read_optimized 호출이 없어서 receipt로 생략된 본문도 없습니다."
         } else if reads.receiptSent == 0 {
             meaning = "receipt를 돌려준 호출이 한 번도 없어서 중복 생략 효과가 없었습니다."

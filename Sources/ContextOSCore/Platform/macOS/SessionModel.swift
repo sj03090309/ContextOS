@@ -88,11 +88,12 @@ public struct SessionModel: Equatable, Sendable {
     }
 
     /// The project a hook event belongs to: the nearest folder at or above
-    /// `directory` that holds a real `.contextos` folder and looks like a
-    /// project root. After the agent runs `cd backend` its hooks report that
-    /// folder as `cwd`, not the project. Never the home folder or `/`, at
-    /// most `maximumAncestors` folders up; a linked `.contextos` does not
-    /// count and no link is resolved on the way.
+    /// `directory` that holds a real `.contextos` folder. That folder is
+    /// itself one of `ContextService.looksLikeProjectRoot`'s markers, so no
+    /// second check is made. After the agent runs `cd backend` its hooks
+    /// report that folder as `cwd`, not the project. Never the home folder
+    /// or `/`, at most `maximumAncestors` folders up; a linked `.contextos`
+    /// does not count and no link is resolved on the way.
     public static func projectRoot(containing directory: URL,
                                    home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
         let homePath = home.standardizedFileURL.path
@@ -101,10 +102,7 @@ public struct SessionModel: Equatable, Sendable {
             let path = folder.path
             guard path != "/", path != homePath else { return nil }
             var info = stat()
-            if lstat(path + "/.contextos", &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
-               ContextService.looksLikeProjectRoot(folder) {
-                return folder
-            }
+            if lstat(path + "/.contextos", &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR { return folder }
             folder = folder.deletingLastPathComponent()
         }
         return nil
@@ -174,6 +172,9 @@ public struct SessionModel: Equatable, Sendable {
             Darwin.unlinkat(directory, temporary, 0)
             return false
         }
+        // A session's first record: the moment to clear out long-finished
+        // ones. By the real clock, which is what stamped the files.
+        if existing < 0 { HookStateFiles.removeStale(in: url.deletingLastPathComponent()) }
         return true
     }
 

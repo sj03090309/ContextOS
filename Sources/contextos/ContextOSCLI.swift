@@ -253,10 +253,13 @@ struct Hook: ParsableCommand {
         guard ContextService.looksLikeProjectRoot(root),
               FileManager.default.fileExists(atPath: root.appendingPathComponent(".contextos").path),
               let path = ReadOutline.wholeReadPath(input: input, projectRoot: root) else { return }
+        let sessionID = obj["session_id"] as? String
+        // Already answered with its outline once: through, before any parsing.
+        guard !ReadOutline.isClaimed(path: path, sessionID: sessionID, projectRoot: root) else { return }
         // The message first: a file that passes anyway must not be marked.
         guard !ReadOutline.hasReadRules(projectRoot: root),
               let message = ReadOutline.message(path: path, projectRoot: root),
-              ReadOutline.claim(path: path, sessionID: obj["session_id"] as? String, projectRoot: root) else { return }
+              ReadOutline.claim(path: path, sessionID: sessionID, projectRoot: root) else { return }
         let payload: [String: Any] = ["hookSpecificOutput": [
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -300,9 +303,12 @@ struct Hook: ParsableCommand {
     private static func savePreviousPaths(_ url: URL, _ paths: [String]) {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let isNew = !FileManager.default.fileExists(atPath: url.path)
         if let data = try? JSONSerialization.data(withJSONObject: paths) {
             try? data.write(to: url)
         }
+        // A session's first state file, not every prompt.
+        if isNew { HookStateFiles.removeStale(in: url.deletingLastPathComponent()) }
     }
     #endif
 }

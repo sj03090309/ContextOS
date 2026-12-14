@@ -53,10 +53,10 @@ struct PopoverHome: View {
                 }
                 HStack(spacing: 6) {
                     tile("\(today.hints)", nil, "파일 안내")
-                    tile("\(today.calls)", today.callsPerHint.map { "\($0)%" }, "AI의 요청")
+                    tile("\(today.calls)", nil, "AI의 요청")
                     tile("\(today.receiptSent)", "/\(today.reads)", "다시 안 보냄")
                 }
-                Text("질문에 맞는 파일을 알려 주고, AI가 이미 받은 코드는 다시 안 보내요")
+                Text("요청에 나온 파일·함수 위치를 알려 주고, AI가 이미 받은 코드는 다시 안 보내요")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if today.incomplete > 0 {
                     Text("빠진 코드 있음 \(today.incomplete)회 · 필요한 코드를 일부 못 보냈어요")

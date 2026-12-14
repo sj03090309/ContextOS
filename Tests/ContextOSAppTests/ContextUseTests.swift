@@ -34,13 +34,11 @@ struct ContextUseTests {
         ], clientRows: [], now: now, calendar: calendar)
 
         #expect(use.today == ContextUse.Figures(hints: 10, calls: 6, reads: 4, receiptSent: 3, incomplete: 1))
-        #expect(use.today.callsPerHint == 60)
         #expect(use.week.calls == 11 && use.week.reads == 9 && use.week.receiptSent == 4)
         #expect(use.byDay["2026-11-20"]?.calls == 9)
         #expect(use.figures(.today) == use.today && use.figures(.week) == use.week)
         // Most recent day first, then more calls; the hook alone does not make a project.
         #expect(use.projects == ["/b", "/a", "/c"])
-        #expect(ContextUse.Figures().callsPerHint == nil)
     }
 
     @Test("Memory calls count as calls; notes handed over on their own count apart")

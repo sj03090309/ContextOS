@@ -36,6 +36,8 @@ jobs:
           swift test --jobs 2 --no-parallel
       - name: Shared CLI/MCP contract and installation diagnosis
         run: python3 scripts/verify_contract.py --cli "$(swift build --show-bin-path)/contextos" --mcp "$(swift build --show-bin-path)/contextos-mcp" --contract-output "$RUNNER_TEMP/contextos-native-contract.json"
+      - name: Claude Code hook executable (temporary home and projects only)
+        run: python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
       - name: Portable source and fail-closed preparation checks (not a Windows runtime test)
         if: github.event_name != 'push'
         run: |

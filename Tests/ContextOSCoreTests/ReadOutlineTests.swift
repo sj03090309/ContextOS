@@ -58,6 +58,19 @@ final class ReadOutlineTests: XCTestCase {
         XCTAssertTrue(ReadOutline.claim(path: "A.swift", sessionID: "other", projectRoot: root))
     }
 
+    func testAClaimedFileIsKnownWithoutClaimingAgain() throws {
+        // Asked before the file is parsed: it must not mark anything itself.
+        XCTAssertFalse(ReadOutline.isClaimed(path: "A.swift", sessionID: "s", projectRoot: root))   // no .contextos
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".contextos"), withIntermediateDirectories: true)
+        XCTAssertFalse(ReadOutline.isClaimed(path: "A.swift", sessionID: "s", projectRoot: root))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(".contextos").path), [])
+        XCTAssertTrue(ReadOutline.claim(path: "A.swift", sessionID: "s", projectRoot: root))
+        XCTAssertTrue(ReadOutline.isClaimed(path: "A.swift", sessionID: "s", projectRoot: root))
+        XCTAssertFalse(ReadOutline.isClaimed(path: "B.swift", sessionID: "s", projectRoot: root))
+        XCTAssertFalse(ReadOutline.isClaimed(path: "A.swift", sessionID: "other", projectRoot: root))
+        XCTAssertFalse(ReadOutline.isClaimed(path: "A.swift", sessionID: nil, projectRoot: root))
+    }
+
     func testAReadRuleKeepsItOut() throws {
         let home = root.appendingPathComponent("home")
         let settings = root.appendingPathComponent(".claude/settings.local.json")

@@ -166,18 +166,17 @@ struct TodayDashboard: View {
         Text(text).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
     }
 
-    // MARK: Hints → calls → reuse
+    // MARK: Hints, calls, reuse
 
     private var funnel: some View {
-        let rate = figures.callsPerHint
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionCaption("AI를 도운 기록 · " + ui.period.rawValue)
             // Four across when they fit, otherwise two by two; never a gap at the end.
             ViewThatFits(in: .horizontal) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 190), spacing: 10), count: 4),
-                          spacing: 10) { funnelTiles(rate) }
+                          spacing: 10) { funnelTiles }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2),
-                          spacing: 10) { funnelTiles(rate) }
+                          spacing: 10) { funnelTiles }
             }
             if figures.outlines > 0 {
                 Label("큰 파일은 목차 먼저 · \(figures.outlines.formatted())회", systemImage: "list.bullet.indent")
@@ -193,14 +192,14 @@ struct TodayDashboard: View {
         .help("ContextOS가 이 Mac에 남긴 호출 횟수예요. 요청 문장이나 파일 이름은 기록하지 않아요.")
     }
 
+    // Counts only. A hint goes out just when a request names a file or
+    // function, so calls as a share of hints says nothing.
     @ViewBuilder
-    private func funnelTiles(_ rate: Int?) -> some View {
+    private var funnelTiles: some View {
                 FunnelTile(title: "① 파일 안내", value: "\(figures.hints.formatted())회",
-                           caption: "질문에 맞는 파일을 알려 준 횟수")
+                           caption: "요청에 파일·함수 이름이 나왔을 때 위치를 알려 준 횟수")
                 FunnelTile(title: "② AI의 요청", value: "\(figures.calls.formatted())회",
-                           suffix: rate.map { "· \($0)%" },
-                           caption: figures.hints > 0 ? "AI가 코드·규칙 등을 받아 간 횟수 · %는 파일 안내 \(figures.hints)회 대비" : "AI가 코드·규칙 등을 받아 간 횟수",
-                           fraction: rate.map { min(1, Double($0) / 100) })
+                           caption: "AI가 코드·규칙 등을 받아 간 횟수")
                 FunnelTile(title: "③ 다시 안 보내기", value: "\(figures.receiptSent.formatted())",
                            suffix: "/ \(figures.reads.formatted())",
                            caption: figures.bodiesElided > 0 ? "AI가 이미 받은 코드 \(figures.bodiesElided)개를 다시 보내지 않음"
@@ -388,14 +387,13 @@ struct TodayDashboard: View {
     }
 }
 
-/// One step of the hints → calls → reuse row.
+/// One figure of the hints, calls and reuse row.
 private struct FunnelTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let title: String
     let value: String
     var suffix: String? = nil
     let caption: String
-    var fraction: Double? = nil
     var warn = false
 
     var body: some View {
@@ -408,15 +406,6 @@ private struct FunnelTile: View {
                 if let suffix { Text(suffix).font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary) }
             }
             .lineLimit(1).minimumScaleFactor(0.6)
-            if let fraction {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule().fill(Brand.accent).frame(width: geo.size.width * fraction)
-                    }
-                }
-                .frame(height: 5)
-            }
             Text(caption).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
