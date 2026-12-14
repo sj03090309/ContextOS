@@ -143,10 +143,28 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert context(prompt(tested, 't1', 'app.py 의 total 을 고쳐줘')) == HEADER + '- app.py  L1 total\n'
     assert context(prompt(tested, 't2', '합계가 틀리게 나오는 이유를 찾아줘')) == PYTEST + '\n'
     assert context(prompt(tested, 't3', 'app.py 의 total 을 고쳐줘')) == HEADER + '- app.py  L1 total\n\n' + PYTEST + '\n'
-    # A rule file that already says how to run tests keeps the line out.
+    # A rule file that names pytest without its path leaves the line in; one
+    # that already says how to run tests keeps it out.
+    (tested / 'AGENTS.md').write_text('`pytest -q` cover the complete local suite.\n')
+    assert context(prompt(tested, 't4', '합계가 틀리게 나오는 이유를 찾아줘')) == PYTEST + '\n'
     (tested / '.claude').mkdir()
     (tested / '.claude/CLAUDE.md').write_text('테스트는 `uv run pytest`로 돌립니다.\n')
-    assert prompt(tested, 't4', '합계가 틀리게 나오는 이유를 찾아줘') == b''
+    assert prompt(tested, 't5', '합계가 틀리게 나오는 이유를 찾아줘') == b''
+
+    # The environment in the one folder under the root: enter it first.
+    nested = base / 'nested'
+    (nested / 'backend/.venv/bin').mkdir(parents=True)
+    (nested / 'frontend').mkdir()
+    (nested / 'package.json').write_text('{"name": "nested"}\n')
+    (nested / 'backend/app.py').write_text('def total(items):\n    return sum(items)\n')
+    (nested / 'backend/.venv/bin/pytest').write_text('#!/bin/sh\n')
+    (nested / 'backend/.venv/bin/python').symlink_to('/nonexistent/python3')
+    assert context(prompt(nested, 'n1', '합계가 틀리게 나오는 이유를 찾아줘')) == '테스트 실행: cd backend && .venv/bin/python -m pytest -q\n'
+    assert prompt(nested, 'n1', '합계가 틀리게 나오는 이유를 찾아줘') == b''
+    (nested / 'worker/venv/bin').mkdir(parents=True)                # a second one: not guessed
+    for tool in ('pytest', 'python'):
+        (nested / 'worker/venv/bin' / tool).write_text('#!/bin/sh\n')
+    assert prompt(nested, 'n2', '합계가 틀리게 나오는 이유를 찾아줘') == b''
 
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()

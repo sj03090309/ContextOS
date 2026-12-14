@@ -482,13 +482,19 @@ final class TestRunnerHintTests: XCTestCase {
     }
 
     func testLineIsLeftOutWhenARuleFileSpeaksOfRunningTests() throws {
-        // The user's own rule wins: naming pytest at all, or another way to
-        // run tests, is enough to stay silent.
+        // The user's own rule wins when it already gives the environment's
+        // path or tells of another way to run tests.
         let rules = [
             "테스트는 `.venv/bin/python -m pytest -q`로 돌립니다.\n", "Run .venv/bin/pytest before committing.\n",
-            "# 규칙\n- pytest를 씁니다.\n", "Tests: `uv run pytest`\n", "- 테스트: uv run python -m unittest\n",
+            "Tests: `venv/bin/python -m pytest`\n", "Tests: `uv run pytest`\n", "- 테스트: uv run python -m unittest\n",
             "poetry run python -m unittest 로 확인합니다.\n", "Run tox before pushing.\n", "테스트는 `make test`로 돌립니다.\n",
             "nox -s tests\n", "Use Hatch: `hatch test`.\n"
+        ]
+        // Naming pytest without saying where it is leaves the agent to try
+        // `python3 -m pytest` first: the line still goes out.
+        let mentions = [
+            "`pytest -q` cover the complete local suite.\n", "# 규칙\n- pytest를 씁니다.\n",
+            "Run `python -m pytest tests/` before committing.\n"
         ]
         for file in ["CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
             for text in rules {
@@ -500,12 +506,13 @@ final class TestRunnerHintTests: XCTestCase {
             }
             // Rules that say nothing about running tests leave the line in,
             // as do words that only contain a runner's name.
-            let root = try makeProject()
-            defer { try? FileManager.default.removeItem(at: root) }
-            try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
-            try "# 규칙\n- 커밋 메시지는 영어로 씁니다.\n- toxic 표현, equinox, hatchling, makefile 은 무관합니다.\n"
-                .write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
-            XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q", file)
+            for text in mentions + ["# 규칙\n- 커밋 메시지는 영어로 씁니다.\n- toxic 표현, equinox, hatchling, makefile 은 무관합니다.\n"] {
+                let root = try makeProject()
+                defer { try? FileManager.default.removeItem(at: root) }
+                try FileManager.default.createDirectory(at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+                try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+                XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q", "\(file): \(text)")
+            }
         }
         // Only those four: a rule file somewhere else in the project is not read,
         // and a linked `.claude` is not followed.
@@ -518,6 +525,82 @@ final class TestRunnerHintTests: XCTestCase {
         try rules[0].write(to: outside.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(".claude"), withDestinationURL: outside)
         XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q")
+    }
+
+    func testEnvironmentInTheOneFolderUnderTheRootIsEnteredFirst() throws {
+        let root = try makeProject(environment: nil)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try addPytest(to: root.appendingPathComponent("backend/.venv"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("frontend/src"), withIntermediateDirectories: true)
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: cd backend && .venv/bin/python -m pytest -q")
+        // Naming pytest alone, at the root or in the folder, keeps the line.
+        try "`pytest -q` cover the complete local suite.\n".write(to: root.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+        try "# backend\n- pytest 로 확인합니다.\n".write(to: root.appendingPathComponent("backend/CLAUDE.md"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: cd backend && .venv/bin/python -m pytest -q")
+        // The folder's own rule file giving the path, or the root's, leaves it out.
+        try "Run `.venv/bin/python -m pytest` here.\n".write(to: root.appendingPathComponent("backend/AGENTS.md"), atomically: true, encoding: .utf8)
+        XCTAssertNil(TestRunnerHint.line(projectRoot: root))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("backend/AGENTS.md"))
+        try "테스트: `cd backend && uv run pytest`\n".write(to: root.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        XCTAssertNil(TestRunnerHint.line(projectRoot: root))
+        // Another folder's rule file is not this environment's.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("CLAUDE.md"))
+        try "Run `.venv/bin/python -m pytest`.\n".write(to: root.appendingPathComponent("frontend/AGENTS.md"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: cd backend && .venv/bin/python -m pytest -q")
+
+        // `venv` is named as it is; an environment at the root still comes first.
+        let undotted = try makeProject(environment: nil)
+        defer { try? FileManager.default.removeItem(at: undotted) }
+        try addPytest(to: undotted.appendingPathComponent("api-server_v2.1/venv"))
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: undotted), "테스트 실행: cd api-server_v2.1 && venv/bin/python -m pytest -q")
+        try addPytest(to: undotted.appendingPathComponent(".venv"))
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: undotted), "테스트 실행: .venv/bin/python -m pytest -q")
+    }
+
+    func testTwoFoldersOrAnOddFolderNameAreNotGuessed() throws {
+        let two = try makeProject(environment: nil)
+        defer { try? FileManager.default.removeItem(at: two) }
+        try addPytest(to: two.appendingPathComponent("backend/.venv"))
+        try addPytest(to: two.appendingPathComponent("worker/venv"))
+        XCTAssertNil(TestRunnerHint.line(projectRoot: two))
+        try FileManager.default.removeItem(at: two.appendingPathComponent("worker"))
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: two), "테스트 실행: cd backend && .venv/bin/python -m pytest -q")
+
+        // A name that would need quoting in a shell command is not written.
+        for name in ["my backend", "백엔드", "back;end", "$(x)", "-backend"] {
+            let root = try makeProject(environment: nil)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try addPytest(to: root.appendingPathComponent(name).appendingPathComponent(".venv"))
+            XCTAssertNil(TestRunnerHint.line(projectRoot: root), name)
+            // Nor does a plain-named second one make it a single choice.
+            try addPytest(to: root.appendingPathComponent("backend/.venv"))
+            XCTAssertNil(TestRunnerHint.line(projectRoot: root), name)
+        }
+
+        // Hidden folders, `node_modules`, linked folders and deeper levels are not looked into.
+        let root = try makeProject(environment: nil)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-runner-folder-\(UUID().uuidString)")
+        defer { for url in [root, outside] { try? FileManager.default.removeItem(at: url) } }
+        for folder in [".cache/.venv", "node_modules/.venv", "services/api/.venv"] { try addPytest(to: root.appendingPathComponent(folder)) }
+        try addPytest(to: outside.appendingPathComponent(".venv"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("linked"), withDestinationURL: outside)
+        XCTAssertNil(TestRunnerHint.line(projectRoot: root))
+        // An environment without pytest in it is not one.
+        try addPytest(to: root.appendingPathComponent("backend/.venv"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("backend/.venv/bin/pytest"))
+        XCTAssertNil(TestRunnerHint.line(projectRoot: root))
+    }
+
+    func testOnlyTheFirstSixtyFourFoldersAreLookedAt() throws {
+        let root = try makeProject(environment: nil)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for index in 0..<TestRunnerHint.maximumFolders {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(String(format: "a%03d", index)), withIntermediateDirectories: true)
+        }
+        try addPytest(to: root.appendingPathComponent("zz-last/.venv"))
+        XCTAssertNil(TestRunnerHint.line(projectRoot: root))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("a000"))
+        XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: cd zz-last && .venv/bin/python -m pytest -q")
     }
 
     func testLineGoesOutOncePerSession() throws {
