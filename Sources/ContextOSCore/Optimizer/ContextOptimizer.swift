@@ -40,16 +40,17 @@ public struct ContextOptimizer: Sendable {
     /// ASCII identifiers in a query. `single` holds 4+ character words written as
     /// code — in backticks, followed by `(`, after `.`, with `_` or inner capitals —
     /// or (weaker evidence, kept in `weak` too) any ASCII word inside a sentence
-    /// in another script, as in "naturaltime을 고쳐 주세요".
+    /// in another script, as in "naturaltime을 고쳐 주세요". `explicit` holds the
+    /// words the writer marked on purpose: backticks, `name(`, `.name`.
     private static func isHangul(_ c: Character) -> Bool {
         c.unicodeScalars.allSatisfy { (0xAC00...0xD7A3).contains($0.value) || (0x1100...0x11FF).contains($0.value) || (0x3130...0x318F).contains($0.value) }
     }
 
-    static func codeIdentifiers(in query: String) -> (all: Set<String>, single: Set<String>, weak: Set<String>) {
+    static func codeIdentifiers(in query: String) -> (all: Set<String>, single: Set<String>, weak: Set<String>, explicit: Set<String>) {
         let chars = Array(query)
         let foreignText = chars.contains { $0.isLetter && !$0.isASCII }
         var backticked = false
-        var all = Set<String>(), single = Set<String>(), strong = Set<String>()
+        var all = Set<String>(), single = Set<String>(), strong = Set<String>(), explicit = Set<String>()
         var i = 0
         while i < chars.count {
             let c = chars[i]
@@ -70,13 +71,14 @@ public struct ContextOptimizer: Sendable {
             let lower = word.lowercased()
             all.insert(lower)
             let innerCapital = zip(word, word.dropFirst()).contains { $0.isLowercase && $1.isUppercase }
-            let marked = backticked || word.contains("_") || innerCapital
-                || (j < chars.count && chars[j] == "(") || (i > 0 && chars[i - 1] == ".")
+            let deliberate = backticked || (j < chars.count && chars[j] == "(") || (i > 0 && chars[i - 1] == ".")
+            if deliberate { explicit.insert(lower) }
+            let marked = deliberate || word.contains("_") || innerCapital
             if lower.count >= 4 && (marked || foreignText) { single.insert(lower) }
             if lower.count >= 4 && marked { strong.insert(lower) }
             i = j
         }
-        return (all, single, single.subtracting(strong))
+        return (all, single, single.subtracting(strong), explicit)
     }
 
     public func selectContext(

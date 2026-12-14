@@ -6,7 +6,9 @@ import Foundation
 /// `login_service.py`, and `auth/login.swift` — camelCase, snake_case, and path
 /// separators are all normalized to the same subword set.
 enum TextTokens {
-    private static let fileReferencePattern = try? NSRegularExpression(pattern: #"[\p{L}\p{N}_./-]+\.[\p{L}\p{N}_-]+"#)
+    // The extension is ASCII, so a Korean particle written against the name
+    // (`models.py를`, `README.md에서`) stays outside the reference.
+    private static let fileReferencePattern = try? NSRegularExpression(pattern: #"[\p{L}\p{N}_./-]+\.[A-Za-z0-9_+-]+"#)
 
     /// Common words that carry no selection signal (EN + a few KO imperatives).
     static let stopwords: Set<String> = [
@@ -30,6 +32,10 @@ enum TextTokens {
     /// Keep explicit file references intact instead of letting extensions such
     /// as `swift` match every source file. Also accepts quoted relative paths.
     static func fileReferences(in text: String) -> [String] {
+        fileReferenceRanges(in: text).map { String(text[$0]) }
+    }
+
+    private static func fileReferenceRanges(in text: String) -> [Range<String.Index>] {
         guard let regex = fileReferencePattern else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
             guard let range = Range($0.range, in: text) else { return nil }
@@ -40,12 +46,22 @@ enum TextTokens {
             guard reference.contains("/") || Language.detect(fromExtension: ext) != .unknown
                     || ["md", "txt", "json", "yaml", "yml", "toml", "xml", "html", "css", "sql", "sh"].contains(ext)
             else { return nil }
-            return reference
+            return range
         }
     }
 
+    /// The text with each file reference blanked, along with a Hangul particle
+    /// written against it: the `에서` of `models.py에서` is not a query term.
     static func withoutFileReferences(_ text: String) -> String {
-        fileReferences(in: text).reduce(text) { $0.replacingOccurrences(of: $1, with: " ") }
+        var result = "", position = text.startIndex
+        for range in fileReferenceRanges(in: text) {
+            result += text[position..<range.lowerBound] + " "
+            position = range.upperBound
+            while position < text.endIndex, text[position].unicodeScalars.allSatisfy({
+                (0xAC00...0xD7A3).contains($0.value) || (0x1100...0x11FF).contains($0.value) || (0x3130...0x318F).contains($0.value)
+            }) { position = text.index(after: position) }
+        }
+        return result + text[position...]
     }
 
     /// `haystack.contains(needle)`, comparing bytes when both are ASCII (where

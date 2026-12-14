@@ -46,11 +46,15 @@ public final class DeliveryLanes: @unchecked Sendable {
     }
 
     /// Whether two calls' models count delivered text the same way, so a
-    /// history built for one still holds for the other. The model of a call
-    /// can be learned between two calls (none, then the session's ID) or be
-    /// written two ways (`…-5-5`, `…-5-5[1m]`); neither is a new reader. Two
-    /// different IDs that are both unrecognized may be different tokenizers
-    /// behind the same fallback profile, so they stay a model change.
+    /// history built for one still holds for the other: the same model
+    /// written two ways (`…-5-5`, `…-5-5[1m]`), or two models with one
+    /// counting profile. A call that named no model continues only into an
+    /// ID this build does not recognize, or back from one (both are counted
+    /// with the fallback profile). Learning a recognized model between two
+    /// calls (none, then the session's ID) changes how the budget is counted
+    /// and starts a new history. Two different IDs that are both
+    /// unrecognized may be different tokenizers behind the same fallback
+    /// profile, so they stay a model change.
     static func sameReader(_ earlier: String?, _ later: String?) -> Bool {
         if earlier == later { return true }
         let profile = TokenCountingProfile.resolve(model: earlier)

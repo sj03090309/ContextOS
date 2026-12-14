@@ -9,6 +9,8 @@ import Darwin
 /// session. The hook only writes into a `.contextos` that already exists; the
 /// server only reads. The record is as old as the session's last hook, so the
 /// first call after a model switch can still count for the previous model.
+/// A subagent's events are not recorded: they can name another model than
+/// the session's.
 public struct SessionModel: Equatable, Sendable {
     public let model: String
     public let contextWindow: Int?
@@ -23,7 +25,13 @@ public struct SessionModel: Equatable, Sendable {
     /// An unchanged record is not rewritten; its time is renewed this often so
     /// a long session on one model stays recent.
     static let refreshAfter: TimeInterval = 60 * 60
+    /// A session's own record comes first only while its hooks keep it this
+    /// fresh. After `/clear` the server still holds the ID it was started
+    /// with, and no hook writes that file any more.
+    static let ownMaximumAge: TimeInterval = 2 * refreshAfter
     static let maximumCandidates = 8
+    /// How many folders above a hook's working directory its project is looked for in.
+    static let maximumAncestors = 12
 
     /// The model for one call: its own argument, then the fixed deployment
     /// setting, then the session record. A blank value counts as absent, and
@@ -47,31 +55,78 @@ public struct SessionModel: Equatable, Sendable {
         return ".hook-\(cleaned.isEmpty ? "default" : String(cleaned.prefix(64))).model.json"
     }
 
-    /// This session's record, else the most recently written record of any
-    /// session in the project that is at most `maximumAge` old. Reads inside
-    /// the project without following links and creates nothing; a missing,
+    /// This session's record while it is at most `ownMaximumAge` old, else
+    /// the most recently written record of any session in the project (its
+    /// own included) that is at most `maximumAge` old. Reads inside the
+    /// project without following links and creates nothing; a missing,
     /// oversized, linked or malformed record is skipped.
     public static func read(projectRoot: URL, sessionID: String?, now: Date = Date()) -> SessionModel? {
         guard let access = try? ProjectFileAccess(root: projectRoot) else { return nil }
-        if let sessionID, !sessionID.isEmpty, let own = load(fileName(sessionID: sessionID), access: access) {
-            return own
-        }
         let directory = access.root.appendingPathComponent(".contextos").path
+        // Seconds since a regular file was written; a clock a little behind
+        // the writer's is still "recent".
+        func age(_ name: String) -> TimeInterval? {
+            var info = stat()
+            guard lstat(directory + "/" + name, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            return now.timeIntervalSince1970 - TimeInterval(info.st_mtimespec.tv_sec)
+        }
+        if let sessionID, !sessionID.isEmpty {
+            let name = fileName(sessionID: sessionID)
+            if let age = age(name), (-60...ownMaximumAge).contains(age), let own = load(name, access: access) { return own }
+        }
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return nil }
         var recent: [(name: String, modified: TimeInterval)] = []
         for name in names where name.hasPrefix(".hook-") && name.hasSuffix(".model.json") {
-            var info = stat()
-            guard lstat(directory + "/" + name, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
-            let modified = TimeInterval(info.st_mtimespec.tv_sec)
-            // A clock a little behind the writer's is still "recent".
-            guard (-60...maximumAge).contains(now.timeIntervalSince1970 - modified) else { continue }
-            recent.append((name, modified))
+            guard let age = age(name), (-60...maximumAge).contains(age) else { continue }
+            recent.append((name, now.timeIntervalSince1970 - age))
         }
         recent.sort { $0.modified != $1.modified ? $0.modified > $1.modified : $0.name < $1.name }
         for candidate in recent.prefix(maximumCandidates) {
             if let found = load(candidate.name, access: access) { return found }
         }
         return nil
+    }
+
+    /// The project a hook event belongs to: the nearest folder at or above
+    /// `directory` that holds a real `.contextos` folder and looks like a
+    /// project root. After the agent runs `cd backend` its hooks report that
+    /// folder as `cwd`, not the project. Never the home folder or `/`, at
+    /// most `maximumAncestors` folders up; a linked `.contextos` does not
+    /// count and no link is resolved on the way.
+    public static func projectRoot(containing directory: URL,
+                                   home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+        let homePath = home.standardizedFileURL.path
+        var folder = directory.standardizedFileURL
+        for _ in 0...maximumAncestors {
+            let path = folder.path
+            guard path != "/", path != homePath else { return nil }
+            var info = stat()
+            if lstat(path + "/.contextos", &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+               ContextService.looksLikeProjectRoot(folder) {
+                return folder
+            }
+            folder = folder.deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    /// Leaves the model a Claude Code hook event names where the MCP server
+    /// looks for it. Nothing for an event without a model, for a subagent's
+    /// event (`agent_id`), or outside a project that already has `.contextos`;
+    /// nothing here can fail the hook.
+    @discardableResult
+    public static func record(hookInput: [String: Any],
+                              currentDirectory: String = FileManager.default.currentDirectoryPath,
+                              home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                              now: Date = Date()) -> Bool {
+        if let agent = hookInput["agent_id"], !(agent is NSNull), (agent as? String)?.isEmpty != true { return false }
+        guard let model = hookInput["model"] as? String,
+              let root = projectRoot(containing: URL(fileURLWithPath: (hookInput["cwd"] as? String) ?? currentDirectory),
+                                     home: home) else { return false }
+        let window = ((hookInput["context_window"] as? [String: Any])?["context_window_size"] as? NSNumber)?.intValue
+        return record(model: model, contextWindow: window,
+                      at: root.appendingPathComponent(".contextos/" + fileName(sessionID: hookInput["session_id"] as? String)),
+                      now: now)
     }
 
     /// Leaves the model for the server at `url`, a file directly inside an

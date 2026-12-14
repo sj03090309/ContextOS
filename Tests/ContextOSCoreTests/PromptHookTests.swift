@@ -68,11 +68,99 @@ final class PromptContextTests: XCTestCase {
         let first = try XCTUnwrap(service.promptContext(query: "fix `login`", projectRoot: root))
         XCTAssertTrue(first.text.contains("src/login.py"))
 
-        // Feeding the previous turn's files as `excluding` drops them — nothing
-        // new to inject, so a repeat prompt injects nothing.
+        // Feeding back what the hook stored (`sentPaths`) as `excluding` drops
+        // them — nothing new to inject, so a repeat prompt injects nothing.
+        XCTAssertEqual(first.sentPaths, ["src/login.py"])
         let second = try service.promptContext(
-            query: "fix `login`", projectRoot: root, excluding: Set(first.allPaths))
+            query: "fix `login`", projectRoot: root, excluding: Set(first.sentPaths))
         XCTAssertNil(second)
+    }
+
+    private func write(_ files: [String: String], to root: URL) throws {
+        for (path, text) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func testFileNameWithAKoreanParticleIsStillAFileReference() throws {
+        // The particle is written against the name; it is not the extension.
+        XCTAssertEqual(TextTokens.fileReferences(in: "models.py를 고쳐줘"), ["models.py"])
+        XCTAssertEqual(TextTokens.fileReferences(in: "README.md에 추가"), ["README.md"])
+        XCTAssertEqual(TextTokens.fileReferences(in: "models.py에서 버그"), ["models.py"])
+        XCTAssertEqual(TextTokens.fileReferences(in: "utils/models.py에서 버그가 나요"), ["utils/models.py"])
+        XCTAssertEqual(TextTokens.fileReferences(in: "문서/설계.md는 그대로 두고 src/app.ts만"), ["문서/설계.md", "src/app.ts"])
+        // A dotted symbol name is still not a file, with or without a particle.
+        XCTAssertEqual(TextTokens.fileReferences(in: "SessionMemory.isUnchanged가 틀려요"), [])
+        // The particle goes with the reference instead of becoming a query term.
+        XCTAssertEqual(TextTokens.queryTerms(TextTokens.withoutFileReferences("utils/models.py에서 버그가 나요")), ["버그가", "나요"])
+        XCTAssertEqual(TextTokens.withoutFileReferences("fix data.py and a.py now"), "fix   and   now")
+
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(["utils/models.py": "def save(record):\n    return record\n",
+                   "api/models.py": "def load(key):\n    return key\n",
+                   "README.md": "# Demo\n\nInstall with pip.\n"], to: root)
+        let service = ContextService(useGitSignals: false)
+        func listed(_ prompt: String) throws -> Set<String> {
+            Set(listedPaths(try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root), prompt).text))
+        }
+        XCTAssertEqual(try listed("models.py를 고쳐줘"), ["api/models.py", "utils/models.py"])
+        XCTAssertEqual(try listed("models.py에서 버그가 나요"), ["api/models.py", "utils/models.py"])
+        XCTAssertEqual(try listed("README.md에 설치 방법을 추가해줘"), ["README.md"])
+        // With its folder, only that one.
+        XCTAssertEqual(try listed("utils/models.py에서 버그가 나요"), ["utils/models.py"])
+        XCTAssertEqual(try listed("utils/models.py의 save가 None을 돌려줘요"), ["utils/models.py"])
+    }
+
+    func testBacktickedStemAndExtensionlessFileNameAreNamedFiles() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // No symbol is called `optimizer`: only the file is.
+        try write(["src/optimizer.py": "def run_passes(plan):\n    return plan\n",
+                   "Makefile": "test:\n\tpytest -q\n",
+                   "docker/Dockerfile": "FROM python:3.12\n"], to: root)
+        let service = ContextService(useGitSignals: false)
+        func listed(_ prompt: String) throws -> [String] {
+            listedPaths(try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root), prompt).text)
+        }
+        XCTAssertEqual(try listed("`optimizer`가 너무 느려요"), ["src/optimizer.py"])
+        XCTAssertEqual(try listed("Makefile에 lint 타깃을 추가해줘"), ["Makefile"])
+        XCTAssertEqual(try listed("the Dockerfile should pin its base image"), ["docker/Dockerfile"])
+        // The same words as ordinary prose point at nothing.
+        XCTAssertNil(try service.promptContext(query: "optimizer가 너무 느려요", projectRoot: root))
+        XCTAssertNil(try service.promptContext(query: "makefile 문법이 헷갈려요", projectRoot: root))
+    }
+
+    func testProjectOrTargetNameInProseIsNotACodeName() throws {
+        // The root folder carries the product's name, as does a type in it.
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-product-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let flat = parent.appendingPathComponent("PhotoKit")
+        try write(["Package.swift": "",
+                   "PhotoKit.swift": "struct PhotoKit {\n    var albums: [String] = []\n}\n",
+                   "AlbumStore.swift": "struct AlbumStore {\n    var items: [Int] = []\n}\n"], to: flat)
+        // Another folder name, but a target of that name (case aside).
+        let nested = parent.appendingPathComponent("checkout")
+        try write(["Package.swift": "",
+                   "Sources/photokit/PhotoKit.swift": "struct PhotoKit {\n    var albums: [String] = []\n}\n",
+                   "Sources/photokit/AlbumStore.swift": "struct AlbumStore {\n    var items: [Int] = []\n}\n"], to: nested)
+        let service = ContextService(useGitSignals: false)
+        for (root, folder) in [(flat, ""), (nested, "Sources/photokit/")] {
+            XCTAssertNil(try service.promptContext(query: "PhotoKit이 느려요", projectRoot: root), root.path)
+            XCTAssertNil(try service.promptContext(query: "PhotoKit is slow on first launch", projectRoot: root), root.path)
+            // Marked as code it is the type; any other CamelCase name still is one.
+            for prompt in ["`PhotoKit` 구조체가 느려요", "PhotoKit() 초기화가 느려요", "self.PhotoKit 을 못 찾아요"] {
+                XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root), prompt).text),
+                               [folder + "PhotoKit.swift"], prompt)
+            }
+            XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: "AlbumStore가 느려요", projectRoot: root)).text),
+                           [folder + "AlbumStore.swift"])
+            // Named as a file, it is a file.
+            XCTAssertEqual(listedPaths(try XCTUnwrap(service.promptContext(query: "PhotoKit.swift가 느려요", projectRoot: root)).text),
+                           [folder + "PhotoKit.swift"])
+        }
     }
 
     private func listedPaths(_ hint: String) -> [String] {
@@ -247,16 +335,24 @@ final class PromptHookInstallTests: XCTestCase {
 }
 
 final class PromptHintCapTests: XCTestCase {
-    func testHintListsAtMostTwoFilesOneLineEachAndTheRestNextTime() throws {
+    private func makeProject() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-hintcap-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
         try "".write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
         let words: [String] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"]
         for word in words {
             let source = "struct \(word.capitalized)Store {\n    var items: [Int] = []\n}\n"
             try source.write(to: root.appendingPathComponent(word.capitalized + ".swift"), atomically: true, encoding: .utf8)
         }
+        return root
+    }
+
+    // Both tests do what the hook does between prompts: store the hint's
+    // `sentPaths` and pass them back as `excluding`.
+
+    func testHintListsAtMostTwoFilesOneLineEachAndTheRestNextTime() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
         let service = ContextService(useGitSignals: false)
         let query: String = "AlphaStore BravoStore CharlieStore DeltaStore 를 하나로 합쳐줘"
         let first = try XCTUnwrap(service.promptContext(query: query, projectRoot: root))
@@ -266,14 +362,37 @@ final class PromptHintCapTests: XCTestCase {
         XCTAssertEqual(lines.first, "[ContextOS] 요청에 나온 이름이 있는 파일:")
         let listed = lines.dropFirst()
         XCTAssertTrue(listed.allSatisfy { $0.hasPrefix("- ") && $0.contains("  L1 ") }, first.text)
+        // What is remembered as sent is what the hint lists, not the two
+        // named files the cap left out.
+        XCTAssertEqual(first.shownPaths, listed.map { String($0.dropFirst(2).prefix { $0 != " " }) })
+        XCTAssertEqual(first.sentPaths, first.shownPaths)
+        // So those two are offered on the next prompt, and then nothing is left.
+        let second = try XCTUnwrap(service.promptContext(query: query, projectRoot: root, excluding: Set(first.sentPaths)))
+        XCTAssertEqual(second.shownPaths.count, 2)
+        XCTAssertEqual(second.text.split(separator: "\n").filter { $0.hasPrefix("- ") }.count, 2)
+        XCTAssertTrue(Set(second.shownPaths).isDisjoint(with: first.shownPaths))
         // Only the four named files count, not the three the prompt left out.
-        XCTAssertEqual(Set(first.allPaths), ["Alpha.swift", "Bravo.swift", "Charlie.swift", "Delta.swift"])
-        // Files not shown this time are still offered on the next prompt.
-        let shown = Set(listed.map { String($0.dropFirst(2).prefix { $0 != " " }) })
-        let second = try XCTUnwrap(service.promptContext(query: query, projectRoot: root, excluding: shown))
-        let next = second.text.split(separator: "\n").filter { $0.hasPrefix("- ") }
-        XCTAssertEqual(next.count, 2)
-        XCTAssertTrue(next.allSatisfy { line in !shown.contains(String(line.dropFirst(2).prefix { $0 != " " })) })
+        XCTAssertEqual(Set(second.sentPaths), ["Alpha.swift", "Bravo.swift", "Charlie.swift", "Delta.swift"])
+        XCTAssertNil(try service.promptContext(query: query, projectRoot: root, excluding: Set(second.sentPaths)))
+    }
+
+    func testThirdNamedFileIsShownOnTheNextPrompt() throws {
+        let root = try makeProject()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService(useGitSignals: false)
+        let query: String = "AlphaStore BravoStore CharlieStore 를 하나로 합쳐줘"
+        let named: Set<String> = ["Alpha.swift", "Bravo.swift", "Charlie.swift"]
+        let first = try XCTUnwrap(service.promptContext(query: query, projectRoot: root))
+        XCTAssertEqual(first.shownPaths.count, 2)
+        XCTAssertEqual(first.sentPaths, first.shownPaths)
+        let left = named.subtracting(first.shownPaths)
+        XCTAssertEqual(left.count, 1)
+        // The file that did not fit was never sent, so it comes now.
+        let second = try XCTUnwrap(service.promptContext(query: query, projectRoot: root, excluding: Set(first.sentPaths)))
+        XCTAssertEqual(Set(second.shownPaths), left)
+        XCTAssertEqual(Set(second.sentPaths), named)
+        // The earlier two stay remembered: the third prompt repeats nothing.
+        XCTAssertNil(try service.promptContext(query: query, projectRoot: root, excluding: Set(second.sentPaths)))
     }
 }
 
@@ -316,14 +435,29 @@ final class TestRunnerHintTests: XCTestCase {
         XCTAssertNil(TestRunnerHint.line(projectRoot: root))
     }
 
-    func testLineIsLeftOutWhenARuleFileAlreadyGivesIt() throws {
-        for (file, text) in [("CLAUDE.md", "테스트는 `.venv/bin/python -m pytest -q`로 돌립니다.\n"), ("AGENTS.md", "Run .venv/bin/pytest before committing.\n")] {
+    func testLineIsLeftOutWhenARuleFileSpeaksOfRunningTests() throws {
+        // The user's own rule wins: naming pytest at all, or another way to
+        // run tests, is enough to stay silent.
+        let rules = [
+            "테스트는 `.venv/bin/python -m pytest -q`로 돌립니다.\n", "Run .venv/bin/pytest before committing.\n",
+            "# 규칙\n- pytest를 씁니다.\n", "Tests: `uv run pytest`\n", "- 테스트: uv run python -m unittest\n",
+            "poetry run python -m unittest 로 확인합니다.\n", "Run tox before pushing.\n", "테스트는 `make test`로 돌립니다.\n",
+            "nox -s tests\n", "Use Hatch: `hatch test`.\n"
+        ]
+        for file in ["CLAUDE.md", "AGENTS.md"] {
+            for text in rules {
+                let root = try makeProject()
+                defer { try? FileManager.default.removeItem(at: root) }
+                try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+                XCTAssertNil(TestRunnerHint.line(projectRoot: root), "\(file): \(text)")
+            }
+            // Rules that say nothing about running tests leave the line in,
+            // as do words that only contain a runner's name.
             let root = try makeProject()
             defer { try? FileManager.default.removeItem(at: root) }
-            try "# 규칙\n- pytest를 씁니다.\n".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
-            XCTAssertNotNil(TestRunnerHint.line(projectRoot: root), file)   // naming pytest is not the command
-            try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
-            XCTAssertNil(TestRunnerHint.line(projectRoot: root), file)
+            try "# 규칙\n- 커밋 메시지는 영어로 씁니다.\n- toxic 표현, equinox, hatchling, makefile 은 무관합니다.\n"
+                .write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+            XCTAssertEqual(TestRunnerHint.line(projectRoot: root), "테스트 실행: .venv/bin/python -m pytest -q", file)
         }
     }
 

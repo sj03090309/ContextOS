@@ -165,7 +165,7 @@ struct Hook: ParsableCommand {
 
         // Tool and stop events name the session's model; the MCP server, which
         // is told nothing, reads it from here. Before the returns below.
-        Self.recordModel(obj)
+        SessionModel.record(hookInput: obj)
 
         // A tool is about to run, not a turn starting: only the outline applies.
         if event == "PreToolUse" {
@@ -196,15 +196,17 @@ struct Hook: ParsableCommand {
         // agent happens to run in (this fires on *every* prompt).
         guard ContextService.looksLikeProjectRoot(root) else { return }
 
-        // Skip files injected on the previous prompt of this session, so a long
-        // session doesn't keep re-injecting the same context every turn.
+        // Skip files this session was already shown, so a long session doesn't
+        // keep re-injecting the same context every turn.
         let sessionID = obj["session_id"] as? String
         let stateURL = Self.stateURL(root: root, sessionID: sessionID)
         let previous = Self.loadPreviousPaths(stateURL)
 
         let service = ContextService()
         let files = try? service.promptContext(query: prompt, projectRoot: root, excluding: previous)
-        if let files { Self.savePreviousPaths(stateURL, files.allPaths) }   // remember this turn's full set
+        // Only what was shown: a named file left out by the two-file cap is
+        // still new on the next prompt.
+        if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
         // Saved notes the prompt touches, each at most once per session: a
         // note does not change between turns the way relevant files do.
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
@@ -264,20 +266,6 @@ struct Hook: ParsableCommand {
         FileHandle.standardOutput.write(out)
         UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.readOutline, project: root.path),
                                   maxWaitMilliseconds: 100)
-    }
-
-    /// Leave the model this event names where the MCP server looks for it.
-    /// Only in a project that already has `.contextos` (`record` creates no
-    /// folder), unchanged records are not rewritten, and nothing here can
-    /// fail the hook.
-    static func recordModel(_ obj: [String: Any]) {
-        guard let model = obj["model"] as? String else { return }
-        let cwd = (obj["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL
-        guard ContextService.looksLikeProjectRoot(root) else { return }
-        let window = ((obj["context_window"] as? [String: Any])?["context_window_size"] as? NSNumber)?.intValue
-        SessionModel.record(model: model, contextWindow: window,
-                            at: Self.stateURL(root: root, sessionID: obj["session_id"] as? String, kind: "model"))
     }
 
     /// Notes remembered as shown in one session; older ids may show again.

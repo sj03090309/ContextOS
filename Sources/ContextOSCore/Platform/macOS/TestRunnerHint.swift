@@ -3,24 +3,31 @@ import Darwin
 
 /// One line telling the agent how this project runs its tests.
 ///
-/// In on/off task runs (2026-12) half of the editing runs spent a turn on
-/// `python3 -m pytest` → "No module named pytest" before finding the
-/// project's own environment, and no rule file named it. Only pytest in a
-/// root `.venv` or `venv` is recognised; no other language or runner is guessed.
+/// In on/off task runs (docs/AB_ROOT_CAUSE_2026-12-14.md) half of the editing
+/// runs spent a turn on `python3 -m pytest` → "No module named pytest" before
+/// finding the project's own environment, and no rule file named it. Only
+/// pytest in a root `.venv` or `venv` is recognised; no other language or
+/// runner is guessed.
 public enum TestRunnerHint {
     static let environments = [".venv", "venv"]
     static let ruleFiles = ["CLAUDE.md", "AGENTS.md"]
+    /// A rule file that speaks of pytest or of another way to run tests is
+    /// the user's own instruction, and a second command beside it could
+    /// contradict it. `tox`, `nox` and `hatch` only as whole words.
+    private static let ruleWords = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_])(?:pytest|uv run|poetry run|make test|(?:tox|nox|hatch)(?![A-Za-z0-9_]))"#,
+        options: [.caseInsensitive])
 
     /// `테스트 실행: .venv/bin/python -m pytest -q`, or nil when the project
-    /// has no pytest of its own or a root rule file already gives the command.
+    /// has no pytest of its own or a root rule file already speaks of running
+    /// tests (`ruleWords`).
     public static func line(projectRoot: URL) -> String? {
-        guard let access = try? ProjectFileAccess(root: projectRoot),
+        guard let access = try? ProjectFileAccess(root: projectRoot), let ruleWords,
               let environment = environments.first(where: { hasPytest(in: $0, root: access.root) }) else { return nil }
         for name in ruleFiles {
             guard let data = try? access.read(name, maximumBytes: 512_000),
                   let rules = String(data: data, encoding: .utf8) else { continue }
-            // Also matches the `.venv/` spelling of either form.
-            if rules.contains("venv/bin/python -m pytest") || rules.contains("venv/bin/pytest") { return nil }
+            if ruleWords.firstMatch(in: rules, range: NSRange(rules.startIndex..., in: rules)) != nil { return nil }
         }
         return "테스트 실행: \(environment)/bin/python -m pytest -q"
     }

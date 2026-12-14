@@ -124,8 +124,8 @@ final class SessionModelTests: XCTestCase {
         SessionModel.record(model: "claude-sonnet-5-5", contextWindow: nil, at: url("mine"))
         try setModified("older", now.addingTimeInterval(-3 * 60 * 60))
         try setModified("newer", now.addingTimeInterval(-60))
-        // Its own record wins even when it is the oldest, with no age limit.
-        try setModified("mine", now.addingTimeInterval(-40 * 60 * 60))
+        // Its own record wins even when it is the oldest, while its hooks keep it fresh.
+        try setModified("mine", now.addingTimeInterval(-90 * 60))
         XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "mine", now: now)?.model, "claude-sonnet-5-5")
         // An unknown or missing session ID falls back to the most recent record.
         XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "unknown", now: now)?.model, "claude-haiku-5-5")
@@ -133,6 +133,122 @@ final class SessionModelTests: XCTestCase {
         XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "", now: now)?.model, "claude-haiku-5-5")
         try setModified("older", now.addingTimeInterval(-10))
         XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: nil, now: now)?.model, "claude-opus-5-5")
+    }
+
+    func testItsOwnRecordLeftUnrenewedIsOnlyOneOfTheRecentOnes() throws {
+        // After `/clear` the server keeps the ID it started with, but hooks
+        // write the new session's file: the old one stops being renewed.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        SessionModel.record(model: "claude-sonnet-5-5", contextWindow: nil, at: url("before-clear"))
+        SessionModel.record(model: "claude-opus-5-5", contextWindow: nil, at: url("after-clear"))
+        try setModified("after-clear", now.addingTimeInterval(-60))
+        try setModified("before-clear", now.addingTimeInterval(-(2 * SessionModel.refreshAfter - 60)))
+        XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "before-clear", now: now)?.model, "claude-sonnet-5-5")
+        try setModified("before-clear", now.addingTimeInterval(-(2 * SessionModel.refreshAfter + 60)))
+        XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "before-clear", now: now)?.model, "claude-opus-5-5")
+        // With no newer record it is still the most recent one, up to twelve hours.
+        try FileManager.default.removeItem(at: url("after-clear"))
+        XCTAssertEqual(SessionModel.read(projectRoot: root, sessionID: "before-clear", now: now)?.model, "claude-sonnet-5-5")
+        try setModified("before-clear", now.addingTimeInterval(-(SessionModel.maximumAge + 60)))
+        XCTAssertNil(SessionModel.read(projectRoot: root, sessionID: "before-clear", now: now))
+    }
+
+    // MARK: - Hook events
+
+    private func makeProject(under parent: URL, indexed: Bool = true) throws -> URL {
+        let project = parent.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("backend/app/api"), withIntermediateDirectories: true)
+        try Data().write(to: project.appendingPathComponent("pyproject.toml"))
+        if indexed { try FileManager.default.createDirectory(at: project.appendingPathComponent(".contextos"), withIntermediateDirectories: true) }
+        return project
+    }
+
+    private func recorded(_ project: URL, _ sessionID: String) -> String? {
+        SessionModel.read(projectRoot: project, sessionID: sessionID)?.model
+    }
+
+    func testHookEventFromASubfolderIsRecordedInTheProjectAboveIt() throws {
+        let project = try makeProject(under: root)
+        let home = root.appendingPathComponent("no-such-home")
+        // As after `cd backend/app/api`: the event's cwd is not the project root.
+        for (session, cwd) in [("root", ""), ("sub", "backend"), ("deep", "backend/app/api")] {
+            let event: [String: Any] = ["hook_event_name": "Stop", "session_id": session, "model": "claude-opus-5-5",
+                                        "cwd": project.appendingPathComponent(cwd).path,
+                                        "context_window": ["context_window_size": 1_000_000]]
+            XCTAssertTrue(SessionModel.record(hookInput: event, home: home), cwd)
+            XCTAssertEqual(SessionModel.read(projectRoot: project, sessionID: session),
+                           SessionModel(model: "claude-opus-5-5", contextWindow: 1_000_000), cwd)
+        }
+        // Nothing was created on the way up, and an event without a model writes nothing.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent("backend/.contextos").path))
+        XCTAssertFalse(SessionModel.record(hookInput: ["session_id": "none", "cwd": project.path], home: home))
+        // The nearest indexed project wins over one further up.
+        let inner = project.appendingPathComponent("backend")
+        try Data().write(to: inner.appendingPathComponent("package.json"))
+        try FileManager.default.createDirectory(at: inner.appendingPathComponent(".contextos"), withIntermediateDirectories: true)
+        XCTAssertEqual(SessionModel.projectRoot(containing: inner.appendingPathComponent("app/api"), home: home)?.path,
+                       inner.standardizedFileURL.path)
+        XCTAssertEqual(SessionModel.projectRoot(containing: project, home: home)?.path, project.standardizedFileURL.path)
+    }
+
+    func testHookEventFindsNoProjectInHomeAboveItOrThroughALink() throws {
+        let event: [String: Any] = ["session_id": "s", "model": "claude-opus-5-5"]
+        func record(cwd: URL, home: URL) -> Bool {
+            SessionModel.record(hookInput: event.merging(["cwd": cwd.path] as [String: Any]) { $1 }, home: home)
+        }
+        // A project that was never indexed gets no folder made for it. (Outside
+        // `root`, which has a `.contextos` of its own above everything else here.)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("session-model-bare-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let bare = try makeProject(under: outside, indexed: false)
+        XCTAssertFalse(record(cwd: bare.appendingPathComponent("backend"), home: root.appendingPathComponent("no-such-home")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bare.appendingPathComponent(".contextos").path))
+
+        // The home folder is never the project, even indexed and with a marker,
+        // and the search does not go above it.
+        let home = try makeProject(under: root.appendingPathComponent("users"))
+        XCTAssertFalse(record(cwd: home, home: home))
+        XCTAssertFalse(record(cwd: home.appendingPathComponent("backend/app"), home: home))
+        XCTAssertNil(recorded(home, "s"))
+        XCTAssertNil(SessionModel.projectRoot(containing: URL(fileURLWithPath: "/"), home: home))
+
+        // Only so many folders up.
+        let project = try makeProject(under: root.appendingPathComponent("deep"))
+        var folder = project
+        for level in 0..<(SessionModel.maximumAncestors + 1) { folder.appendPathComponent("d\(level)") }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertNil(SessionModel.projectRoot(containing: folder, home: root.appendingPathComponent("no-such-home")))
+        XCTAssertEqual(SessionModel.projectRoot(containing: folder.deletingLastPathComponent(),
+                                                home: root.appendingPathComponent("no-such-home"))?.path,
+                       project.standardizedFileURL.path)
+
+        // A linked `.contextos` is not a project's own: the search passes it by.
+        let outer = try makeProject(under: root.appendingPathComponent("linked"))
+        let inner = outer.appendingPathComponent("backend")
+        try Data().write(to: inner.appendingPathComponent("package.json"))
+        try FileManager.default.createSymbolicLink(at: inner.appendingPathComponent(".contextos"), withDestinationURL: state)
+        XCTAssertTrue(record(cwd: inner.appendingPathComponent("app"), home: root.appendingPathComponent("no-such-home")))
+        XCTAssertEqual(recorded(outer, "s"), "claude-opus-5-5")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), [])
+    }
+
+    func testSubagentEventsAreNotRecorded() throws {
+        let project = try makeProject(under: root)
+        let home = root.appendingPathComponent("no-such-home")
+        var event: [String: Any] = ["hook_event_name": "PreToolUse", "session_id": "s", "model": "claude-opus-5-5", "cwd": project.path]
+        XCTAssertTrue(SessionModel.record(hookInput: event, home: home))
+        // A subagent on another model must not replace the session's record.
+        event["model"] = "claude-haiku-5-5"
+        event["agent_id"] = "agent-7f3a"
+        XCTAssertFalse(SessionModel.record(hookInput: event, home: home))
+        XCTAssertEqual(recorded(project, "s"), "claude-opus-5-5")
+        // An empty or null `agent_id` is the main session.
+        event["agent_id"] = ""
+        XCTAssertTrue(SessionModel.record(hookInput: event, home: home))
+        event["model"] = "claude-sonnet-5-5"
+        event["agent_id"] = NSNull()
+        XCTAssertTrue(SessionModel.record(hookInput: event, home: home))
+        XCTAssertEqual(recorded(project, "s"), "claude-sonnet-5-5")
     }
 
     func testAnotherSessionsRecordOlderThanTwelveHoursIsIgnored() throws {

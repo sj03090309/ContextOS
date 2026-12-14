@@ -154,24 +154,31 @@ public struct ContextService: Sendable {
     /// most two, one line each. Returns nil when the prompt names no file or
     /// symbol of this project. Records nothing — the caller decides.
     ///
+    /// `shownPaths` are the files this hint lists. `sentPaths` adds the files
+    /// in `excluding` the prompt named again: stored and passed as `excluding`
+    /// on the session's next prompt, it holds only files that session was
+    /// shown, so one that did not fit under `maxFiles` is offered then.
+    ///
     /// The hint is paid for again on every turn of the session, and in 376
-    /// on/off task runs (2026-12) a hint that named the wrong file (a similar
-    /// name in another language) widened the search instead of shortening
-    /// it, while no run followed "call read_optimized". So a file is listed
-    /// only when
-    ///   (a) the prompt wrote its name or path (`ReadOutline.swift`, or the
-    ///       stem `ReadOutline` written as code), or
+    /// on/off task runs (docs/AB_ROOT_CAUSE_2026-12-14.md) a hint that named
+    /// the wrong file (a similar name in another language) widened the search
+    /// instead of shortening it, while no run called a ContextOS tool unasked.
+    /// So a file is listed only when
+    ///   (a) the prompt wrote its name or path (`ReadOutline.swift`, the stem
+    ///       `ReadOutline` written as code, or `Makefile` for a file with no
+    ///       extension), or
     ///   (b) the prompt wrote, as code, the whole name of a symbol it defines.
     /// "As code" is `ContextOptimizer.codeIdentifiers`' marking — backticks,
     /// `name(`, `.name`, `_`, inner capitals — plus names like `HTTPClient`;
     /// a plain word (`test`, `optimize`) never counts, nor does a partial
     /// match (`~name`), a translated term, an import link or Git recency.
+    /// Nor does the project's own name said in passing ("ContextOS가 느려요").
     public func promptContext(
         query: String,
         projectRoot: URL,
         maxFiles: Int = 2,
         excluding: Set<String> = []
-    ) throws -> (allPaths: [String], text: String)? {
+    ) throws -> (shownPaths: [String], sentPaths: [String], text: String)? {
         let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
         let text = TextTokens.withoutFileReferences(query)
         let names = ContextOptimizer.codeIdentifiers(in: text)
@@ -180,14 +187,33 @@ public struct ContextService: Sendable {
         let written = Set(text.split { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }
             .map(String.init).filter { $0.count >= 4 && names.all.contains($0.lowercased()) })
         let writtenKeys = Set(written.map { $0.lowercased() })
-        let code = written.filter { TextTokens.subwords(of: $0).count > 1 || marked.contains($0.lowercased()) }
+        // A CamelCase word that is the project's or a target's name is the
+        // product being talked about unless the writer marked it as code.
+        let products = Self.productNames(projectRoot: projectRoot, paths: ranked.index.files.map(\.relativePath))
+        let code = written.filter { word in
+            let key = word.lowercased()
+            if names.explicit.contains(key) { return true }
+            if !word.contains("_"), products.contains(key) { return false }
+            return TextTokens.subwords(of: word).count > 1 || marked.contains(key)
+        }
         let codeKeys = Set(code.map { $0.lowercased() })
+        // A file with no extension is named by its whole name as written
+        // (`Makefile`, `Dockerfile`); an all-lowercase one (`configure`) is
+        // an ordinary word unless marked as code, which `codeKeys` covers.
+        let bareNames = written.filter { $0.contains(where: \.isUppercase) }
+        func isWrittenName(_ path: String) -> Bool {
+            let name = path.split(separator: "/").last.map(String.init) ?? path
+            return codeKeys.contains(PathResolution.stem(of: path).lowercased()) || (!name.contains(".") && bareNames.contains(name))
+        }
 
-        // The ranking already marks every file that could pass; the gate
-        // below checks each against the index instead of trusting the label.
+        // The ranking already marks most files that could pass; a one-word
+        // stem in backticks (`optimizer`) and a file with no extension it does
+        // not. The gate below checks each against the index instead of
+        // trusting the label.
         func isRequested(_ file: ScoredFile) -> Bool { file.reasons.contains { $0.hasPrefix("requested file ") } }
         let candidates = Array(ranked.selection.included.filter { file in
-            isRequested(file) || file.reasons.contains { $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }
+            isRequested(file) || isWrittenName(file.path)
+                || file.reasons.contains { $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }
         }.prefix(64))
         guard !candidates.isEmpty else { return nil }
         let symbolsByPath = (try? ranked.index.store.symbols(forPaths: candidates.map(\.path))) ?? [:]
@@ -199,7 +225,7 @@ public struct ContextService: Sendable {
         for file in candidates {
             if isRequested(file) {
                 fileNamed["/" + (file.path.split(separator: "/").last.map { $0.lowercased() } ?? ""), default: []].append(file.path)
-            } else if codeKeys.contains(PathResolution.stem(of: file.path).lowercased()) {
+            } else if isWrittenName(file.path) {
                 fileNamed[PathResolution.stem(of: file.path).lowercased(), default: []].append(file.path)
             }
             for symbol in symbolsByPath[file.path] ?? [] where codeKeys.contains(symbol.name.lowercased()) {
@@ -225,11 +251,11 @@ public struct ContextService: Sendable {
         let passed = candidates.filter { named.contains($0.path) || namedSymbols[$0.path] != nil }
         let others = passed.filter { !named.contains($0.path) }
         let ordered = passed.filter { named.contains($0.path) } + others.filter { !isTest($0) } + others.filter(isTest)
-        let allPaths = ordered.map(\.path)
         // Drop files already injected on the previous prompt, then cap — so a
         // long session doesn't re-inject the same files every turn.
         let shown = ordered.filter { !excluding.contains($0.path) }.prefix(maxFiles)
         guard !shown.isEmpty else { return nil }   // nothing passed, or nothing new since last time
+        let shownPaths = shown.map(\.path)
 
         var out = "[ContextOS] 요청에 나온 이름이 있는 파일:\n"
         for file in shown {
@@ -248,7 +274,25 @@ public struct ContextService: Sendable {
            let snippet = Self.namedSnippet(first, query: query, symbols: symbolsByPath[first.path] ?? [], projectRoot: projectRoot) {
             out += snippet
         }
-        return (allPaths, out)
+        return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out)
+    }
+
+    /// Folders whose children are a project's targets or packages.
+    private static let targetContainers: Set<String> = ["sources", "source", "src", "tests", "packages", "apps", "cmd", "crates", "lib"]
+
+    /// Lowercased names a prompt may use for the product itself: the root
+    /// folder, the top-level folders, and the folders directly under a source
+    /// container (`Sources/ContextOSCore`, `packages/web`). From indexed
+    /// paths only; nothing is read.
+    static func productNames(projectRoot: URL, paths: [String]) -> Set<String> {
+        var names: Set<String> = [projectRoot.standardizedFileURL.lastPathComponent.lowercased()]
+        for path in paths {
+            let parts = path.split(separator: "/", maxSplits: 2)
+            guard parts.count > 1 else { continue }
+            names.insert(parts[0].lowercased())
+            if parts.count > 2, targetContainers.contains(parts[0].lowercased()) { names.insert(parts[1].lowercased()) }
+        }
+        return names
     }
 
     /// Lines of a named function shown in the hint, at most.
