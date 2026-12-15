@@ -37,6 +37,32 @@ OWNED_BACKUP = re.compile(r'ContextOS\.previous-[0-9TZ]+-[a-f0-9]{8}\.app')
 STOP = False
 
 
+def unapproved_branch(root=None):
+    """The checked-out branch when it must not be built, else None.
+
+    The service builds, signs and installs whatever the checkout holds, and
+    runs its `scripts/`. A pull request or an unfamiliar branch checked out
+    here (`gh pr checkout`) would run as the user and be signed with the
+    developer certificate, so only `main` (or CONTEXTOS_DEV_UPDATE_BRANCHES,
+    comma separated) is built; every other state is skipped and logged.
+    A folder that is not a Git checkout is not judged.
+    """
+    root = ROOT if root is None else root
+    allowed = {name.strip() for name in os.environ.get('CONTEXTOS_DEV_UPDATE_BRANCHES', 'main').split(',') if name.strip()}
+    try:
+        result = subprocess.run(['/usr/bin/git', '-C', str(root), '-c', 'core.fsmonitor=false',
+                                 'symbolic-ref', '--short', '-q', 'HEAD'],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 128:
+        return None
+    branch = result.stdout.strip()
+    if result.returncode != 0 or not branch:
+        return '(detached HEAD)'
+    return None if branch in allowed else branch
+
+
 def log(message):
     print(datetime.datetime.now().astimezone().isoformat(timespec='seconds'), message, flush=True)
 
@@ -433,10 +459,17 @@ def run(app, folder, once=False, debounce=2.0, watcher=None):
                                         or installed_build != state.get('build'))
                         if needs_update and fingerprint != attempted:
                             attempted = fingerprint
-                            scan_due = True  # the build took a while; look again afterwards
-                            deployed = update(app, folder, state, current, fingerprint)
-                            if once and not deployed:
-                                raise RuntimeError('Sources changed during the build; retry once or use run')
+                            branch = unapproved_branch()
+                            if branch is not None:
+                                log('Not building: this checkout is on ' + branch + ', not main. '
+                                    'Only main is built, signed and installed (CONTEXTOS_DEV_UPDATE_BRANCHES overrides).')
+                                if once:
+                                    raise RuntimeError('This checkout is on ' + branch + ', not main')
+                            else:
+                                scan_due = True  # the build took a while; look again afterwards
+                                deployed = update(app, folder, state, current, fingerprint)
+                                if once and not deployed:
+                                    raise RuntimeError('Sources changed during the build; retry once or use run')
                         elif not needs_update and state.get('error') is not None:
                             # Reverting a failed edit can restore the already installed
                             # source without a rebuild. Its old error is no longer active.

@@ -50,7 +50,7 @@ python3 scripts/smoke_mcp_hot_reload.py --binary .build/release/contextos-mcp
 
 MCP 자동 교체 회귀 검사는 임시 실행 파일·표준 입출력 연결만 사용하며 실제 앱 설치나 키체인 변경을 하지 않습니다.
 
-이 서비스는 감시하는 체크아웃의 `scripts/`와 `Sources/`를 검증 없이 빌드·실행하고 개발 인증서로 서명해 설치합니다. **다른 사람의 PR이나 낯선 브랜치(`gh pr checkout` 등)를 이 체크아웃에 받지 마세요.** 그런 코드는 별도 worktree나 다른 폴더에서 열어 보고, 이 체크아웃은 직접 쓴 `main`만 둡니다.
+이 서비스는 감시하는 체크아웃의 `scripts/`와 `Sources/`를 빌드·실행하고 개발 인증서로 서명해 설치합니다. 그래서 체크아웃이 `main` 브랜치일 때만 빌드합니다. 다른 브랜치나 detached HEAD(`gh pr checkout` 등)에서는 "Not building"을 `watcher.log`에 남기고 아무것도 설치하지 않습니다. 다른 사람의 PR은 별도 worktree나 다른 폴더에서 열어 보세요. 특정 브랜치를 일부러 쓰려면 서비스 환경에 `CONTEXTOS_DEV_UPDATE_BRANCHES=main,다른브랜치`를 주고 `disable` 후 `enable`합니다. `main`에 들어온 코드는 믿는 것으로 봅니다.
 
 복구 시 `install_app.py --restore`도 `codesign --verify --deep --strict`를 통과해야 설치합니다.
 

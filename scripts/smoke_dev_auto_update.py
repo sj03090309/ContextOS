@@ -28,8 +28,12 @@ class DevAutoUpdateTests(unittest.TestCase):
         updater.STOP = False
         self.log = mock.patch.object(updater, 'log')
         self.log.start()
+        # Fixture folders are not Git checkouts; the branch rule has its own tests.
+        self.branch = mock.patch.object(updater, 'unapproved_branch', return_value=None)
+        self.branch.start()
 
     def tearDown(self):
+        self.branch.stop()
         self.log.stop()
         updater.STOP = False
         self.temporary.cleanup()
@@ -119,6 +123,33 @@ class DevAutoUpdateTests(unittest.TestCase):
             updater.run(self.app, self.folder, debounce=1.0)
         self.assertEqual(captures, [saves[-1]])
         self.assertGreaterEqual(clock[0], 2.0)
+
+    def test_only_main_is_built(self):
+        self.branch.stop()
+        self.addCleanup(self.branch.start)
+        def git(*args):
+            subprocess.run(['/usr/bin/git', '-C', str(self.root), *args], check=True, capture_output=True)
+        self.assertIsNone(updater.unapproved_branch(self.root))  # not a Git checkout: not judged
+        git('init', '-q', '-b', 'main')
+        git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init')
+        self.assertIsNone(updater.unapproved_branch(self.root))
+        git('checkout', '-q', '-b', 'pr-123')
+        self.assertEqual(updater.unapproved_branch(self.root), 'pr-123')
+        with mock.patch.dict(os.environ, {'CONTEXTOS_DEV_UPDATE_BRANCHES': 'main, pr-123'}):
+            self.assertIsNone(updater.unapproved_branch(self.root))
+        git('checkout', '-q', '--detach')
+        self.assertEqual(updater.unapproved_branch(self.root), '(detached HEAD)')
+
+    def test_other_branch_is_never_built(self):
+        updater.write_state(self.folder, {'fingerprint': 'old', 'build': '10', 'target': str(self.app)})
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'digest', return_value='new'), \
+                mock.patch.object(updater, 'unapproved_branch', return_value='pr-123'), \
+                mock.patch.object(updater, 'update') as update:
+            with self.assertRaises(RuntimeError):
+                updater.run(self.app, self.folder, once=True)
+        update.assert_not_called()
 
     def test_matching_deployed_fingerprint_does_not_rebuild_on_start(self):
         updater.write_state(self.folder, {'fingerprint': 'same', 'build': '10', 'target': str(self.app)})
