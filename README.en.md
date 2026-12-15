@@ -12,6 +12,7 @@
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#what-we-measured">What we measured</a> ·
+  <a href="#security">Security</a> ·
   <a href="docs/STATUS.md">Status (Korean)</a> ·
   <a href="README.md">한국어</a>
 </p>
@@ -30,7 +31,7 @@ Whether this actually reduces tokens has not been confirmed by measurement yet. 
 - **The agent's first search, done ahead.** A Claude Code hook, run on every prompt, looks up code-style names (`snake_case`, `camelCase`) and backticked or quoted text from your prompt in the indexed files and adds the hits like `grep -rn` output. When the prompt names a file or function exactly, it also points to it and adds the function body. Otherwise it adds nothing.
 - **Counts for your model.** It records the model Claude Code reports to its hooks, so token budgets use an estimate scaled for that model even when the call names no model.
 - **Preview before changing settings.** Connecting Claude Code or Codex shows the exact change first, backs up the original, and can be undone in one step.
-- **No server of its own.** No external AI API or remote server is used for analysis. Selected code goes only to the AI tool you connected, whose own policy applies from there. `.env` and key files are excluded by default, and API-key patterns in delivered code are masked.
+- **No server of its own.** No external AI API or remote server is used for analysis. Selected code goes only to the AI tool you connected, whose own policy applies from there. `.env` and key files are excluded by default, and API-key patterns in delivered code are masked. Folders outside the project are not read ([Security](#security)).
 
 ## How it works
 
@@ -133,7 +134,23 @@ Full list with evidence: [status](docs/STATUS.md) (Korean).
 | `ContextOSApp` | SwiftUI menu bar app and dashboard |
 | `NativeWidgets` | WidgetKit widgets |
 
-About 26k lines of Swift and 15k lines of tests. The only external dependency is Apple's `swift-argument-parser`; everything else is macOS system frameworks and SQLite.
+About 27k lines of Swift and 16k lines of tests. The only external dependency is Apple's `swift-argument-parser`; everything else is macOS system frameworks and SQLite.
+
+## Security
+
+The design assumes that a repository you open and the arguments an AI tool sends cannot be trusted. All areas were reviewed on 2026-12-15 and the following was fixed.
+
+| Risk | How it is blocked |
+|---|---|
+| The AI reads code outside the working folder through `path` | An explicit `path` must be inside the folder the server started in (or `CONTEXTOS_ALLOWED_ROOTS`) |
+| The server starts in `/` or the home folder and walks the whole disk | The disk root, home, system folders, `~/Library`, `~/.claude` and similar can never be a project root |
+| A cloned repository's `.git/config` makes git run a program | No git commands run in a repository that sets filters, textconv, `gpg.program` and the like |
+| Links inside a repository overwrite or expose files | Files are opened with `O_NOFOLLOW` and only regular files are read; hook state files never follow links |
+| Secrets reach the AI | `.env`, keys, `.kube`, `.docker`, `terraform.tfstate` and more are excluded; key and JWT patterns are masked |
+| A memory file hides instructions (invisible characters and so on) | Checked when saved and again when delivered; a note that fails is not delivered |
+| A tampered log or database, or one huge log, crashes the app or eats memory | NULL and negative values are handled; entry counts and file sizes are capped |
+
+What is not covered (a malicious program running as the same user, plain passwords in code, the development auto-update) is in the [security doc](docs/SECURITY.md) (Korean).
 
 ## Development
 
@@ -149,7 +166,7 @@ python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
 
 - [Status](docs/STATUS.md) · what works, limits, values measured in real sessions
 - [Usage](docs/USAGE.md) · features in detail, MCP tools, CLI, build and checks
-- [Install](docs/INSTALL.md) · [Privacy](docs/PRIVACY.md) · [Per-model token counting](docs/MODEL_CONTEXT.md) · [Performance](docs/PERFORMANCE.md)
+- [Security](docs/SECURITY.md) · [Install](docs/INSTALL.md) · [Privacy](docs/PRIVACY.md) · [Per-model token counting](docs/MODEL_CONTEXT.md) · [Performance](docs/PERFORMANCE.md)
 
 ## License
 

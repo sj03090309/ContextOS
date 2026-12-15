@@ -12,6 +12,7 @@
   <a href="#설치">설치</a> ·
   <a href="#동작-원리">동작 원리</a> ·
   <a href="#측정해-본-것">측정해 본 것</a> ·
+  <a href="#보안">보안</a> ·
   <a href="docs/STATUS.md">현재 상태</a> ·
   <a href="README.en.md">English</a>
 </p>
@@ -28,7 +29,7 @@ AI 코딩 도구는 필요한 코드를 찾으려고 파일을 통째로 읽거�
 - **AI가 처음 할 검색을 미리.** 요청을 보낼 때마다 실행되는 Claude Code 훅이, 요청에 코드식 이름(`snake_case`·`camelCase`)이나 백틱·따옴표 안 문구가 있으면 색인된 파일에서 같은 글자를 찾아 `grep -rn` 결과처럼 붙입니다. 요청에 파일·함수 이름이 정확히 나오면 그 위치와 함수 본문도 붙입니다. 그런 것이 없으면 아무것도 붙이지 않습니다.
 - **모델에 맞춰 셉니다.** Claude Code가 훅에 알려 주는 현재 모델을 기록해 두고, 모델을 따로 넘기지 않아도 그 모델에 맞춘 추정 배율로 토큰 예산을 셉니다.
 - **설정은 미리 보고 바꿉니다.** Claude Code·Codex 연결은 바뀔 내용을 먼저 보여 주고, 적용 전에 백업을 남기며, 한 번에 되돌릴 수 있습니다.
-- **자체 서버가 없습니다.** 분석과 집계에 외부 AI API나 원격 서버를 쓰지 않습니다. 고른 코드는 연결한 AI 도구에만 건네고, 그 뒤는 그 도구의 정책을 따릅니다. `.env`·키 파일은 기본으로 읽지 않고, 전달하는 코드 속 API 키 형식은 가립니다.
+- **자체 서버가 없습니다.** 분석과 집계에 외부 AI API나 원격 서버를 쓰지 않습니다. 고른 코드는 연결한 AI 도구에만 건네고, 그 뒤는 그 도구의 정책을 따릅니다. `.env`·키 파일은 기본으로 읽지 않고, 전달하는 코드 속 API 키 형식은 가립니다. 프로젝트 밖 폴더는 읽지 않습니다([보안](#보안)).
 
 ## 동작 원리
 
@@ -131,7 +132,23 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 | `ContextOSApp` | SwiftUI 메뉴 막대 앱과 대시보드 |
 | `NativeWidgets` | WidgetKit 위젯 |
 
-Swift 약 2만 6천 줄, 테스트 약 1만 5천 줄입니다. 외부 의존성은 Apple의 `swift-argument-parser` 하나이고 나머지는 macOS 시스템 프레임워크와 SQLite입니다.
+Swift 약 2만 7천 줄, 테스트 약 1만 6천 줄입니다. 외부 의존성은 Apple의 `swift-argument-parser` 하나이고 나머지는 macOS 시스템 프레임워크와 SQLite입니다.
+
+## 보안
+
+열어 본 저장소와 AI 도구가 보내는 인자를 믿지 않는 것을 전제로 만들었습니다. 2026-12-15에 전 영역을 점검해 아래를 고쳤습니다.
+
+| 위험 | 막는 방법 |
+|---|---|
+| AI가 `path`로 작업 폴더 밖 코드를 읽음 | 명시한 `path`는 서버를 시작한 폴더 안(또는 `CONTEXTOS_ALLOWED_ROOTS`)만 받음 |
+| 서버가 `/`·홈 폴더에서 시작돼 디스크 전체를 훑음 | 디스크 루트·홈·시스템 폴더·`~/Library`·`~/.claude` 등은 어떤 경로로도 프로젝트 루트가 될 수 없음 |
+| 내려받은 저장소의 `.git/config`가 git으로 프로그램을 실행시킴 | 필터·textconv·`gpg.program` 등이 있으면 그 저장소에 git을 실행하지 않음 |
+| 저장소 안의 링크로 파일을 덮어쓰거나 밖의 파일을 읽음 | 파일은 `O_NOFOLLOW`로 열고 일반 파일만 읽음. 훅 상태 파일도 링크를 따라가지 않음 |
+| 비밀값이 AI에게 전달됨 | `.env`·키·`.kube`·`.docker`·`terraform.tfstate` 등 제외, 키·JWT 형식은 가림 |
+| 기억 파일에 숨은 지시(보이지 않는 문자 등)가 들어 있음 | 저장할 때와 전달할 때 모두 검사해 걸리면 전달하지 않음 |
+| 변조된 로그·DB·큰 로그 한 개로 앱이 죽거나 메모리를 다 씀 | NULL·음수 값에 안전하게 처리, 항목 수·파일 크기 상한 |
+
+막지 못하는 것(같은 사용자 권한의 악성 프로그램, 코드 속 일반 비밀번호, 개발용 자동 업데이트 등)도 [보안 문서](docs/SECURITY.md)에 적었습니다.
 
 ## 개발
 
@@ -149,7 +166,7 @@ python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
 
 - [현재 상태](docs/STATUS.md) · 되는 것, 제한, 실제 세션에서 잰 값
 - [사용 안내](docs/USAGE.md) · 기능 자세히, MCP 도구, CLI, 빌드·검증
-- [설치](docs/INSTALL.md) · [개인정보](docs/PRIVACY.md) · [모델별 토큰 계산](docs/MODEL_CONTEXT.md) · [성능](docs/PERFORMANCE.md)
+- [보안](docs/SECURITY.md) · [설치](docs/INSTALL.md) · [개인정보](docs/PRIVACY.md) · [모델별 토큰 계산](docs/MODEL_CONTEXT.md) · [성능](docs/PERFORMANCE.md)
 
 ## 라이선스
 
