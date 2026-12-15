@@ -27,7 +27,7 @@ To find the code they need, AI coding agents often read whole files or search se
 Whether this actually reduces tokens has not been confirmed by measurement yet. See [What we measured](#what-we-measured).
 
 - **Only the code that matters.** When the agent calls the MCP (the standard way AI tools call external tools) tool `read_optimized`, it picks related files and fits function bodies plus nearby signatures into a token budget. If the budget forces it to drop required code, it marks the result "incomplete" instead of omitting it silently.
-- **Named files, one line each.** A Claude Code hook, run on every prompt, points to up to two files when your prompt names a file or function exactly, and adds the function body for a function. If nothing is named, it adds no file hint.
+- **The agent's first search, done ahead.** A Claude Code hook, run on every prompt, looks up code-style names (`snake_case`, `camelCase`) and backticked or quoted text from your prompt in the indexed files and adds the hits like `grep -rn` output. When the prompt names a file or function exactly, it also points to it and adds the function body. Otherwise it adds nothing.
 - **Counts for your model.** It records the model Claude Code reports to its hooks, so token budgets use an estimate scaled for that model even when the call names no model.
 - **Preview before changing settings.** Connecting Claude Code or Codex shows the exact change first, backs up the original, and can be undone in one step.
 - **No server of its own.** No external AI API or remote server is used for analysis. Selected code goes only to the AI tool you connected, whose own policy applies from there. `.env` and key files are excluded by default, and API-key patterns in delivered code are masked.

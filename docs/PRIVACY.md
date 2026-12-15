@@ -16,7 +16,7 @@ ContextOS는 자체 LLM API, 원격 서버, 계정, 결제, 텔레메트리, 자
 | 위치 | 저장 내용 |
 |---|---|
 | 각 프로젝트 `.contextos/index.sqlite`와 WAL/SHM | 파일 경로·해시·크기·수정시각·심볼·import 인덱스. 일반 소스 본문 전체를 저장하는 구조는 아님 |
-| 각 프로젝트 `.contextos/` | 훅의 세션 중복 제거 상태(이미 보낸 파일·기억 id, 테스트 실행 줄을 보냈다는 표시), 훅이 Claude Code에서 받은 모델 ID·컨텍스트 창 크기(세션별 `.hook-<세션>.model.json`, 이미 `.contextos`가 있는 프로젝트에만), "큰 파일은 목차 먼저"가 목차로 답했다는 표시(`.outline-<해시>`, 내용 없는 파일. 이름은 세션 ID와 파일 경로의 해시) 등 파생 자료. 수정한 지 30일이 지난 `.hook-*.json`·`.outline-*`는 새 세션 상태 파일을 만들 때 지움(한 번에 200개까지) |
+| 각 프로젝트 `.contextos/` | 훅의 세션 중복 제거 상태(이미 보낸 파일·기억 id, 이미 찾은 요청 문구의 해시 — 문구 자체는 남기지 않음, 테스트 실행 줄을 보냈다는 표시), 훅이 Claude Code에서 받은 모델 ID·컨텍스트 창 크기(세션별 `.hook-<세션>.model.json`, 이미 `.contextos`가 있는 프로젝트에만), "큰 파일은 목차 먼저"가 목차로 답했다는 표시(`.outline-<해시>`, 내용 없는 파일. 이름은 세션 ID와 파일 경로의 해시) 등 파생 자료. 수정한 지 30일이 지난 `.hook-*.json`·`.outline-*`는 새 세션 상태 파일을 만들 때 지움(한 번에 200개까지) |
 | 각 프로젝트 `.contextos/memory.md`와 `memory.lock` | 에이전트가 `remember`로 저장한 결정·규칙·교훈 문장, 날짜, 관련 파일의 상대 경로. 평문 Markdown이고 `.contextos/.gitignore`(`*`)로 기본 git 제외 |
 | `~/Library/Application Support/ContextOS/usage.sqlite`와 WAL/SHM | 최적화 요청·프로젝트 경로·추정 토큰·실제 도구 로그의 집계 캐시·부채 스냅샷·도구 호출 일별 횟수 등 |
 | `~/Library/Application Support/ContextOS/outline-first` | "큰 파일은 목차 먼저"를 켰다는 표시(내용 없는 파일). 끄면 지움 |

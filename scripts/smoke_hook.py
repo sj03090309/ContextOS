@@ -77,6 +77,13 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert context(prompt(project, 's2', three)) == HEADER + '- src/c_step.py\n'
     assert prompt(project, 's2', three) == b''
 
+    # (c2) A name written as code: where it appears (the agent's first grep), once per session.
+    searched = context(prompt(project, 's6', '`run_a` 가 값을 그대로 돌려줘요'))
+    assert searched.startswith('[ContextOS] 요청에 나온 이름·문구를 색인된 파일 '), searched
+    assert '`run_a` 1곳:\n  src/a_step.py:1: def run_a(value):\n' in searched, searched
+    assert 'src/a_step.py  ' not in searched, searched   # the name list adds nothing the search shows
+    assert prompt(project, 's6', '`run_a` 가 값을 그대로 돌려줘요') == b''
+
     # (d) A stop event from a subfolder leaves the model in the project; a subagent's does not.
     assert hook('Stop', project / 'backend', 's3', model='claude-opus-5-5') == b''
     assert json.loads((state / '.hook-s3.model.json').read_text()) == {'model': 'claude-opus-5-5'}
@@ -169,5 +176,5 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 
-print('Hook smoke passed: named hint, silent prompt, third file next, model record, outline on/off, '
+print('Hook smoke passed: named hint, silent prompt, third file next, code name search once, model record, outline on/off, '
       'stale state cleanup, test command once; temporary home and projects only.')

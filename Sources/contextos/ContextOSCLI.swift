@@ -207,6 +207,17 @@ struct Hook: ParsableCommand {
         // Only what was shown: a named file left out by the two-file cap is
         // still new on the next prompt.
         if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
+        // The agent's opening grep, run here: where the names and quoted text
+        // the prompt wrote appear. Each literal once per session, kept as a hash.
+        let termsURL = Self.stateURL(root: root, sessionID: sessionID, kind: "terms")
+        let searchedTerms = Self.loadPreviousPaths(termsURL)
+        let search = try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms)
+        if let search { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
+        // The search already lists the files the name gate found; keep only
+        // what it adds (the named function's body), or the list when it
+        // names a file the search did not reach.
+        var fileText = files?.text
+        if let files, let search, Set(files.shownPaths).isSubset(of: search.paths) { fileText = files.snippet }
         // Saved notes the prompt touches, each at most once per session: a
         // note does not change between turns the way relevant files do.
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
@@ -216,8 +227,9 @@ struct Hook: ParsableCommand {
         // the prompt named a file.
         let runner = TestRunnerHint.lineOnce(
             projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"))
-        guard files != nil || notes != nil || runner != nil else { return }
-        let text = [files?.text, runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
+        guard search != nil || fileText != nil || notes != nil || runner != nil else { return }
+        let text = [search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
+                    runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
         let payload: [String: Any] = [
             "hookSpecificOutput": [
@@ -231,7 +243,7 @@ struct Hook: ParsableCommand {
             // so injected hints can be compared with read_optimized calls: a
             // prompt that got only the test command or a note is not one. One
             // short best-effort write: this runs on every prompt.
-            if files != nil {
+            if files != nil || search != nil {
                 UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),
                                           maxWaitMilliseconds: 100)
             }

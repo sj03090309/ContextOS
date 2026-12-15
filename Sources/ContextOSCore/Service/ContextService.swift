@@ -178,7 +178,7 @@ public struct ContextService: Sendable {
         projectRoot: URL,
         maxFiles: Int = 2,
         excluding: Set<String> = []
-    ) throws -> (shownPaths: [String], sentPaths: [String], text: String)? {
+    ) throws -> (shownPaths: [String], sentPaths: [String], text: String, snippet: String?)? {
         let text = TextTokens.withoutFileReferences(query)
         let names = ContextOptimizer.codeIdentifiers(in: text)
         let marked = names.single.subtracting(names.weak)
@@ -278,11 +278,11 @@ public struct ContextService: Sendable {
             let lines = (gate + extra).prefix(3).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
             out += "- \(file.path)\(lines.isEmpty ? "" : "  " + lines)\n"
         }
-        if let first = shown.first,
-           let snippet = Self.namedSnippet(first, query: query, symbols: symbolsByPath[first.path] ?? [], projectRoot: projectRoot) {
-            out += snippet
+        let snippet = shown.first.flatMap {
+            Self.namedSnippet($0, query: query, symbols: symbolsByPath[$0.path] ?? [], projectRoot: projectRoot)
         }
-        return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out)
+        out += snippet ?? ""
+        return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out, snippet)
     }
 
     /// False only when `promptContext`'s gate cannot pass any file for this
