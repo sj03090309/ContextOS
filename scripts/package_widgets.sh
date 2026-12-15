@@ -22,15 +22,16 @@ if [ "$REVIEW" -eq 1 ]; then ID="com.contextos.review"; SCHEME="contextos-review
 mkdir -p "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
 STAGE="$(mktemp -d "$OUTPUT/.widget-package-XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+CACHE="$(mktemp -d)"
+trap 'rm -rf "$STAGE" "$CACHE"' EXIT
 ARGS=(--output "$STAGE/base")
 [ -z "$BUILD_NUMBER" ] || ARGS+=(--build-number "$BUILD_NUMBER")
 [ -z "$BIN_DIR" ] || ARGS+=(--binary-dir "$BIN_DIR")
 bash scripts/package_app.sh "${ARGS[@]}"
 xcodebuild -project NativeWidgets/ContextOSWidgets.xcodeproj -target ContextOSWidgets \
     -configuration Release SYMROOT="$PWD/.build/widgets" OBJROOT="$PWD/.build/widget-intermediates" \
-    MODULE_CACHE_DIR="${TMPDIR:-/tmp}/contextos-widget-modules" \
-    SHARED_PRECOMPS_DIR="${TMPDIR:-/tmp}/contextos-widget-precomps" \
+    MODULE_CACHE_DIR="$CACHE/modules" \
+    SHARED_PRECOMPS_DIR="$CACHE/precomps" \
     PRODUCT_BUNDLE_IDENTIFIER="$ID.widgets" CONTEXTOS_URL_SCHEME="$SCHEME" \
     CODE_SIGNING_ALLOWED=NO build
 APP="$STAGE/$NAME.app"

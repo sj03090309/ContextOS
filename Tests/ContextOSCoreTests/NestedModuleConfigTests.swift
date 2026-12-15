@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import ContextOSCore
 
-/// Monorepos keep a tsconfig or go.mod per package. On this Mac, aiteam's
-/// packages extend `tsconfig.base.json`, which alone declares the
-/// `@aiteam/shared` alias (24 imports), and 영원톤 keeps every go.mod in a
+/// Monorepos keep a tsconfig or go.mod per package. In a typical TypeScript
+/// monorepo, the packages extend `tsconfig.base.json`, which alone declares the
+/// `@example/shared` alias, and a Go repository may keep every go.mod in a
 /// subdirectory. A file follows the nearest config above it.
 @Suite("Nested module configurations")
 struct NestedModuleConfigTests {
