@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Workflow actions are pinned to commit SHAs; Dependabot keeps the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: swift
+    directory: /
+    schedule:
+      interval: monthly

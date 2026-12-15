@@ -60,4 +60,4 @@ python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
 
 ## 문제를 발견했다면
 
-공개 이슈에 재현용 파일, 키, 개인 경로를 올리지 마세요. 현재 별도의 비공개 신고 창구는 없습니다. 저장소 소유자에게 GitHub로 연락해 영향 범위만 먼저 알려 주세요.
+공개 이슈에 재현용 파일, 키, 개인 경로를 올리지 마세요. 저장소의 **Security → Report a vulnerability**(GitHub 비공개 취약점 신고)로 알려 주세요. 저장소에는 비밀값 검사(secret scanning)와 푸시 보호, Dependabot 보안 업데이트가 켜져 있습니다.
