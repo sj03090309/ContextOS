@@ -31,8 +31,9 @@ python3 scripts/dev_auto_update.py disable
 이전 앱으로 되돌릴 때는 zip을 풀어 `install_app.py --restore`로 설치합니다. 앱을 먼저 종료해야 하고, 복원 뒤 `/Applications`에 생기는 `ContextOS.previous-*.app`은 직접 지웁니다.
 
 ```sh
-ditto -x -k "$HOME/Library/Application Support/ContextOS/DevAutoUpdate/<키>/previous/<이름>.zip" /tmp/contextos-restore
-python3 scripts/install_app.py /tmp/contextos-restore/<이름>.app --restore --to /Applications/ContextOS.app
+RESTORE="$(mktemp -d)"   # 다른 사용자가 미리 만들어 둘 수 없는 새 폴더
+ditto -x -k "$HOME/Library/Application Support/ContextOS/DevAutoUpdate/<키>/previous/<이름>.zip" "$RESTORE"
+python3 scripts/install_app.py "$RESTORE/<이름>.app" --restore --to /Applications/ContextOS.app
 ```
 
 `status`는 활성화 상태, 최근 설치 빌드, 오류와 로그 경로를 보여 줍니다. `watcher.log`는 감시·설치 결과, `build.log`는 마지막 시도의 상세 빌드 기록입니다. 소스가 바뀌지 않으면 재빌드하지 않습니다. `disable`은 자동 감시와 로그인 시작을 해제하며 설치 앱·설정·백업을 보존합니다. 설치가 진행 중이면 정상 종료·복구를 마칠 시간을 둡니다.
@@ -48,5 +49,9 @@ python3 scripts/smoke_mcp_hot_reload.py --binary .build/release/contextos-mcp
 ```
 
 MCP 자동 교체 회귀 검사는 임시 실행 파일·표준 입출력 연결만 사용하며 실제 앱 설치나 키체인 변경을 하지 않습니다.
+
+이 서비스는 감시하는 체크아웃의 `scripts/`와 `Sources/`를 검증 없이 빌드·실행하고 개발 인증서로 서명해 설치합니다. **다른 사람의 PR이나 낯선 브랜치(`gh pr checkout` 등)를 이 체크아웃에 받지 마세요.** 그런 코드는 별도 worktree나 다른 폴더에서 열어 보고, 이 체크아웃은 직접 쓴 `main`만 둡니다.
+
+복구 시 `install_app.py --restore`도 `codesign --verify --deep --strict`를 통과해야 설치합니다.
 
 기존 `package_app.sh`와 `install_app.sh`의 수동 동작은 유지합니다. 패키징 명령만 실행하면 앱을 설치하거나 종료하지 않습니다.

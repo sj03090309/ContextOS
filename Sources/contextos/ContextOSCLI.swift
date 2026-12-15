@@ -1,6 +1,7 @@
 import ArgumentParser
 import ContextOSCore
 import Foundation
+import Darwin
 
 @main
 struct ContextOS: ParsableCommand {
@@ -313,14 +314,27 @@ struct Hook: ParsableCommand {
     }
 
     private static func savePreviousPaths(_ url: URL, _ paths: [String]) {
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let isNew = !FileManager.default.fileExists(atPath: url.path)
-        if let data = try? JSONSerialization.data(withJSONObject: paths) {
-            try? data.write(to: url)
+        let directory = url.deletingLastPathComponent()
+        // `.contextos` must be a real folder and the state file a regular file
+        // or absent: a link planted by a cloned repository must not redirect
+        // this write (`Data.write` follows links) to another folder or file.
+        var info = stat()
+        if lstat(directory.path, &info) == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFDIR else { return }
+        } else if (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) == nil {
+            return
         }
+        var existing = stat()
+        let isNew = lstat(url.path, &existing) != 0
+        if !isNew, (existing.st_mode & S_IFMT) != S_IFREG { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: paths) else { return }
+        let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return }
+        defer { Darwin.close(descriptor) }
+        let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
+        guard written == data.count else { return }
         // A session's first state file, not every prompt.
-        if isNew { HookStateFiles.removeStale(in: url.deletingLastPathComponent()) }
+        if isNew { HookStateFiles.removeStale(in: directory) }
     }
     #endif
 }

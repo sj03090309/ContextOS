@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -47,9 +48,11 @@ def main():
         staged=stage/'ContextOS.app'
         subprocess.run(['/usr/bin/ditto',str(source),str(staged)],check=True)
         identity(staged)
+        # A restore is checked for an intact signature too: the bundle usually
+        # comes out of an archive extracted into a folder others may write to.
+        subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(staged)],check=True)
         if not args.restore:
-            subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(staged)],check=True)
-            subprocess.run(['python3',str(pathlib.Path(__file__).with_name('verify_bundle.py')),str(staged)],check=True)
+            subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('verify_bundle.py')),str(staged)],check=True)
         if target.exists():
             stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
             backup=target.with_name('ContextOS.previous-'+stamp+'-'+uuid.uuid4().hex[:8]+'.app')

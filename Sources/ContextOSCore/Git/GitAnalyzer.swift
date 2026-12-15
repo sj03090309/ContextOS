@@ -25,7 +25,8 @@ public enum GitRunner {
         return URL(fileURLWithPath: "/usr/bin/git")
     }()
 
-    /// Run `git <args>` in `root`, returning stdout, or nil on failure.
+    /// Run `git <args>` in `root`, returning stdout, or nil on failure, or when
+    /// the repository's own configuration could make git run a program.
     public static func run(_ args: [String], in root: URL) -> String? {
         run(args, in: root, timeout: 10)
     }
@@ -33,13 +34,97 @@ public enum GitRunner {
     /// Repository metadata is optional; a stalled filesystem/config read must
     /// not hold a context request or dashboard refresh indefinitely.
     static func run(_ args: [String], in root: URL, timeout: TimeInterval) -> String? {
+        guard repositoryConfigurationIsSafe(root, timeout: timeout) else { return nil }
+        return execute(args, in: root, timeout: timeout)
+    }
+
+    // MARK: - Repository-controlled configuration
+
+    /// Settings that make git start another program when it reads status, a
+    /// diff, blame or a log: clean/smudge/process filters, textconv and
+    /// external diff drivers, merge drivers, signature programs, pager and
+    /// transport commands. A repository that arrives from elsewhere (a clone,
+    /// an archive, an agent's scratch checkout) can set any of them in its own
+    /// `.git/config`, and ContextOS runs git outside the agent's sandbox.
+    /// Only repository and worktree scopes are checked: the user's own global
+    /// configuration may legitimately name such programs.
+    static func unsafeConfigKeys(in listing: String) -> [String] {
+        // `config --list --show-scope -z` writes "<scope>\0<key>\n<value>\0":
+        // the scope is its own NUL-terminated field, the value follows the key
+        // after a newline (a bare flag has no newline).
+        let fields = listing.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        var found: [String] = []
+        var index = 0
+        while index + 1 < fields.count {
+            let scope = fields[index], entry = fields[index + 1]
+            index += 2
+            guard ["local", "worktree", "command"].contains(scope) else { continue }
+            let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0]).lowercased()
+            let value = parts.count > 1 ? String(parts[1]) : ""
+            guard runsProgram(key: key), !isStandardLFS(key: key, value: value) else { continue }
+            found.append(key)
+        }
+        return found
+    }
+
+    private static func runsProgram(key: String) -> Bool {
+        let parts = key.split(separator: ".").map(String.init)
+        guard let section = parts.first, let name = parts.last else { return false }
+        switch section {
+        case "filter": return ["clean", "smudge", "process"].contains(name)
+        case "diff": return key == "diff.external" || ["textconv", "command"].contains(name)
+        case "merge": return name == "driver"
+        case "gpg": return name == "program" || name == "defaultkeycommand"
+        case "core": return ["pager", "sshcommand", "gitproxy", "editor", "askpass"].contains(name)
+        case "remote": return ["vcs", "uploadpack", "receivepack", "proxy"].contains(name)
+        case "credential": return name == "helper"
+        case "alias", "pager": return true
+        default: return false
+        }
+    }
+
+    /// `git lfs install --local` writes plain git-lfs commands; anything with
+    /// extra shell syntax is not that.
+    private static func isStandardLFS(key: String, value: String) -> Bool {
+        guard key.hasPrefix("filter.lfs.") else { return false }
+        return value.range(of: #"^git-lfs (clean|smudge|filter-process)( --skip)?( -- %f)?$"#, options: .regularExpression) != nil
+    }
+
+    private static let configCache = NSLock()
+    nonisolated(unsafe) private static var configVerdicts: [String: (safe: Bool, at: Date)] = [:]
+
+    /// True when `root` has no repository-controlled program setting (or is not a
+    /// repository at all: the real command then fails by itself). One cheap
+    /// `git config` per repository every few seconds.
+    static func repositoryConfigurationIsSafe(_ root: URL, timeout: TimeInterval = 5, cached: Bool = true) -> Bool {
+        let key = root.standardizedFileURL.path
+        configCache.lock()
+        if cached, let known = configVerdicts[key], Date().timeIntervalSince(known.at) < 5 {
+            configCache.unlock()
+            return known.safe
+        }
+        configCache.unlock()
+        // `--includes` follows include.path so an included file cannot hide a key.
+        let listing = execute(["config", "--list", "--show-scope", "--includes", "-z"], in: root, timeout: min(timeout, 5))
+        let safe = listing.map { unsafeConfigKeys(in: $0).isEmpty } ?? true
+        configCache.lock()
+        configVerdicts[key] = (safe, Date())
+        configCache.unlock()
+        return safe
+    }
+
+    /// The raw git invocation, with no repository check of its own.
+    private static func execute(_ args: [String], in root: URL, timeout: TimeInterval) -> String? {
         let process = Process()
         process.executableURL = executable
         // Metadata reads must not execute a repository's fsmonitor hook or
         // fetch promisor objects through a configured remote helper. Disable
         // optional index refreshes so a background status read stays read-only.
         process.arguments = ["--no-optional-locks", "-c", "core.fsmonitor=false",
-                             "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never"] + args
+                             "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+                             // A signed commit would otherwise run `gpg.program` to verify it.
+                             "-c", "log.showSignature=false"] + args
         process.currentDirectoryURL = root
         // Git-specific launcher state can redirect even an explicit cwd to a
         // different repository/index, or send diagnostics to an arbitrary file.

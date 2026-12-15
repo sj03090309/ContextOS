@@ -20,12 +20,32 @@ import tempfile
 import time
 
 
+_fixtures = None
+
+
+def fixtures_root():
+    """One folder for every fixture project of this run.
+
+    The server only accepts an explicit `path` inside its own working
+    directory or inside CONTEXTOS_ALLOWED_ROOTS, so fixtures must share a
+    root that is not an ancestor of the server's (temporary) home folder.
+    """
+    global _fixtures
+    if _fixtures is None:
+        import atexit
+        _fixtures = os.path.realpath(tempfile.mkdtemp(prefix="contextos-fixtures-"))
+        atexit.register(shutil.rmtree, _fixtures, True)
+        tempfile.tempdir = _fixtures  # later temporary projects land inside it
+    return _fixtures
+
+
 class MCP:
     def __init__(self, binary, cwd=None, environment=None):
         sandbox = shutil.which("sandbox-exec")
         if sandbox is None:
             raise RuntimeError("sandbox-exec is required to isolate usage analytics")
-        self.home = tempfile.TemporaryDirectory(prefix="contextos-mcp-home-")
+        fixtures = fixtures_root()
+        self.home = tempfile.TemporaryDirectory(prefix="contextos-mcp-home-", dir=os.path.dirname(fixtures))
         real_home = pathlib.Path.home()
         blocked = [real_home / name for name in [".claude", ".claude.json", ".codex", ".ssh", ".aws", ".contextos-backups", "Library/Application Support/ContextOS"]]
         profile = '(version 1)(allow default)(deny network*)'
@@ -33,6 +53,7 @@ class MCP:
             profile += '(deny file-read* file-write* (subpath ' + json.dumps(str(path)) + '))'
         child_environment = dict(os.environ)
         child_environment.update(environment or {})
+        child_environment.setdefault("CONTEXTOS_ALLOWED_ROOTS", fixtures)
         child_environment["CFFIXED_USER_HOME"] = self.home.name
         self.process = subprocess.Popen(
             [sandbox, "-p", profile, str(pathlib.Path(binary).resolve())],

@@ -15,6 +15,7 @@ struct ProjectFileAccess {
         defer { free(path) }
         self.root = URL(fileURLWithPath: String(cString: path), isDirectory: true)
         guard !SensitiveFilePolicy.isSensitiveRoot(self.root),
+              !ProjectRootPolicy.isTooBroad(self.root),
               (try? self.root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw CocoaError(.fileReadNoPermission)
         }

@@ -151,7 +151,7 @@ final class MCPServer {
             try RuntimeSupport.require(.projectFiles)
             #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
             let result: [String: Any]
-            var count = ToolCallCount(tool: name, project: projectRoot(from: args).path, client: clientLabel)
+            var count = ToolCallCount(tool: name, project: try projectRoot(from: args).path, client: clientLabel)
             switch name {
             case "index_project":
                 result = toolResult(try toolIndexProject(args))
@@ -162,17 +162,17 @@ final class MCPServer {
             case "project_stats":
                 result = toolResult(try toolProjectStats(args))
             case "get_project_rules":
-                result = toolResult(toolProjectRules(args))
+                result = toolResult(try toolProjectRules(args))
             case "restore_session":
-                result = toolResult(toolRestoreSession(args, count: &count))
+                result = toolResult(try toolRestoreSession(args, count: &count))
             case "remember":
                 let reply = ProjectMemory.remember(text: string(args, "text") ?? "", kind: string(args, "kind"),
                                                    files: string(args, "files"), replaces: string(args, "replaces"),
-                                                   projectRoot: projectRoot(from: args))
+                                                   projectRoot: try projectRoot(from: args))
                 result = toolResult(reply.text, isError: reply.isError)
             case "recall":
                 let reply = ProjectMemory.recall(query: string(args, "query"), limit: integer(args, "limit"),
-                                                 projectRoot: projectRoot(from: args))
+                                                 projectRoot: try projectRoot(from: args))
                 result = toolResult(reply.text, isError: reply.isError)
             default:
                 reply(id: id, result: toolResult("Unknown tool: \(name)", isError: true))
@@ -188,6 +188,8 @@ final class MCPServer {
             #endif
         } catch let error as PlatformSupportError {
             reply(id: id, result: toolResult(error.localizedDescription, isError: true))
+        } catch let error as ToolError {
+            reply(id: id, result: toolResult(error.description, isError: true))
         } catch {
             log("tool request failed")
             reply(id: id, result: toolResult("Unable to process this project request.", isError: true))
@@ -196,7 +198,7 @@ final class MCPServer {
 
     #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
     private func toolIndexProject(_ args: [String: Any]) throws -> String {
-        let root = projectRoot(from: args)
+        let root = try projectRoot(from: args)
         let stats = try service.reindex(projectRoot: root)
         var lines = [
             "Indexed \(root.path)",
@@ -214,7 +216,7 @@ final class MCPServer {
         guard let query = string(args, "query"), !query.isEmpty else { throw ToolError.missing("query") }
         let suppliedReceipt = planOnly ? nil : string(args, "receipt")
         count.receiptSent = suppliedReceipt?.isEmpty == false
-        let root = projectRoot(from: args)
+        let root = try projectRoot(from: args)
         let chosen = SessionModel.choose(argument: string(args, "model"),
                                          environment: ProcessInfo.processInfo.environment["CONTEXTOS_MODEL"],
                                          session: sessionModel(projectRoot: root))
@@ -302,7 +304,7 @@ final class MCPServer {
     }
 
     private func toolProjectStats(_ args: [String: Any]) throws -> String {
-        let root = projectRoot(from: args)
+        let root = try projectRoot(from: args)
         try service.ensureIndexed(projectRoot: root)
         let s = try service.summary(projectRoot: root)
         var out = "Index for \(root.path)\nfiles: \(s.files), symbols: \(s.symbols), imports: \(s.imports)"
@@ -314,8 +316,8 @@ final class MCPServer {
         return out
     }
 
-    private func toolProjectRules(_ args: [String: Any]) -> String {
-        let root = projectRoot(from: args)
+    private func toolProjectRules(_ args: [String: Any]) throws -> String {
+        let root = try projectRoot(from: args)
         guard let rules = service.projectRules(projectRoot: root) else {
             return "No project rule files found (looked for: \(ContextService.ruleFileCandidates.joined(separator: ", "))). "
                  + "Create .contextos/rules.md to add project-specific rules."
@@ -323,8 +325,8 @@ final class MCPServer {
         return rules
     }
 
-    private func toolRestoreSession(_ args: [String: Any], count: inout ToolCallCount) -> String {
-        let root = projectRoot(from: args)
+    private func toolRestoreSession(_ args: [String: Any], count: inout ToolCallCount) throws -> String {
+        let root = try projectRoot(from: args)
         // Best-effort index so the snapshot can report project size; a failure
         // here shouldn't block the git/status half of the summary.
         _ = try? service.ensureIndexed(projectRoot: root)
@@ -338,10 +340,20 @@ final class MCPServer {
 
     // MARK: - Argument helpers
 
-    private func projectRoot(from args: [String: Any]) -> URL {
-        let path = string(args, "path") ?? FileManager.default.currentDirectoryPath
-        let expanded = (path as NSString).expandingTildeInPath
-        return URL(fileURLWithPath: expanded).standardizedFileURL
+    /// The project folder a call works on. An agent-supplied `path` must stay
+    /// inside the folder this server was started in (or `CONTEXTOS_ALLOWED_ROOTS`),
+    /// and no call may use the disk root, the home folder or a system folder.
+    private func projectRoot(from args: [String: Any]) throws -> URL {
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let supplied = string(args, "path")
+        let expanded = supplied ?? cwd.path
+        let root = URL(fileURLWithPath: (expanded as NSString).expandingTildeInPath).standardizedFileURL
+        do {
+            try ProjectRootPolicy.check(requested: root, workingDirectory: cwd, explicit: supplied != nil)
+        } catch let violation as ProjectRootPolicy.Violation {
+            throw ToolError.rejected(violation.localizedDescription)
+        }
+        return root
     }
 
     private func string(_ args: [String: Any], _ key: String) -> String? {
@@ -428,9 +440,11 @@ final class Heartbeat {
 
 enum ToolError: Error, CustomStringConvertible {
     case missing(String)
+    case rejected(String)
     var description: String {
         switch self {
         case .missing(let field): return "Missing required argument: \(field)"
+        case .rejected(let reason): return reason
         }
     }
 }

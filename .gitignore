@@ -4,7 +4,6 @@
 .swift-cache/
 .swiftpm/
 .audit/
-Package.resolved
 
 # ContextOS index output
 .contextos/

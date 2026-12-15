@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from benchmark_context import fixtures_root
 from verify_context_matrix import META_KEY, freeze, missing_bodies, parse_sections, read_response, run
 
 BINARY = None
@@ -15,6 +16,7 @@ BINARY = None
 
 class MatrixTests(unittest.TestCase):
     def setUp(self):
+        fixtures_root()  # the MCP server only reads projects inside this folder
         temp = tempfile.TemporaryDirectory(prefix="contextos-matrix-test-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "fixture"
