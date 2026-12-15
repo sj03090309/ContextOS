@@ -6,8 +6,18 @@ import Foundation
 /// Conventional places are checked first, then a shallow search that skips
 /// dependency and build folders, so a monorepo's `frontend/public/favicon.ico`
 /// is found without walking `node_modules`. Nothing is decoded here: this only
-/// names a file, and the app decides whether it can draw it.
+/// names a file, and the app decides whether it can draw it. A candidate that is
+/// a link, not a regular file, or over `maximumBytes` counts as no logo.
 public enum ProjectLogo {
+
+    /// Largest logo image read. A real icon is a few hundred KB at most.
+    public static let maximumBytes = BoundedFile.maximumImageBytes
+
+    /// The bytes of a logo file `find` named, re-checked as the file is opened
+    /// (no link, regular file, within `maximumBytes`); nil means "no logo".
+    public static func imageData(at url: URL) -> Data? {
+        BoundedFile.data(atPath: url.path, maximumBytes: maximumBytes)
+    }
 
     /// Paths that are a project's logo by convention, best first.
     static let conventional = [
@@ -59,11 +69,15 @@ public enum ProjectLogo {
             let (dir, depth) = queue.removeFirst()
             visited += 1
             guard let entries = try? fm.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles])
             else { continue }
             for entry in entries {
                 let name = entry.lastPathComponent
-                let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                // A link could point anywhere on disk; it is never a project's own logo.
+                if values?.isSymbolicLink == true { continue }
+                let isDirectory = values?.isDirectory ?? false
                 if isDirectory {
                     if name == "AppIcon.appiconset", let largest = largestPNG(in: entry) {
                         consider(largest, rank: 0, depth: depth)
@@ -71,7 +85,7 @@ public enum ProjectLogo {
                               !name.hasSuffix(".app"), !name.hasSuffix(".framework") {
                         queue.append((entry, depth + 1))
                     }
-                } else if let rank = ranked[name] {
+                } else if let rank = ranked[name], isFile(entry) {
                     consider(entry, rank: rank, depth: depth)
                 }
             }
@@ -84,7 +98,7 @@ public enum ProjectLogo {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: iconSet, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files
-            .filter { $0.pathExtension.lowercased() == "png" }
+            .filter { $0.pathExtension.lowercased() == "png" && isFile($0) }
             .max { size($0) < size($1) }
     }
 
@@ -92,8 +106,8 @@ public enum ProjectLogo {
         (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     }
 
+    /// A regular file within the size limit; links, FIFOs and directories are not logos.
     private static func isFile(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        BoundedFile.isUsable(atPath: url.path, maximumBytes: maximumBytes)
     }
 }

@@ -66,13 +66,16 @@ final class LogoStore: ObservableObject {
         guard !searched.contains(key) else { return nil }
         searched.insert(key)
         Task { [weak self] in
-            let found = await Task.detached(priority: .utility) {
-                ProjectLogo.find(in: URL(fileURLWithPath: path))
+            // The bytes are read off the main thread too; only decoding happens here.
+            let found = await Task.detached(priority: .utility) { () -> (url: URL, data: Data)? in
+                guard let url = ProjectLogo.find(in: URL(fileURLWithPath: path)),
+                      let data = ProjectLogo.imageData(at: url) else { return nil }
+                return (url, data)
             }.value
-            guard let self, let found, let image = NSImage(contentsOf: found),
+            guard let self, let found, let image = NSImage(data: found.data),
                   image.isValid, image.size.width > 0 else { return }
             self.cache[key] = Logo(image: Self.thumbnail(image),
-                                   isAppIcon: found.pathExtension.lowercased() == "icns")
+                                   isAppIcon: found.url.pathExtension.lowercased() == "icns")
             self.revision += 1
         }
         return nil

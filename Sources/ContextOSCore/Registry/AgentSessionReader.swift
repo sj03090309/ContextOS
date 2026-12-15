@@ -187,18 +187,25 @@ public enum AgentSessionReader {
     /// Longest JSONL record parsed, the same cap as `ConcurrentUsageReader`.
     /// A longer one is skipped without being buffered whole and reported.
     static let maximumLineBytes = 2 * 1024 * 1024
+    /// Distinct message / request ids remembered per transcript. Far above any
+    /// real session; it only stops a forged or runaway log from growing memory
+    /// and the saved cache without limit.
+    static let maximumKeys = 100_000
 
     /// Return an up-to-date parse of one transcript, doing as little work as the
     /// file's state allows: nothing if it is unchanged, tail-only if it grew.
     static func row(for file: URL, agent: String, cached: SessionCacheRow?,
-                    maximumLineBytes: Int = AgentSessionReader.maximumLineBytes) -> SessionCacheRow? {
-        refreshedRow(for: file, agent: agent, cached: cached, maximumLineBytes: maximumLineBytes)?.row
+                    maximumLineBytes: Int = AgentSessionReader.maximumLineBytes,
+                    maximumKeys: Int = AgentSessionReader.maximumKeys) -> SessionCacheRow? {
+        refreshedRow(for: file, agent: agent, cached: cached, maximumLineBytes: maximumLineBytes,
+                     maximumKeys: maximumKeys)?.row
     }
 
     /// `row(for:)`, also saying whether the cached row was returned as it was:
     /// the file is unchanged and nothing had to be read.
     static func refreshedRow(for file: URL, agent: String, cached: SessionCacheRow?,
-                             maximumLineBytes: Int = AgentSessionReader.maximumLineBytes) -> (row: SessionCacheRow, reused: Bool)? {
+                             maximumLineBytes: Int = AgentSessionReader.maximumLineBytes,
+                             maximumKeys: Int = AgentSessionReader.maximumKeys) -> (row: SessionCacheRow, reused: Bool)? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
         guard let status = FileStatus(path: file.path), status.isRegular,
               status.permissions & 0o444 != 0,
@@ -210,7 +217,8 @@ public enum AgentSessionReader {
         // Rebuild only obsolete derived transcript parses, leaving usage events
         // and the original logs intact. Older Claude caches summed stream copies.
         let cached = cached.flatMap { (row: SessionCacheRow) -> SessionCacheRow? in
-            guard row.agent == agent, row.fileIdentity == identity else { return nil }
+            // A negative size/cursor offset means a damaged cache row: reparse from scratch.
+            guard row.agent == agent, row.fileIdentity == identity, row.size >= 0 else { return nil }
             if agent == "Codex" {
                 guard let accounting = row.codexAccounting, accounting.version == 1 else { return nil }
                 // Reparse an old Double cursor if its integer value was lost.
@@ -234,7 +242,7 @@ public enum AgentSessionReader {
             var row = cached
             row.mtime = mtime
             guard let consumed = accumulate(file, from: cached.size, agent: agent,
-                                            maximumLineBytes: maximumLineBytes, into: &row)
+                                            maximumLineBytes: maximumLineBytes, maximumKeys: maximumKeys, into: &row)
             else { return nil }
             row.size = cached.size + consumed
             return (row, false)
@@ -244,7 +252,8 @@ public enum AgentSessionReader {
         var row = SessionCacheRow(path: file.path, agent: agent, mtime: mtime, size: 0)
         row.fileIdentity = identity
         guard let consumed = accumulate(file, from: 0, agent: agent,
-                                        maximumLineBytes: maximumLineBytes, into: &row) else { return nil }
+                                        maximumLineBytes: maximumLineBytes, maximumKeys: maximumKeys,
+                                        into: &row) else { return nil }
         row.size = consumed
         return (row, false)
     }
@@ -257,10 +266,14 @@ public enum AgentSessionReader {
     ///
     /// - Returns: bytes of complete lines consumed, or nil if unreadable.
     private static func accumulate(_ file: URL, from offset: Int, agent: String, maximumLineBytes: Int,
-                                   into row: inout SessionCacheRow) -> Int? {
+                                   maximumKeys: Int, into row: inout SessionCacheRow) -> Int? {
         switch agent {
-        case "Codex": return accumulateCodex(file, from: offset, maximumLineBytes: maximumLineBytes, into: &row)
-        default: return accumulateClaude(file, from: offset, maximumLineBytes: maximumLineBytes, into: &row)
+        case "Codex":
+            return accumulateCodex(file, from: offset, maximumLineBytes: maximumLineBytes,
+                                   maximumKeys: maximumKeys, into: &row)
+        default:
+            return accumulateClaude(file, from: offset, maximumLineBytes: maximumLineBytes,
+                                    maximumKeys: maximumKeys, into: &row)
         }
     }
 
@@ -291,7 +304,7 @@ public enum AgentSessionReader {
     // MARK: - Claude Code
 
     private static func accumulateClaude(_ file: URL, from offset: Int, maximumLineBytes: Int,
-                                         into row: inout SessionCacheRow) -> Int? {
+                                         maximumKeys: Int, into row: inout SessionCacheRow) -> Int? {
         var acc = row
         var accounting = row.claudeAccounting ?? ClaudeSessionAccounting()
         var ordinal = 0
@@ -331,6 +344,13 @@ public enum AgentSessionReader {
             ordinal += 1
             let previous = accounting.messages[key]
             guard previous == nil || tokens > previous!.tokens else { return }
+            // One transcript must not grow memory and the cache without bound.
+            // Messages already counted stay; only new unique keys are refused, and
+            // the row says so.
+            if previous == nil && accounting.messages.count >= maximumKeys {
+                acc.issues.insert(.recordLimit)
+                return
+            }
             let event = ClaudeSessionAccounting.Message(tokens: tokens,
                 timestamp: previous?.timestamp ?? stamp.flatMap { TimeKeys.epoch(fromISO8601: $0) },
                 project: previous?.project ?? cwd)
@@ -359,7 +379,7 @@ public enum AgentSessionReader {
     // MARK: - Codex
 
     private static func accumulateCodex(_ file: URL, from offset: Int, maximumLineBytes: Int,
-                                        into row: inout SessionCacheRow) -> Int? {
+                                        maximumKeys: Int, into row: inout SessionCacheRow) -> Int? {
         var acc = row
         var cwd = row.lastProject          // set once, by session_meta
         var accounting = row.codexAccounting ?? CodexSessionAccounting()
@@ -395,6 +415,10 @@ public enum AgentSessionReader {
                     acc.projects = [:] // discard cumulative echoes/baselines
                 }
                 guard accounting.requests[id] == nil else { return }
+                if accounting.requests.count >= maximumKeys {
+                    acc.issues.insert(.recordLimit)
+                    return
+                }
                 accounting.requests[id] = .init(tokens: total, timestamp: epoch, project: cwd)
                 acc.add(tokens: total, at: epoch, project: cwd)
             case "event_msg":

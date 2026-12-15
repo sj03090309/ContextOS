@@ -227,7 +227,7 @@ struct CodeDebtView: View {
     private func open(_ item: DebtItem) {
         guard let root = model.selected else { return }
         let url = URL(fileURLWithPath: root).appendingPathComponent(item.path)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard ProjectActionPolicy.isPlainFile(url.path) else { return }
 
         let editor = NSWorkspace.shared.urlForApplication(toOpen: url)
         let name = editor?.deletingPathExtension().lastPathComponent ?? ""

@@ -29,6 +29,8 @@ struct LineReader {
                              onSkippedPrefix: ((UnsafeRawBufferPointer) -> Void)? = nil,
                              _ handler: (UnsafeRawBufferPointer) -> Void) -> BoundedResult? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
+        // A negative offset can only come from a damaged cache; `UInt64(offset)` would trap.
+        guard offset >= 0 else { return nil }
         guard let handle = openRegularFile(file) else { return nil }
         defer { try? handle.close() }
         guard (try? handle.seek(toOffset: UInt64(offset))) != nil else { return nil }
@@ -149,6 +151,7 @@ struct LineReader {
     static func forEachLine(of file: URL, from offset: Int, containingAny needles: [String] = [],
                             _ handler: (UnsafeRawBufferPointer) -> Void) -> Int? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
+        guard offset >= 0 else { return nil }
         guard let handle = openRegularFile(file) else { return nil }
         defer { try? handle.close() }
         if offset > 0 {

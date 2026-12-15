@@ -588,7 +588,7 @@ struct ProjectCard: View {
                 }
             }
             // Quick actions — only for projects that still exist on disk.
-            if privateLabel == nil, FileManager.default.fileExists(atPath: project.path) {
+            if privateLabel == nil, ProjectActionPolicy.isDirectory(project.path) {
                 HStack(spacing: 6) {
                     chip("Finder", "folder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)])
@@ -618,6 +618,8 @@ struct ProjectCard: View {
 
     /// Open Terminal.app at the given directory.
     private static func openTerminal(at path: String) {
+        // Re-checked at click time: the path may have been replaced by a file since it was drawn.
+        guard ProjectActionPolicy.isDirectory(path) else { return }
         let url = URL(fileURLWithPath: path)
         let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
         NSWorkspace.shared.open([url], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())

@@ -358,8 +358,8 @@ public enum CodeDebtReader {
     /// scope — the honest default is to admit we don't know rather than invent
     /// a rule about which directories "look like" tooling.
     static func testableRoots(root: URL) -> [String]? {
-        guard let manifest = try? String(contentsOf: root.appendingPathComponent("Package.swift"),
-                                         encoding: .utf8) else { return nil }
+        guard let manifest = BoundedFile.text(atPath: root.appendingPathComponent("Package.swift").path,
+                                              maximumBytes: BoundedFile.maximumConfigBytes) else { return nil }
         // `.target` and `.macro` produce importable modules. `.executableTarget`,
         // `.testTarget`, `.binaryTarget`, `.systemLibrary` and `.plugin` do not.
         var roots: [String] = []

@@ -167,6 +167,10 @@ public struct SessionCacheRow: Sendable {
         self.projects = projects
     }
 
+    /// Working directories tracked per transcript. A real session touches a
+    /// handful; the cap only bounds a forged log that invents a cwd per line.
+    static let maximumProjects = 5_000
+
     public var tokens: Int { projects.values.reduce(0) { Int(UsageNumbers.add(Int64($0), Int64($1.tokens))) } }
 
     /// Fold `tokens` spent at `timestamp` in `project` into the row.
@@ -184,6 +188,11 @@ public struct SessionCacheRow: Sendable {
                 bucket.days[day] = Int(UsageNumbers.add(Int64(bucket.days[day] ?? 0), Int64(tokens)))
             }
         }
+        // Totals already counted stay exact; only a new directory past the cap is refused.
+        if projects[project] == nil && projects.count >= Self.maximumProjects {
+            issues.insert(.recordLimit)
+            return
+        }
         fold(&projects[project, default: SessionProjectUsage()])
     }
 }
@@ -198,6 +207,8 @@ public struct SessionCacheRow: Sendable {
 public final class UsageStore {
 
     private var db: OpaquePointer?
+    /// Longest query text kept per usage row.
+    static let maximumQueryCharacters = 200
     private static let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// `~/Library/Application Support/ContextOS/usage.sqlite`.
@@ -362,7 +373,9 @@ public final class UsageStore {
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, event.timestamp)
         bindText(stmt, 2, event.project)
-        bindText(stmt, 3, SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(event.query)))
+        // Mask first, then cut, so a secret straddling the limit is never half kept.
+        let storedQuery = SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(event.query))
+        bindText(stmt, 3, String(storedQuery.prefix(Self.maximumQueryCharacters)))
         sqlite3_bind_int64(stmt, 4, Int64(event.selectedTokens))
         sqlite3_bind_int64(stmt, 5, Int64(event.fullTokens))
         sqlite3_bind_int64(stmt, 6, Int64(event.contextScore))
@@ -416,7 +429,7 @@ public final class UsageStore {
         sqlite3_bind_double(stmt, 1, since)
         var out: [String: Int] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out[String(cString: sqlite3_column_text(stmt, 0))] = Int(sqlite3_column_int64(stmt, 1))
+            out[columnText(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
         }
         return out
     }
@@ -434,7 +447,7 @@ public final class UsageStore {
         FROM usage GROUP BY project ORDER BY saved DESC LIMIT 10;
         """, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
-                let project = String(cString: sqlite3_column_text(stmt, 0))
+                let project = columnText(stmt, 0)
                 perProject.append((project, Int(sqlite3_column_int64(stmt, 1)), Int(sqlite3_column_int64(stmt, 2))))
             }
         }
@@ -463,8 +476,8 @@ public final class UsageStore {
         while try checkedRow(stmt) {
             events.append(UsageEvent(
                 timestamp: sqlite3_column_double(stmt, 0),
-                project: String(cString: sqlite3_column_text(stmt, 1)),
-                query: String(cString: sqlite3_column_text(stmt, 2)),
+                project: columnText(stmt, 1),
+                query: columnText(stmt, 2),
                 selectedTokens: Int(sqlite3_column_int64(stmt, 3)),
                 fullTokens: Int(sqlite3_column_int64(stmt, 4)),
                 contextScore: Int(sqlite3_column_int64(stmt, 5)),
@@ -491,15 +504,15 @@ public final class UsageStore {
         defer { sqlite3_finalize(stmt) }
         var out: [String: SessionCacheRow] = [:]
         while try checkedRow(stmt) {
-            let path = String(cString: sqlite3_column_text(stmt, 0))
+            let path = columnText(stmt, 0)
             out[path] = SessionCacheRow(
                 path: path,
-                agent: String(cString: sqlite3_column_text(stmt, 1)),
+                agent: columnText(stmt, 1),
                 mtime: sqlite3_column_double(stmt, 2),
                 size: Int(sqlite3_column_int64(stmt, 3)),
                 cursor: sqlite3_column_double(stmt, 4),
-                lastProject: String(cString: sqlite3_column_text(stmt, 5)),
-                projects: Self.decodeProjects(String(cString: sqlite3_column_text(stmt, 6))))
+                lastProject: columnText(stmt, 5),
+                projects: Self.decodeProjects(columnText(stmt, 6)))
             if let raw = sqlite3_column_text(stmt, 7),
                let cached = try? JSONDecoder().decode(CachedSessionAccounting.self, from: Data(String(cString: raw).utf8)),
                cached.mtime == out[path]?.mtime, cached.size == out[path]?.size {
@@ -602,7 +615,7 @@ public final class UsageStore {
         defer { sqlite3_finalize(stmt) }
         var paths: Set<String> = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            paths.insert(String(cString: sqlite3_column_text(stmt, 0)))
+            paths.insert(columnText(stmt, 0))
         }
         return paths
     }
@@ -693,7 +706,7 @@ public final class UsageStore {
 
         var out: [String: Int] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out[String(cString: sqlite3_column_text(stmt, 0))] = Int(sqlite3_column_int64(stmt, 1))
+            out[columnText(stmt, 0)] = Int(sqlite3_column_int64(stmt, 1))
         }
         return out
     }
@@ -713,7 +726,7 @@ public final class UsageStore {
 
         var out: [(String, Int)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            out.append((String(cString: sqlite3_column_text(stmt, 0)),
+            out.append((columnText(stmt, 0),
                         Int(sqlite3_column_int64(stmt, 1))))
         }
         return out
@@ -823,7 +836,7 @@ public final class UsageStore {
         bindText(stmt, 1, day)
         var out: [String: ToolCallTotals] = [:]
         while try checkedRow(stmt) {
-            out[String(cString: sqlite3_column_text(stmt, 0))] = ToolCallTotals(
+            out[columnText(stmt, 0)] = ToolCallTotals(
                 calls: Int(sqlite3_column_int64(stmt, 1)),
                 receiptSent: Int(sqlite3_column_int64(stmt, 2)),
                 receiptMatched: Int(sqlite3_column_int64(stmt, 3)),
@@ -846,9 +859,9 @@ public final class UsageStore {
         var rows: [ToolCallDayRow] = []
         while try checkedRow(stmt) {
             rows.append(ToolCallDayRow(
-                day: String(cString: sqlite3_column_text(stmt, 0)),
-                project: String(cString: sqlite3_column_text(stmt, 1)),
-                tool: String(cString: sqlite3_column_text(stmt, 2)),
+                day: columnText(stmt, 0),
+                project: columnText(stmt, 1),
+                tool: columnText(stmt, 2),
                 totals: ToolCallTotals(calls: Int(sqlite3_column_int64(stmt, 3)),
                                        receiptSent: Int(sqlite3_column_int64(stmt, 4)),
                                        receiptMatched: Int(sqlite3_column_int64(stmt, 5)),
@@ -868,8 +881,8 @@ public final class UsageStore {
         bindText(stmt, 1, day)
         var rows: [ClientCallRow] = []
         while try checkedRow(stmt) {
-            rows.append(ClientCallRow(day: String(cString: sqlite3_column_text(stmt, 0)),
-                                      client: String(cString: sqlite3_column_text(stmt, 1)),
+            rows.append(ClientCallRow(day: columnText(stmt, 0),
+                                      client: columnText(stmt, 1),
                                       calls: Int(sqlite3_column_int64(stmt, 2)),
                                       lastCall: sqlite3_column_double(stmt, 3)))
         }
@@ -896,5 +909,12 @@ public final class UsageStore {
 
     private func bindText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
         sqlite3_bind_text(stmt, index, value, -1, Self.SQLITE_TRANSIENT)
+    }
+
+    /// A NULL column (a tampered or half-written database) reads as "" instead
+    /// of trapping inside `String(cString:)`.
+    private func columnText(_ stmt: OpaquePointer?, _ index: Int32) -> String {
+        guard let cString = sqlite3_column_text(stmt, index) else { return "" }
+        return String(cString: cString)
     }
 }

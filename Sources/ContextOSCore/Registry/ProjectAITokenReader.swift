@@ -122,7 +122,8 @@ public enum ProjectAITokenReader {
     /// Read the `origin` remote URL from `<root>/.git/config`, normalized so the
     /// SSH and HTTPS forms of the same repo match. No process spawned.
     private static func gitRemote(atRepoRoot root: String) -> String? {
-        guard let text = try? String(contentsOfFile: root + "/.git/config", encoding: .utf8) else { return nil }
+        guard let text = BoundedFile.text(atPath: root + "/.git/config",
+                                          maximumBytes: BoundedFile.maximumConfigBytes) else { return nil }
         var inOrigin = false
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -138,15 +139,30 @@ public enum ProjectAITokenReader {
 
     static func normalizeRemote(_ url: String) -> String {
         var s = url.trimmingCharacters(in: .whitespaces)
+        var viaHTTP = false
         for prefix in ["ssh://", "https://", "http://", "git://"] where s.hasPrefix(prefix) {
+            viaHTTP = prefix.hasPrefix("http")
             s = String(s.dropFirst(prefix.count))
         }
+        s = removingCredentials(from: s, anyUserInfo: viaHTTP)
         if s.hasPrefix("git@") { s = String(s.dropFirst(4)) }
         s = s.replacingOccurrences(of: ":", with: "/")   // git@host:user/repo → host/user/repo
         if s.hasSuffix(".git") { s = String(s.dropLast(4)) }
         while s.hasSuffix("/") { s = String(s.dropLast()) }
         while s.contains("//") { s = s.replacingOccurrences(of: "//", with: "/") }
         return s.lowercased()
+    }
+
+    /// Drops `user:token@` (or, for HTTP(S), any `user@`) in front of the host so
+    /// a secret embedded in the remote never becomes part of a stored key. A bare
+    /// `git@host` (SSH) carries no secret and is left as before, which keeps
+    /// existing keys for credential-free remotes unchanged.
+    private static func removingCredentials(from s: String, anyUserInfo: Bool) -> String {
+        let authorityEnd = s.firstIndex(of: "/") ?? s.endIndex
+        guard let at = s[..<authorityEnd].lastIndex(of: "@") else { return s }
+        let userInfo = s[..<at]
+        guard anyUserInfo || userInfo.contains(":") else { return s }
+        return String(s[s.index(after: at)...])
     }
 
     static func lastComponent(_ path: String) -> String {

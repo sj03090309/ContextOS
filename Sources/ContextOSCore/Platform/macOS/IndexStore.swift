@@ -158,8 +158,8 @@ public final class IndexStore {
             for (index, name) in chunk.enumerated() { bindText(stmt, Int32(index + 1), name) }
             var status = sqlite3_step(stmt)
             while status == SQLITE_ROW {
-                result.append((String(cString: sqlite3_column_text(stmt, 0)), String(cString: sqlite3_column_text(stmt, 1)),
-                               SymbolKind(rawValue: String(cString: sqlite3_column_text(stmt, 2))) ?? .function))
+                result.append((columnText(stmt, 0), columnText(stmt, 1),
+                               SymbolKind(rawValue: columnText(stmt, 2)) ?? .function))
                 status = sqlite3_step(stmt)
             }
             guard status == SQLITE_DONE else { throw failure("read") }
@@ -250,7 +250,7 @@ public final class IndexStore {
         defer { sqlite3_finalize(stmt) }
         var result: [Language: Int] = [:]
         while try nextRow(stmt) {
-            let raw = String(cString: sqlite3_column_text(stmt, 0))
+            let raw = columnText(stmt, 0)
             let count = Int(sqlite3_column_int64(stmt, 1))
             result[Language(rawValue: raw) ?? .unknown] = count
         }
