@@ -55,7 +55,7 @@ To check whether it really saves tokens, we ran the same tasks in real Claude Co
   <img src="assets/readme/measure-en-light.svg" width="820" alt="On÷off total input token ratio: 0.90 (0.79–1.03), 1.03 (0.94–1.12), current÷old 0.96 (0.85–1.10). All intervals include 1">
 </picture>
 
-**Bottom line: we cannot yet claim in general that it reduces tokens.** The three runs in the chart were all within the margin of error (95% interval). After the hook started running the agent's first search ahead (build 2214), the same 12 tasks gave on÷off **0.85** requests (0.75–0.96) and **0.87** total input (0.75–0.99), the first interval below 1. The effect leans on two tasks and these tasks shaped the design, so it needs new tasks ([measurement](docs/AB_REPLAY_2026-12-15.md)). What we found along the way:
+**Bottom line: we cannot yet claim in general that it reduces tokens.** The three runs in the chart were all within the margin of error (95% interval). After the hook started running the agent's first search ahead (build 2214), the same 12 tasks gave on÷off **0.85** requests (0.75–0.96) and **0.87** total input (0.75–0.99), the first interval below 1. Twelve new tasks that did not shape the hint gave much the same: 0.88 requests (0.79–0.98), 0.87 total input (0.76–1.00); across all 24 tasks total input is −13% and cost −6%. Tasks where the hint did not fire also dropped by a similar amount, so not all of it is credited to the hint ([design tasks](docs/AB_REPLAY_2026-12-15.md), [new tasks](docs/AB_HELDOUT_2026-12-15.md)). What we found along the way:
 
 | Finding | Value |
 |---|---|
@@ -118,7 +118,7 @@ Updating, removing, and restoring: [install guide](docs/INSTALL.md). What is sto
 | Codex | MCP tools and instruction file. No hook, no model detection |
 | Gemini CLI · Cursor · Windsurf | Detected only |
 | Code analysis | Regex- and bracket-based. Dynamic calls and macros are not followed |
-| Token savings | −13% total input on the same 12 tasks (interval 0.75–0.99); not yet on new tasks |
+| Token savings | −13% total input (0.79–0.95), −6% cost (0.89–0.99) over 24 tasks; how much is due to the hint is unconfirmed |
 | Public release · Windows | Planned |
 
 Full list with evidence: [status](docs/STATUS.md) (Korean).
