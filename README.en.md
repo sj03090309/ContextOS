@@ -48,14 +48,14 @@ The 8 MCP tools and CLI commands are listed in the [usage guide (Korean)](docs/U
 
 ## What we measured
 
-To check whether it really saves tokens, we ran the same tasks in real Claude Code (`claude-opus-5-5`, `-p` mode) with ContextOS on and off. More than 500 runs so far; the chart shows three measurements of 12 tasks × 3 runs.
+To check whether it really saves tokens, we ran the same tasks in real Claude Code (`claude-opus-5-5`, `-p` mode) with ContextOS on and off. More than 600 runs so far; the chart shows the earlier three measurements of 12 tasks × 3 runs.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/measure-en-dark.svg">
   <img src="assets/readme/measure-en-light.svg" width="820" alt="On÷off total input token ratio: 0.90 (0.79–1.03), 1.03 (0.94–1.12), current÷old 0.96 (0.85–1.10). All intervals include 1">
 </picture>
 
-**Bottom line: we cannot claim it reduces total tokens.** Every difference is within the margin of error (95% interval). What we found instead:
+**Bottom line: we cannot yet claim in general that it reduces tokens.** The three runs in the chart were all within the margin of error (95% interval). After the hook started running the agent's first search ahead (build 2214), the same 12 tasks gave on÷off **0.85** requests (0.75–0.96) and **0.87** total input (0.75–0.99), the first interval below 1. The effect leans on two tasks and these tasks shaped the design, so it needs new tasks ([measurement](docs/AB_REPLAY_2026-12-15.md)). What we found along the way:
 
 | Finding | Value |
 |---|---|
@@ -118,7 +118,7 @@ Updating, removing, and restoring: [install guide](docs/INSTALL.md). What is sto
 | Codex | MCP tools and instruction file. No hook, no model detection |
 | Gemini CLI · Cursor · Windsurf | Detected only |
 | Code analysis | Regex- and bracket-based. Dynamic calls and macros are not followed |
-| Token savings | Not confirmed by the measurements above |
+| Token savings | −13% total input on the same 12 tasks (interval 0.75–0.99); not yet on new tasks |
 | Public release · Windows | Planned |
 
 Full list with evidence: [status](docs/STATUS.md) (Korean).
