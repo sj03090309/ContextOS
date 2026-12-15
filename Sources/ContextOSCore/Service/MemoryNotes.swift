@@ -174,6 +174,13 @@ public enum MemoryNotes {
         // Zero-width space and marks, direction overrides and isolates, word
         // joiners, BOM. The joiners U+200C/U+200D are left for emoji and scripts.
         case 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF: return true
+        // Unicode Tag characters (invisible text that can smuggle instructions)
+        // and the supplementary variation selectors. U+FE0E/U+FE0F stay for emoji.
+        case 0xE0000...0xE007F, 0xE0100...0xE01EF: return true
+        // Soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul
+        // fillers, Khmer inherent vowels, Mongolian selectors and separator, and
+        // the halfwidth Hangul filler: all render as nothing.
+        case 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180E, 0x3164, 0xFFA0: return true
         default: return false
         }
     }
@@ -188,6 +195,21 @@ public enum MemoryNotes {
     static func looksLikeInstructionOverride(_ text: String) -> Bool {
         let range = NSRange(text.startIndex..., in: text)
         return overridePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
+    }
+
+    /// The read-side check for a note that did not pass `cleanedText`, such as
+    /// one written by hand or arriving with the repository: hidden characters, a
+    /// secret value, or an instruction override. Length is not checked, so a
+    /// long hand-written note is still delivered. The file itself is untouched.
+    public static func isSafeToDeliver(_ text: String) -> Bool {
+        if text.unicodeScalars.contains(where: isHidden) { return false }
+        if SecretMasker.mask(text).count > 0 { return false }
+        return !looksLikeInstructionOverride(text)
+    }
+
+    /// Every field that reaches an agent: id, text and file paths.
+    static func isSafeToDeliver(_ note: MemoryNote) -> Bool {
+        ([note.id, note.text] + note.files + [note.replaced ?? ""]).allSatisfy(isSafeToDeliver)
     }
 
     // MARK: - File format

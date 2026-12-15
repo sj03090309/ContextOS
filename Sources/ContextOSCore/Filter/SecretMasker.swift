@@ -46,11 +46,21 @@ public enum SecretMasker {
             switch b[i] {
             case UInt8(ascii: "P"): pem = pem || has("PRIVATE KEY", i)
             case UInt8(ascii: "A"): token = token || has("AKIA", i) || has("ASIA", i) || has("AIza", i)
-            case UInt8(ascii: "g"): token = token || has("github_pat_", i)
+            case UInt8(ascii: "g"): token = token || has("github_pat_", i) || has("glpat-", i)
                 || (byte(i + 1, in: "h") && byte(i + 2, in: "pousr") && byte(i + 3, in: "_"))
             case UInt8(ascii: "x"): token = token || (has("xox", i) && byte(i + 3, in: "abprs") && byte(i + 4, in: "-"))
-            case UInt8(ascii: "s"): token = token || has("sk-ant-", i) || has("sk-proj-", i); named = named || secretWord(i)
-            case UInt8(ascii: "S"): named = named || secretWord(i)
+            case UInt8(ascii: "s"):
+                token = token || has("sk-ant-", i) || has("sk-proj-", i)
+                    || has("shpat_", i) || has("shpca_", i) || has("shppa_", i) || has("shpss_", i)
+                named = named || secretWord(i)
+            case UInt8(ascii: "S"): token = token || has("SG.", i); named = named || secretWord(i)
+            case UInt8(ascii: "n"): token = token || has("npm_", i)
+            case UInt8(ascii: "h"): token = token || has("hf_", i) || has("https://hooks.slack.com/", i)
+            case UInt8(ascii: "d"): token = token || has("dop_v1_", i)
+            case UInt8(ascii: "p"): token = token || has("pypi-AgE", i)
+            case UInt8(ascii: "y"): token = token || has("ya29.", i)
+            case UInt8(ascii: "w"): token = token || has("whsec_", i)
+            case UInt8(ascii: "e"): token = token || has("eyJ", i)
             case UInt8(ascii: "_"): token = token || has("_live_", i)
             default: break
             }
@@ -62,7 +72,12 @@ public enum SecretMasker {
     private static let token = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])(?:" + [
         "(?:AKIA|ASIA)[A-Z0-9]{16}", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{22,}",
         "xox[abprs]-[A-Za-z0-9-]{10,}", "sk-ant-[A-Za-z0-9_-]{20,}", "sk-proj-[A-Za-z0-9_-]{20,}",
-        "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_[A-Za-z0-9]{20,}"
+        "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_[A-Za-z0-9]{20,}",
+        "glpat-[A-Za-z0-9_-]{20,}", "npm_[A-Za-z0-9]{36}", "hf_[A-Za-z0-9]{34,}",
+        #"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"#, "shp(?:at|ca|pa|ss)_[a-f0-9]{32}",
+        "dop_v1_[a-f0-9]{64}", "pypi-AgE[A-Za-z0-9_-]{50,}", #"ya29\.[A-Za-z0-9_-]{20,}"#,
+        "whsec_[A-Za-z0-9]{24,}", #"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}"#,
+        #"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#
     ].joined(separator: "|") + ")(?![A-Za-z0-9_])")
 
     private static func maskTokens(_ text: inout String) -> Int {

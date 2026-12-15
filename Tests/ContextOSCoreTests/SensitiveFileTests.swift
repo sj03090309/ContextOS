@@ -88,4 +88,26 @@ final class SensitiveFileTests: XCTestCase {
         XCTAssertThrowsError(try Indexer().index(projectRoot: alias))
         XCTAssertFalse(FileManager.default.fileExists(atPath: credentials.appendingPathComponent(".contextos").path))
     }
+
+    func testCommonSecretFilesAndCredentialDirectoriesAreSensitive() {
+        let sensitive = [
+            ".git-credentials", ".dockercfg", "home/.pgpass", ".htpasswd", ".vault-token", ".boto", ".s3cfg", ".dev.vars",
+            "infra/terraform.tfstate", "terraform.tfstate.backup", "KUBECONFIG", "site/wp-config.php",
+            "AuthKey_ABC123.p8", "backup.GPG", "vault.kdbx", "client.ovpn", "prod.tfvars", "login.keychain",
+            "login.keychain-db", "server.ppk",
+            ".kube/config", "home/.docker/config.json", ".azure/accessTokens.json", "infra/.terraform/terraform.tfstate",
+            ".password-store/site.gpg"
+        ]
+        for path in sensitive { XCTAssertTrue(SensitiveFilePolicy.isSensitivePath(path), path) }
+    }
+
+    func testOrdinarySourceLookalikesAreNotSensitive() {
+        let ordinary = [
+            "docker/Dockerfile", "docker-compose.yml", "Dockerfile", "kube/deployment.yaml", "k8s/kubeconfig.md",
+            "src/terraform.swift", "terraform/main.tf", "terraform.tfstate.md", "wp-config-sample.php",
+            "docs/public-key.asc", "keys.swift", "key.swift", "gpg.md", "src/azure/client.ts", "pgpass.md",
+            "src/kube.go", "docs/boto.md", "tfvars.swift", "s3cfg.swift"
+        ]
+        for path in ordinary { XCTAssertFalse(SensitiveFilePolicy.isSensitivePath(path), path) }
+    }
 }

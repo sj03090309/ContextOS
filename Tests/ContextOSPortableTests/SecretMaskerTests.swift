@@ -16,6 +16,19 @@ enum FakeSecrets {
     static let stripeRestricted = "rk" + "_live_" + String(repeating: "9Zp", count: 8)
     /// An AWS secret access key: 40 characters with no fixed prefix.
     static let awsSecret = "wJalr" + "XUtnFEMI/K7MDENG/" + "bPxRfiCY" + String(repeating: "Q9", count: 5)
+    static let gitlab = "gl" + "pat-" + String(repeating: "aB3_", count: 6)
+    static let npm = "np" + "m_" + String(repeating: "aB3", count: 12)
+    static let huggingFace = "h" + "f_" + String(repeating: "aB3", count: 12)
+    static let sendGrid = "S" + "G." + String(repeating: "aB3_", count: 5) + "." + String(repeating: "xY7-", count: 5)
+    static let shopify = "sh" + "pat_" + String(repeating: "1a2b", count: 8)
+    static let digitalOcean = "do" + "p_v1_" + String(repeating: "0f9e", count: 16)
+    static let pypi = "py" + "pi-AgE" + String(repeating: "Zq9_", count: 14)
+    static let googleOAuth = "ya" + "29." + String(repeating: "a0Bc", count: 7)
+    static let stripeWebhook = "wh" + "sec_" + String(repeating: "Ab1", count: 10)
+    static let slackWebhook = "https://hooks" + ".slack.com/services/" + "T0123ABCD/B0123ABCD/" + String(repeating: "aB3", count: 8)
+    static let jwt = "ey" + "J" + String(repeating: "hbGci", count: 3) + ".ey" + "J" + String(repeating: "zdWIi", count: 3) + "." + String(repeating: "sig_4-", count: 3)
+    /// Token shapes added after the first set; each is masked as one value.
+    static let more = [gitlab, npm, huggingFace, sendGrid, shopify, digitalOcean, pypi, googleOAuth, stripeWebhook, slackWebhook, jwt]
     static let all = [aws, awsSession, github, githubPAT, slack, anthropic, openAI, google, stripe, stripeRestricted]
 
     static let begin = "-----BEGIN " + "RSA PRIVATE KEY-----"
@@ -37,6 +50,45 @@ final class SecretMaskerTests: XCTestCase {
         let line = FakeSecrets.all.joined(separator: " ")
         XCTAssertEqual(SecretMasker.mask(line).count, FakeSecrets.all.count)
         XCTAssertEqual(SecretMasker.masked("Authorization: Bearer \(FakeSecrets.github)"), "Authorization: Bearer \(marker)")
+    }
+
+    func testLaterTokenShapesAreMaskedInPlace() {
+        for secret in FakeSecrets.more {
+            let result = SecretMasker.mask("let key = \"\(secret)\" // keep\nnext()")
+            XCTAssertEqual(result.text, "let key = \"\(marker)\" // keep\nnext()", String(secret.prefix(8)))
+            XCTAssertEqual(result.count, 1)
+        }
+        XCTAssertEqual(SecretMasker.mask(FakeSecrets.more.joined(separator: " ")).count, FakeSecrets.more.count)
+        XCTAssertEqual(SecretMasker.masked("Authorization: Bearer \(FakeSecrets.jwt)"), "Authorization: Bearer \(marker)")
+        XCTAssertEqual(SecretMasker.masked("hook=\(FakeSecrets.slackWebhook)"), "hook=\(marker)")
+    }
+
+    func testLaterTokenLookalikesAreLeftWhole() {
+        let untouched = [
+            "let hf_model_name = \"bert\"",
+            "let npm_config_cache = \"~/.npm\"",
+            "if token.hasPrefix(\"glpat-\") { reject() }",
+            "let short = \"glpat-x\"",
+            "let id = \"eyJ\"",
+            "let half = \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0\"",
+            "let embedded = x" + FakeSecrets.npm,
+            "let suffixed = \"" + FakeSecrets.npm + "_v2\"",
+            "let tooShortNpm = \"" + String(FakeSecrets.npm.dropLast()) + "\"",
+            "let hf = \"hf_" + String(repeating: "a", count: 10) + "\"",
+            "let upper = \"shpat_" + String(repeating: "Z", count: 32) + "\"",
+            "let hook = \"https://hooks.slack.com/services/docs\"",
+            "let sg = \"SG.example\"",
+            "let oauth = \"ya29.\"",
+            "let hash = \"whsec_\"",
+            "let pypi = \"pypi-AgEshort\"",
+            "let ref = \"dop_v1_\"",
+            "Dec.eyJ short.text eyJ"
+        ]
+        for text in untouched {
+            let result = SecretMasker.mask(text)
+            XCTAssertEqual(result.text, text)
+            XCTAssertEqual(result.count, 0)
+        }
     }
 
     func testAWSSecretKeyIsMaskedByItsName() {

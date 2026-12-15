@@ -193,14 +193,17 @@ public enum ProjectMemory {
 
     public static func recall(query: String?, limit: Int?, projectRoot: URL) -> Reply {
         let notes: [MemoryNote]
+        let excluded: Int
         do {
-            notes = try load(projectRoot)
+            (notes, excluded) = try loadDeliverable(projectRoot)
         } catch let error as CocoaError where error.code == .fileReadInapplicableStringEncoding {
             return Reply(text: notUTF8, isError: true)
         } catch {
             return Reply(text: "기억 파일(\(MemoryNotes.relativePath))을 읽을 수 없습니다. 링크·권한·크기(\(MemoryNotes.maximumFileBytes / 1024)KB)를 확인하세요.", isError: true)
         }
+        let skipped = excluded > 0 ? "안전 검사에 걸려 \(excluded)개를 제외했습니다." : nil
         guard !notes.isEmpty else {
+            if let skipped { return Reply(text: "전달할 수 있는 기억이 없습니다. " + skipped, isError: false) }
             return Reply(text: "이 프로젝트에 저장된 기억이 없습니다. 사용자가 정한 결정·규칙이나 실수에서 얻은 교훈이 생기면 remember로 저장하세요.", isError: false)
         }
         let limit = min(MemoryNotes.maximumRecallLimit, max(1, limit ?? MemoryNotes.defaultRecallLimit))
@@ -224,6 +227,7 @@ public enum ProjectMemory {
             let missing = note.files.filter { !exists($0, in: root) }
             lines.append(MemoryNotes.line(note, notes: missing.isEmpty ? "" : " ⚠ 지금 없는 파일: \(missing.joined(separator: ", "))"))
         }
+        if let skipped { lines.append(skipped) }
         return Reply(text: lines.joined(separator: "\n"), isError: false)
     }
 
@@ -232,7 +236,7 @@ public enum ProjectMemory {
     /// two matched terms or a file the prompt names.
     public static func promptHint(prompt: String, projectRoot: URL, excluding: Set<String>,
                                   limit: Int = 2) -> (ids: [String], text: String)? {
-        guard let notes = try? load(projectRoot), !notes.isEmpty else { return nil }
+        guard let notes = try? loadDeliverable(projectRoot).notes, !notes.isEmpty else { return nil }
         let picked = MemoryNotes.rank(notes, query: prompt)
             .filter { ($0.matchedTerms >= 2 || $0.fileMatch) && !excluding.contains($0.note.id) }
             .prefix(limit).map(\.note)
@@ -244,7 +248,7 @@ public enum ProjectMemory {
     /// Notes about files a context result included, as comment lines placed
     /// after the code. Empty when none.
     public static func linkedLines(paths: [String], projectRoot: URL, limit: Int = 3) -> [String] {
-        guard !paths.isEmpty, let notes = try? load(projectRoot), !notes.isEmpty else { return [] }
+        guard !paths.isEmpty, let notes = try? loadDeliverable(projectRoot).notes, !notes.isEmpty else { return [] }
         let linked = MemoryNotes.linked(notes, to: paths, limit: limit)
         guard !linked.isEmpty else { return [] }
         return ["// " + MemoryNotes.preface] + linked.map { "// " + MemoryNotes.line($0, limit: passiveTextLimit) }
@@ -252,7 +256,7 @@ public enum ProjectMemory {
 
     /// The newest notes for `restore_session`. Empty when none.
     public static func summaryLines(projectRoot: URL, limit: Int = 5) -> [String] {
-        guard let notes = try? load(projectRoot), !notes.isEmpty else { return [] }
+        guard let notes = try? loadDeliverable(projectRoot).notes, !notes.isEmpty else { return [] }
         let recent = MemoryNotes.recent(notes, limit: limit)
         var lines = ["Project memory (\(notes.count) in \(MemoryNotes.relativePath); recall finds more):",
                      "  " + MemoryNotes.preface]
@@ -263,6 +267,15 @@ public enum ProjectMemory {
     static func load(_ projectRoot: URL) throws -> [MemoryNote] {
         guard let text = try ProjectMemoryFile(root: projectRoot).read() else { return [] }
         return MemoryNotes.parse(text)
+    }
+
+    /// Notes safe to hand to an agent, and how many were left out. A note
+    /// written by hand skips the checks `remember` applies, so every delivery
+    /// path filters here; the file is never changed.
+    static func loadDeliverable(_ projectRoot: URL) throws -> (notes: [MemoryNote], excluded: Int) {
+        let all = try load(projectRoot)
+        let safe = all.filter(MemoryNotes.isSafeToDeliver(_:))
+        return (safe, all.count - safe.count)
     }
 
     private static func exists(_ path: String, in root: URL) -> Bool {
