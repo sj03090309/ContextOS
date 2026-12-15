@@ -6,6 +6,7 @@ import pathlib
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 
 parser=argparse.ArgumentParser()
@@ -21,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-install-test-') as directory:
     root=pathlib.Path(directory)
     target=root/'Applications/ContextOS.app'
     def install(app,restore=False,success=True):
-        command=['python3',str(installer),str(app),'--to',str(target)]
+        command=[sys.executable,str(installer),str(app),'--to',str(target)]
         if restore:
             command+=['--restore']
         result=subprocess.run(command,capture_output=True,text=True,timeout=30)
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-install-test-') as directory:
     info=plistlib.loads(info_path.read_bytes())
     info['CFBundleExecutable']='missing'
     info_path.write_bytes(plistlib.dumps(info))
-    result=subprocess.run(['python3','-O',str(verifier),str(bad_executable)],capture_output=True,text=True,timeout=30)
+    result=subprocess.run([sys.executable,'-O',str(verifier),str(bad_executable)],capture_output=True,text=True,timeout=30)
     assert result.returncode!=0 and 'Incorrect host executable' in result.stderr,(result.stdout,result.stderr)
     bad_dock_policy=root/'WrongDockPolicy.app'
     shutil.copytree(source,bad_dock_policy)
@@ -61,13 +62,13 @@ with tempfile.TemporaryDirectory(prefix='contextos-install-test-') as directory:
     regular_info=plistlib.loads(info_path.read_bytes())
     for flag in ('LSUIElement','LSBackgroundOnly'):
         info_path.write_bytes(plistlib.dumps(regular_info | {flag: True}))
-        result=subprocess.run(['python3','-O',str(verifier),str(bad_dock_policy)],capture_output=True,text=True,timeout=30)
+        result=subprocess.run([sys.executable,'-O',str(verifier),str(bad_dock_policy)],capture_output=True,text=True,timeout=30)
         assert result.returncode!=0 and 'Host must be a regular Dock application' in result.stderr,(result.stdout,result.stderr)
     no_execute=root/'NotExecutable.app'
     shutil.copytree(source,no_execute)
     host=no_execute/'Contents/MacOS/ContextOSApp'
     host.chmod(host.stat().st_mode & ~0o111)
-    result=subprocess.run(['python3','-O',str(verifier),str(no_execute)],capture_output=True,text=True,timeout=30)
+    result=subprocess.run([sys.executable,'-O',str(verifier),str(no_execute)],capture_output=True,text=True,timeout=30)
     assert result.returncode!=0 and 'Executable permission missing' in result.stderr,(result.stdout,result.stderr)
     extension=source/'Contents/PlugIns/ContextOSWidgets.appex'
     if extension.exists():
@@ -77,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-install-test-') as directory:
         info=plistlib.loads(info_path.read_bytes())
         info['CFBundleVersion']='999999'
         info_path.write_bytes(plistlib.dumps(info))
-        result=subprocess.run(['python3','-O',str(verifier),str(bad_widget)],capture_output=True,text=True,timeout=30)
+        result=subprocess.run([sys.executable,'-O',str(verifier),str(bad_widget)],capture_output=True,text=True,timeout=30)
         assert result.returncode!=0 and 'Host/widget version mismatch' in result.stderr,(result.stdout,result.stderr)
     (target.parent/'.contextos-install.lock').mkdir()
     install(source,success=False)

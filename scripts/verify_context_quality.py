@@ -64,11 +64,11 @@ def cases(project, python_project):
     ]
     if python_project:
         specs += [
-            ("python-price-barriers", python_project, "barriers in src/coinauto/costs.py", [
-                ("src/coinauto/costs.py", "barriers"), ("src/coinauto/costs.py", "exit_factor"),
-                ("src/coinauto/config.py", "D")]),
-            ("python-orderbook-imbalance", python_project, "book_imbalance in src/coinauto/frequent.py", [
-                ("src/coinauto/frequent.py", "book_imbalance"), ("src/coinauto/config.py", "D")]),
+            ("python-price-barriers", python_project, "barriers in src/example_app/costs.py", [
+                ("src/example_app/costs.py", "barriers"), ("src/example_app/costs.py", "exit_factor"),
+                ("src/example_app/config.py", "D")]),
+            ("python-orderbook-imbalance", python_project, "book_imbalance in src/example_app/frequent.py", [
+                ("src/example_app/frequent.py", "book_imbalance"), ("src/example_app/config.py", "D")]),
         ]
     # Required bodies are fixed before either binary runs and are not inferred
     # from the optimized output. The source hashes make each run reproducible.

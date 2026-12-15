@@ -17,6 +17,7 @@ shutil.copyfile(repo/'TestSupport/VSCodeExtensionHost/smoke.cjs',fixture/'smoke.
 settings=root/'user-data/User';settings.mkdir(parents=True)
 (settings/'settings.json').write_text(json.dumps({'contextosObservation.enabled':False,'telemetry.telemetryLevel':'off','update.mode':'none','extensions.autoUpdate':False,'extensions.autoCheckUpdates':False,'workbench.enableExperiments':False,'chat.disableAIFeatures':True,'window.restoreWindows':'none'}))
 (root/'extensions').mkdir()
+# Fixed path on purpose: only the official installed VS Code CLI is allowed, never a `code` found on PATH.
 args=['/usr/local/bin/code','--user-data-dir',str(root/'user-data'),'--extensions-dir',str(root/'extensions'),'--new-window','--disable-extensions','--skip-welcome','--skip-release-notes','--skip-add-to-recently-opened','--extensionDevelopmentPath='+str(fixture),'--extensionTestsPath='+str(fixture/'smoke.cjs')]
 report={'run_at_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'isolated_root':str(root),'runner':'official installed VS Code CLI','download_or_install':False,'production_settings_changed':False,'production_socket_or_aggregate_used':False}
 log=repo/'artifacts/vscode-extension-host-smoke.log'
