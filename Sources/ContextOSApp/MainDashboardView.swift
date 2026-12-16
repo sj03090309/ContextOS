@@ -140,8 +140,9 @@ struct DayContextCard: View {
                 .font(.headline).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 tile("파일 안내 → AI의 요청", "\(figures.hints) → \(figures.calls)")
-                tile("다시 안 보내기", "\(figures.receiptSent) / \(figures.reads)")
-                tile("빠진 코드 있음", "\(figures.incomplete)회", warn: figures.incomplete > 0)
+                tile(ContextTerms.receipt, "\(figures.receiptSent) / \(figures.reads)")
+                    .help(ContextTerms.receiptExplanation(sent: figures.receiptSent, reads: figures.reads))
+                tile(ContextTerms.incomplete, "\(figures.incomplete)회", warn: figures.incomplete > 0)
                 tile("AI 사용량", tokens.map { TokenEstimator.korean($0) } ?? "기록 없음")
             }
             if let memory = figures.memoryLine {

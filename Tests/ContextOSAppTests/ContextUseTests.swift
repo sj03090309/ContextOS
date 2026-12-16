@@ -79,15 +79,37 @@ struct ContextUseTests {
         #expect(ContextHealth.evaluate(configured: false, agentsKnown: false, runtime: .unknown, lastCall: nil, now: now) == .unknown)
     }
 
+    @Test("Just connected and never called is a neutral wait, not a warning, on the dot and the status line")
+    func healthBeforeFirstCall() {
+        let health = ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .matched(version: "1"),
+                                            lastCall: nil, now: now)
+        #expect(health == .awaitingFirstCall)
+        #expect(health.title == "연결됨 · 첫 호출 대기")
+        #expect(LiveHeader.healthColor(health) == LiveHeader.healthColor(.idle))
+        // A version mismatch still wins over waiting.
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .mismatched,
+                                       lastCall: nil, now: now) == .attention)
+    }
+
+    @Test("The window banner and the popover give the same reasons for 확인이 필요해요")
+    func attentionReasons() {
+        #expect(ContextHealth.attentionReasons(configured: true, runtime: .matched(version: "1")).isEmpty)
+        #expect(ContextHealth.attentionReasons(configured: false, runtime: .mismatched)
+                == ["연결된 AI 도구 없음", "CLI·MCP 버전 확인 필요"])
+    }
+
     @Test("An agent card never takes a configured entry as proof of use")
     func agentCardStatus() {
         #expect(AgentCardStatus.of(configured: false, lastCall: now, now: now) == .notConnected)
-        #expect(AgentCardStatus.of(configured: true, lastCall: nil, now: now) == .quiet)
+        #expect(AgentCardStatus.of(configured: true, lastCall: nil, now: now) == .awaitingFirstCall)
+        #expect(!AgentCardStatus.awaitingFirstCall.isWarning)
+        #expect(AgentCardStatus.awaitingFirstCall.label(now: now) == "연결됨 · 첫 호출 대기")
         #expect(AgentCardStatus.of(configured: true, lastCall: now.addingTimeInterval(-60), now: now) == .inUse)
         let twoDays = now.addingTimeInterval(-2 * 86_400)
         #expect(AgentCardStatus.of(configured: true, lastCall: twoDays, now: now) == .calledRecently(twoDays))
         #expect(AgentCardStatus.of(configured: true, lastCall: now.addingTimeInterval(-8 * 86_400), now: now) == .quiet)
-        #expect(AgentCardStatus.quiet.label(now: now) == "설정됐지만 7일간 호출 없음")
+        #expect(AgentCardStatus.quiet.isWarning)
+        #expect(AgentCardStatus.quiet.label(now: now) == "7일 넘게 호출 없음")
     }
 
     @Test("The popover's connection row names the agent that has gone quiet")
@@ -98,7 +120,12 @@ struct ContextUseTests {
         ]
         var use = ContextUse()
         use.clients["Claude Code"] = .init(today: 2, week: 2, lastCall: now.addingTimeInterval(-60))
-        #expect(PopoverHome.connectionSummary(agents, use: use, now: now) == "Claude 사용 중 · Codex 7일 호출 없음")
+        // Codex was just connected and has not called yet: a wait, not a warning.
+        #expect(PopoverHome.connectionSummary(agents, use: use, now: now) == "Claude 사용 중 · Codex 첫 호출 대기")
+        #expect(!PopoverHome.connectionNeedsAttention(agents, use: use, now: now))
+        // Called before, then silent for more than seven days: a warning.
+        use.clients["Codex"] = .init(today: 0, week: 0, lastCall: now.addingTimeInterval(-8 * 86_400))
+        #expect(PopoverHome.connectionSummary(agents, use: use, now: now) == "Claude 사용 중 · Codex 7일 넘게 호출 없음")
         #expect(PopoverHome.connectionNeedsAttention(agents, use: use, now: now))
         use.clients["Codex"] = .init(today: 1, week: 1, lastCall: now.addingTimeInterval(-120))
         #expect(!PopoverHome.connectionNeedsAttention(agents, use: use, now: now))
@@ -112,13 +139,17 @@ struct ContextUseTests {
         #expect(TodayDashboardData.barTokens(3_127_000) == "312.7만")
         #expect(TodayDashboardData.barTokens(300_000_000) == "3억")
         #expect(TodayDashboardData.barTokens(nil) == "—")
+        // Rounding up to 10000만 reads as 1억, never "10000만".
+        #expect(TodayDashboardData.barTokens(99_999_999) == "1억")
+        #expect(TodayDashboardData.barTokens(12_345_000_000) == "123억")
+        #expect(TodayDashboardData.barTokens(8_500) == "8,500")
     }
 
     @Test("Deliveries from before completeness was kept show no pill")
     func deliveryPill() {
         #expect(DeliveryRow.pill(nil) == nil)
-        #expect(DeliveryRow.pill(0)?.text == "완전")
-        #expect(DeliveryRow.pill(2)?.text == "불완전 · 2개" && DeliveryRow.pill(2)?.warn == true)
+        #expect(DeliveryRow.pill(0)?.text == "빠짐 없음")
+        #expect(DeliveryRow.pill(2)?.text == "빠진 코드 2개" && DeliveryRow.pill(2)?.warn == true)
     }
 
     @Test("The period switch picks today's or the week's models")

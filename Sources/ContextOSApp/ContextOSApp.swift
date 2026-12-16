@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
             .sink { [weak self] health in self?.showHealth(health) }
             .store(in: &subscriptions)
         Publishers.CombineLatest(model.$todaySaved, AppSettings.shared.$showMenuBarSavings)
-            .map { saved, show in show && saved > 0 ? TokenEstimator.korean(saved) : "" }
+            .map { saved, show in AppSettings.menuBarSavingsText(saved: saved, show: show) }
             .removeDuplicates()
             .sink { [weak self] title in self?.statusItem.button?.attributedTitle = Self.menuBarTitle(title) }
             .store(in: &subscriptions)
@@ -209,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
         let words: String? = switch health {
         case .active: "작동 중"
         case .idle: "연결됨, 최근 호출 없음"
+        case .awaitingFirstCall: "연결됨, 첫 호출 대기"
         case .attention: "확인 필요"
         case .unknown: nil
         }
@@ -339,12 +340,12 @@ final class MascotHostView: NSView {
         let color: NSColor? = switch health {
         case .active: NSColor(srgbRed: 0.204, green: 0.780, blue: 0.349, alpha: 1)
         case .attention: NSColor.systemOrange
-        case .idle, .unknown: nil
+        case .idle, .awaitingFirstCall, .unknown: nil
         }
         statusLayer.isHidden = color == nil
         statusLayer.backgroundColor = color?.cgColor
         statusLayer.borderColor = (dark ? NSColor.black : NSColor.white).withAlphaComponent(0.85).cgColor
-        artworkLayer.opacity = health == .idle ? 0.55 : 1
+        artworkLayer.opacity = health == .idle || health == .awaitingFirstCall ? 0.55 : 1
         CATransaction.commit()
     }
 

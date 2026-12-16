@@ -110,6 +110,30 @@ struct ContextUse: Equatable, Sendable {
     }
 }
 
+/// One name per idea, on every screen (popover, window, calendar, history).
+enum ContextTerms {
+    /// `read_optimized` calls where the agent returned its receipt, so code it
+    /// already had was not sent again. Shown as "n/m": n such calls out of m reads.
+    static let receipt = "다시 안 보냄"
+    /// Answers where required code had to be left out (marked incomplete).
+    static let incomplete = "빠진 코드"
+    /// The estimate of tokens not sent compared with whole files.
+    static let saved = "덜 전달한 토큰"
+    static let savedEstimate = saved + " · 추정"
+
+    /// What "n/m" under `receipt` counts.
+    static func receiptExplanation(sent: Int, reads: Int) -> String {
+        "코드 읽기 \(reads.formatted())회 중 \(sent.formatted())회는 AI가 이미 받은 코드를 알려 와서 그 코드를 다시 보내지 않았어요."
+    }
+
+    /// The pill on one delivery: nil for deliveries recorded before
+    /// completeness was kept.
+    static func incompletePill(_ omitted: Int?) -> (text: String, warn: Bool)? {
+        guard let omitted else { return nil }
+        return omitted > 0 ? ("\(incomplete) \(omitted)개", true) : ("빠짐 없음", false)
+    }
+}
+
 /// The dashboard's one period switch. Seven days is the longest span every
 /// figure on the page (calls, usage, projects, models) is collected for.
 enum DashboardPeriod: String, CaseIterable, Identifiable, Sendable {
@@ -137,6 +161,9 @@ enum ContextHealth: Equatable, Sendable {
     case active
     /// Connected, but no tool call in the last day.
     case idle
+    /// Connected, and no call on record yet: the normal state right after
+    /// connecting, before the tool is restarted and used. Not a warning.
+    case awaitingFirstCall
     /// Nothing is connected, or the bundled CLI and MCP disagree.
     case attention
 
@@ -147,7 +174,8 @@ enum ContextHealth: Equatable, Sendable {
         if runtime == .mismatched { return .attention }
         if let lastCall, now.timeIntervalSince(lastCall) < activeWindow { return .active }
         guard agentsKnown else { return .unknown }
-        return configured ? .idle : .attention
+        guard configured else { return .attention }
+        return lastCall == nil ? .awaitingFirstCall : .idle
     }
 
     var title: String {
@@ -155,7 +183,17 @@ enum ContextHealth: Equatable, Sendable {
         case .unknown: return "상태 확인 중"
         case .active: return "ContextOS 작동 중"
         case .idle: return "연결됨 · 최근 호출 없음"
+        case .awaitingFirstCall: return "연결됨 · 첫 호출 대기"
         case .attention: return "확인이 필요해요"
         }
+    }
+
+    /// Why the status needs a look, in the words the window banner and the
+    /// popover share. Empty when nothing is wrong.
+    static func attentionReasons(configured: Bool, runtime: RuntimeCheck) -> [String] {
+        var reasons: [String] = []
+        if !configured { reasons.append("연결된 AI 도구 없음") }
+        if runtime == .mismatched { reasons.append("CLI·MCP 버전 확인 필요") }
+        return reasons
     }
 }

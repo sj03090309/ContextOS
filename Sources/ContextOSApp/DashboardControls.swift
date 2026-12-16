@@ -163,8 +163,16 @@ struct SettingsOverlay: View {
                         }
                         .id(DashboardUIState.SettingsDestination.time)
                         card {
-                            WidgetDisplaySettings(model: workTime)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
+                            VStack(alignment: .leading, spacing: 6) {
+                                WidgetDisplaySettings(model: workTime)
+                                if let status = model.widgetUpdateStatus {
+                                    Label(status, systemImage: "exclamationmark.triangle")
+                                        .font(.system(size: DashboardFont.footnote))
+                                        .foregroundStyle(Brand.caution)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
                         }
                         card { privacySettings }.id(DashboardUIState.SettingsDestination.privacy)
                         card { appSettings }
@@ -209,6 +217,10 @@ struct SettingsOverlay: View {
         VStack(alignment: .leading, spacing: 0) {
             sectionTitle("개인 정보")
             SettingsSwitchRow(title: "화면에서 개인 정보 숨기기", isOn: $ui.hidePrivateDetails)
+            Text("프로젝트 이름·경로와 요청 내용을 가려요. 이번에만 적용돼요 — 창이나 팝오버를 닫으면 다시 가려져요.")
+                .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).padding(.bottom, 8)
             SettingsSwitchRow(title: "AI 로컬 로그 집계", isOn: $settings.agentLogsEnabled)
             Text("Claude Code·Codex의 로컬 세션 파일을 읽어 사용량과 작업 상태를 집계해요. 파일에는 대화·도구 출력이 포함될 수 있어요. 끄면 새 로그 읽기를 중지하며 기존 기록은 보존해요.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -225,13 +237,17 @@ struct SettingsOverlay: View {
         VStack(alignment: .leading, spacing: 0) {
             sectionTitle("앱")
             LaunchAtLoginRow()
-            SettingsSwitchRow(title: "메뉴 막대에 오늘 아낀 토큰", isOn: $settings.showMenuBarSavings)
+            SettingsSwitchRow(title: AppSettings.menuBarSavingsTitle, isOn: $settings.showMenuBarSavings)
+            Text("오늘 전체 파일 대신 고른 부분만 보냈다고 가정한 추정치예요. 실제 청구액이나 절감이 확인된 값이 아니에요.")
+                .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).padding(.bottom, 4)
             separator
-            if !ui.hidePrivateDetails {
-                MenuRowButton(title: "빌드 로그 열기", symbol: "list.bullet.rectangle", shortcut: "⌘B") {
-                    ui.showSettings = false
-                    BuildLogWindow.show()
-                }
+            // Always reachable: the log window hides names and paths itself
+            // while private details are hidden.
+            MenuRowButton(title: "빌드 로그 열기", symbol: "list.bullet.rectangle", shortcut: "⌘B") {
+                ui.showSettings = false
+                BuildLogWindow.show(hidePrivateDetails: ui.hidePrivateDetails)
             }
             MenuRowButton(title: "지금 새로고침", symbol: "arrow.clockwise", shortcut: "⌘R") {
                 ui.showSettings = false

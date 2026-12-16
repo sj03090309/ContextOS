@@ -113,6 +113,24 @@ struct PanelPressStyle: ButtonStyle {
     }
 }
 
+/// The dashboard's type sizes, smallest first. Anything a person has to read
+/// uses `footnote` or larger; nothing below it. New and touched views take
+/// their size from here instead of a one-off number.
+enum DashboardFont {
+    /// Footnotes, axis labels, timestamps. The floor for readable text.
+    static let footnote: CGFloat = 10.5
+    /// Secondary lines under a title, captions, fact labels.
+    static let caption: CGFloat = 11.5
+    /// Ordinary sentences and row values.
+    static let body: CGFloat = 12.5
+    /// Row titles and emphasized values.
+    static let headline: CGFloat = 13.5
+    /// Section and page titles.
+    static let title: CGFloat = 15
+    /// Large figures in tiles.
+    static let figure: CGFloat = 20
+}
+
 /// Does not depend on SwiftUI's fitting-size feedback or on content length.
 enum DashboardLayout {
     static let width: CGFloat = 340

@@ -58,7 +58,7 @@ struct ContextOSUsageWidget: Widget {
             WidgetBody(entry: entry)
         }
         .configurationDisplayName(Bundle.main.bundleIdentifier == "com.contextos.review.widgets" ? "ContextOS 테스트 · 샘플" : "ContextOS · AI 사용량")
-        .description("관측된 로컬 토큰, 모델 순위와 주간 추이. 갱신 시점은 macOS가 결정합니다.")
+        .description("이 Mac에 남은 AI 토큰, 모델 순위와 주간 추이를 보여 줘요. 갱신 시점은 macOS가 정해요.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

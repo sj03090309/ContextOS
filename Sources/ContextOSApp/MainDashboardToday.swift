@@ -1,6 +1,7 @@
 import SwiftUI
 import ContextOSCore
 import ContextOSUsage
+import ContextOSUsageUI
 
 /// What the Today page shows, derived without any view so it can be tested.
 enum TodayDashboardData {
@@ -28,10 +29,9 @@ enum TodayDashboardData {
     }
 
     /// A chart bar is about 30pt wide: from 1000만 the decimal goes, so the
-    /// figure is not cut off ("3917.2만" → "3917만").
+    /// figure is not cut off ("3917.2만" → "3917만"). The widget uses the same rule.
     static func barTokens(_ value: Int64?) -> String {
-        guard let value, value >= 10_000_000, value < 100_000_000 else { return tokens(value) }
-        return "\((value + 5_000) / 10_000)만"
+        KoreanTokenText.short(value)
     }
 
     static func week(_ snapshot: ConcurrentUsageSnapshot) -> [Day] {
@@ -193,7 +193,7 @@ struct TodayDashboard: View {
             if let memory = figures.memoryLine {
                 Label(memory, systemImage: "bookmark")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-                    .help("remember·recall 호출과, 프롬프트 힌트·restore_session·코드 결과에 저장된 기억을 붙인 횟수예요.")
+                    .help("AI가 메모를 저장하거나(remember) 찾아본(recall) 횟수와, 요청 때 파일 안내·이전 작업 이어 보기(restore_session)·코드 결과에 저장된 메모를 함께 보낸 횟수예요.")
             }
         }
         .help("ContextOS가 이 Mac에 남긴 호출 횟수예요. 요청 문장이나 파일 이름은 기록하지 않아요.")
@@ -207,11 +207,12 @@ struct TodayDashboard: View {
                            caption: "요청에 파일·함수 이름이 나왔을 때 위치를 알려 준 횟수")
                 FunnelTile(title: "② AI의 요청", value: "\(figures.calls.formatted())회",
                            caption: "AI가 코드·규칙 등을 받아 간 횟수")
-                FunnelTile(title: "③ 다시 안 보내기", value: "\(figures.receiptSent.formatted())",
+                FunnelTile(title: "③ " + ContextTerms.receipt, value: "\(figures.receiptSent.formatted())",
                            suffix: "/ \(figures.reads.formatted())",
-                           caption: figures.bodiesElided > 0 ? "AI가 이미 받은 코드 \(figures.bodiesElided)개를 다시 보내지 않음"
-                                : "코드를 받은 뒤 AI가 알려 와 중복을 뺄 수 있었던 횟수")
-                FunnelTile(title: "빠진 코드 있음", value: "\(figures.incomplete.formatted())회",
+                           caption: "코드 읽기 \(figures.reads.formatted())회 중, AI가 이미 받은 코드를 알려 와 다시 보내지 않은 횟수"
+                                + (figures.bodiesElided > 0 ? " · 뺀 코드 \(figures.bodiesElided.formatted())개" : ""))
+                    .help(ContextTerms.receiptExplanation(sent: figures.receiptSent, reads: figures.reads))
+                FunnelTile(title: ContextTerms.incomplete, value: "\(figures.incomplete.formatted())회",
                            caption: "필요한 코드를 일부 못 보낸 횟수",
                            warn: figures.incomplete > 0)
     }
@@ -258,7 +259,7 @@ struct TodayDashboard: View {
             ForEach(Array(model.indexStatuses.enumerated()), id: \.element.id) { index, status in
                 Divider().opacity(0.6)
                 IndexRow(status: status, label: ui.hidePrivateDetails ? "프로젝트 \(index + 1)" : nil,
-                         showsBuildLog: !ui.hidePrivateDetails)
+                         hidePrivateDetails: ui.hidePrivateDetails)
             }
         }
     }
@@ -347,7 +348,7 @@ struct TodayDashboard: View {
         let saved = ui.period == .today ? model.todaySaved : model.weekSaved
         return card {
             VStack(alignment: .leading, spacing: 3) {
-                Text("덜 전달한 토큰 · 추정").font(.subheadline).foregroundStyle(.secondary)
+                Text(ContextTerms.savedEstimate).font(.subheadline).foregroundStyle(.secondary)
                 Text(known ? "약 " + TokenEstimator.korean(saved) : "—")
                     .font(.system(size: 18, weight: .semibold)).monospacedDigit()
                 note(model.savingsStatus ?? "AI의 요청 \(figures.calls)회에서만 생김 · 전체 파일을 읽었을 거라는 가정 · 청구액 아님")
@@ -455,8 +456,7 @@ struct DeliveryRow: View {
 
     /// Nil for deliveries recorded before completeness was kept.
     static func pill(_ omitted: Int?) -> (text: String, warn: Bool)? {
-        guard let omitted else { return nil }
-        return omitted > 0 ? ("불완전 · \(omitted)개", true) : ("완전", false)
+        ContextTerms.incompletePill(omitted)
     }
 }
 
@@ -464,7 +464,8 @@ struct DeliveryRow: View {
 private struct IndexRow: View {
     let status: ProjectIndexStatus
     let label: String?
-    let showsBuildLog: Bool
+    /// The build log stays reachable; the log window hides names and paths itself.
+    let hidePrivateDetails: Bool
 
     var body: some View {
         let state = IndexRowText.of(status)
@@ -472,16 +473,22 @@ private struct IndexRow: View {
             Circle().fill(state.color).frame(width: 8, height: 8).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label ?? (status.root as NSString).lastPathComponent).font(.system(size: 13)).lineLimit(1)
-                Text(state.detail).font(.caption).foregroundStyle(state.warn ? Brand.caution : Color.secondary).lineLimit(1)
+                // A narrow card breaks the detail at its "·" instead of cutting it off.
+                ViewThatFits(in: .horizontal) {
+                    Text(state.detail).lineLimit(1)
+                    Text(state.detail.replacingOccurrences(of: " · ", with: "\n"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption).foregroundStyle(state.warn ? Brand.caution : Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if showsBuildLog {
-                Button("빌드 로그") { BuildLogWindow.show(debtProject: status.root) }
-                    .buttonStyle(PanelPressStyle())
-                    .font(.system(size: 11.5, weight: .medium))
-                    .padding(.horizontal, 9).frame(height: 24)
-                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Button("빌드 로그") {
+                BuildLogWindow.show(debtProject: status.root, hidePrivateDetails: hidePrivateDetails)
             }
+            .buttonStyle(PanelPressStyle())
+            .font(.system(size: 11.5, weight: .medium))
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(Brand.soft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .accessibilityElement(children: .combine)
     }
@@ -499,9 +506,9 @@ enum IndexRowText {
             let updated = status.updatedAt.map { " · " + LiveHeader.ago($0, now: now) + " 갱신" } ?? ""
             return ("파일 \(files.formatted())개" + updated, false, Brand.positiveDot)
         case .missing:
-            return ("인덱스 없음 · 다음 질의 때 만들어요", false, Color.secondary.opacity(0.55))
+            return ("인덱스 없음 · AI가 처음 요청할 때 만들어요", false, Color.secondary.opacity(0.55))
         case .unreadable:
-            return ("인덱스를 읽지 못했어요 · 다음 질의 때 다시 확인", true, Brand.caution)
+            return ("인덱스를 읽지 못했어요 · AI의 다음 요청 때 다시 확인해요", true, Brand.caution)
         }
     }
 }
@@ -525,33 +532,19 @@ private struct TodayStatusBanner: View {
 
     var body: some View {
         TimelineView(PanelClockSchedule(paused: hidden)) { context in
-            HStack(spacing: 14) {
-                MungchiFace(palette: MungchiPalette(hex: settings.mascotTint, dark: colorScheme == .dark),
-                            gaze: model.health == .active ? 1 : 0)
-                    .frame(width: 34, height: 30)
-                    // A pale or white 뭉치 would vanish into the white card.
-                    .frame(width: 48, height: 44)
-                    .background(Brand.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Circle().fill(LiveHeader.healthColor(model.health))
-                            .frame(width: 8, height: 8).accessibilityHidden(true)
-                        Text(model.health.title).font(.system(size: 20, weight: .bold))
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    Text(TodayStatusBanner.detail(model, now: context.date))
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            let detail = TodayStatusBanner.detail(model, now: context.date)
+            // The period switch sits at the end when the status fits on one
+            // line beside it; otherwise it moves below and the status wraps in full.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    status(detail, wraps: false)
+                    Spacer(minLength: 12)
+                    periodPicker
                 }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 12)
-                Picker("기간", selection: $period) {
-                    ForEach(DashboardPeriod.allCases) { Text($0.rawValue).tag($0) }
+                VStack(alignment: .leading, spacing: 12) {
+                    status(detail, wraps: true)
+                    periodPicker.frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 140)
             }
             .dashboardCard(radius: 22, padding: 16)
         }
@@ -563,12 +556,49 @@ private struct TodayStatusBanner: View {
         }
     }
 
+    private func status(_ detail: String, wraps: Bool) -> some View {
+        HStack(spacing: 14) {
+            MungchiFace(palette: MungchiPalette(hex: settings.mascotTint, dark: colorScheme == .dark),
+                        gaze: model.health == .active ? 1 : 0)
+                .frame(width: 34, height: 30)
+                // A pale or white 뭉치 would vanish into the white card.
+                .frame(width: 48, height: 44)
+                .background(Brand.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Circle().fill(LiveHeader.healthColor(model.health))
+                        .frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(model.health.title).font(.system(size: 20, weight: .bold))
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Text(detail)
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .lineLimit(wraps ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var periodPicker: some View {
+        Picker("기간", selection: $period) {
+            ForEach(DashboardPeriod.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 140)
+    }
+
     /// "Claude Code · Codex 연결됨 · AI의 마지막 요청 3분 전 · 인덱스 최신 3/4"
     static func detail(_ model: DashboardModel, now: Date) -> String {
         var parts: [String] = []
         let connected = model.agents.filter { $0.connection.isConfigured }.map(\.name)
-        parts.append(connected.isEmpty ? "연결된 AI 도구 없음" : connected.joined(separator: " · ") + " 연결됨")
-        if case .mismatched = model.runtimeCheck { parts.append("CLI·MCP 버전 확인 필요") }
+        // The reasons come from the same list the popover shows under "확인할 것".
+        let reasons = ContextHealth.attentionReasons(configured: !connected.isEmpty, runtime: model.runtimeCheck)
+        if !connected.isEmpty { parts.append(connected.joined(separator: " · ") + " 연결됨") }
+        parts += reasons
         parts.append(model.contextUse.lastCall.map { "AI의 마지막 요청 " + LiveHeader.ago($0, now: now) } ?? "AI의 요청 기록 없음")
         let statuses = model.indexStatuses
         if !statuses.isEmpty {

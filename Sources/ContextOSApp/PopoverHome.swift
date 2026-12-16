@@ -21,6 +21,7 @@ struct PopoverHome: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+                guidance
                 hero.panelEntrance(0)
                 rows.panelEntrance(1)
                 week.panelEntrance(2)
@@ -36,6 +37,114 @@ struct PopoverHome: View {
         .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverClosed)) {
             if $0.object as? DashboardSurface == surface { hidden = true }
         }
+    }
+
+    // MARK: First use and reasons
+
+    /// What the popover says before its figures, and only when there is
+    /// something to do: no tool connected, a reason the status needs a look,
+    /// or usage collection still off. Nothing at all otherwise.
+    @ViewBuilder
+    private var guidance: some View {
+        let shown = Self.guidance(health: model.health,
+                                  configured: model.agents.contains { $0.connection.isConfigured },
+                                  runtime: model.runtimeCheck, collecting: collecting)
+        if shown.startGuide { startGuide }
+        if let reason = shown.reason { reasonRow(reason) }
+        if shown.collectionOff { collectionCard }
+    }
+
+    struct Guidance: Equatable {
+        /// No AI tool is connected: a short how-to-start.
+        var startGuide = false
+        /// Why the status says "확인이 필요해요", when the start guide does not already say it.
+        var reason: String?
+        /// Usage collection is off: offer the same switch as settings.
+        var collectionOff = false
+    }
+
+    static func guidance(health: ContextHealth, configured: Bool, runtime: RuntimeCheck,
+                         collecting: Bool) -> Guidance {
+        var shown = Guidance()
+        if health == .attention {
+            shown.startGuide = !configured
+            // With the start guide on screen, "no tool connected" is already said.
+            let reasons = ContextHealth.attentionReasons(configured: configured || shown.startGuide,
+                                                         runtime: runtime)
+            if !reasons.isEmpty { shown.reason = reasons.joined(separator: " · ") }
+        }
+        shown.collectionOff = !collecting
+        return shown
+    }
+
+    private var startGuide: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("시작하기").font(.system(size: DashboardFont.headline, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(["연결 탭에서 Claude Code나 Codex를 연결해요",
+                           "연결한 도구를 다시 시작해요",
+                           "평소처럼 코딩하면 여기에 기록이 쌓여요"].enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(index + 1)").font(.system(size: DashboardFont.footnote, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Text(step).font(.system(size: DashboardFont.body))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button { ui.navigate(to: .connections) } label: {
+                Label("연결하기", systemImage: "link")
+                    .font(.system(size: DashboardFont.body, weight: .semibold))
+                    .foregroundStyle(Brand.onAccent)
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(Brand.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PanelPressStyle())
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dashboardCard(radius: 22, padding: compact ? 12 : 14)
+    }
+
+    private func reasonRow(_ reason: String) -> some View {
+        Button { ui.navigate(to: .connections) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(Brand.caution)
+                    .accessibilityHidden(true)
+                Text("확인할 것 · " + reason)
+                    .font(.system(size: DashboardFont.body, weight: .medium))
+                    .foregroundStyle(Brand.caution)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .dashboardCard(radius: 16, padding: 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelPressStyle())
+        .accessibilityHint("연결 화면 열기")
+    }
+
+    private var collectionCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("AI 사용량 집계가 꺼져 있어요").font(.system(size: DashboardFont.headline, weight: .semibold))
+            Text("켜면 Claude Code·Codex의 로컬 세션 기록을 읽어 사용량과 작업 상태를 보여 줘요. 기록에는 대화와 도구 출력이 들어 있을 수 있어요.")
+                .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                // The same switch as 설정 → 개인 정보 → AI 로컬 로그 집계.
+                Button("집계 켜기") { AppSettings.shared.agentLogsEnabled = true }
+                    .controlSize(.small)
+                Button("설정에서 보기") { ui.openSettings(at: .privacy) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: DashboardFont.caption))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dashboardCard(radius: 22, padding: compact ? 12 : 14)
     }
 
     // MARK: Today in ContextOS
@@ -54,13 +163,15 @@ struct PopoverHome: View {
                 HStack(spacing: 6) {
                     tile("\(today.hints)", nil, "파일 안내")
                     tile("\(today.calls)", nil, "AI의 요청")
-                    tile("\(today.receiptSent)", "/\(today.reads)", "다시 안 보냄")
+                    tile("\(today.receiptSent)", "/\(today.reads)", ContextTerms.receipt)
+                        .help(ContextTerms.receiptExplanation(sent: today.receiptSent, reads: today.reads))
                 }
                 Text("요청에 나온 파일·함수 위치를 알려 주고, AI가 이미 받은 코드는 다시 안 보내요")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if today.incomplete > 0 {
-                    Text("빠진 코드 있음 \(today.incomplete)회 · 필요한 코드를 일부 못 보냈어요")
+                    Text("\(ContextTerms.incomplete) \(today.incomplete)회 · 필요한 코드를 일부 못 보냈어요")
                         .font(.system(size: 12)).foregroundStyle(Brand.caution)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if today.isEmpty {
                     Text("오늘 기록된 ContextOS 호출이 아직 없어요")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -115,7 +226,7 @@ struct PopoverHome: View {
         .dashboardCard(radius: 22, padding: 6)
     }
 
-    /// "Claude 사용 중 · Codex 7일 호출 없음"
+    /// "Claude 사용 중 · Codex 7일 넘게 호출 없음"
     static func connectionSummary(_ agents: [DetectedAgent], use: ContextUse, now: Date = Date()) -> String {
         let configured = agents.filter { $0.connection.isConfigured && ManagedAgent(rawValue: $0.name) != nil }
         guard !configured.isEmpty else { return "연결된 도구 없음" }
@@ -124,16 +235,19 @@ struct PopoverHome: View {
             switch AgentCardStatus.of(configured: true, lastCall: use.clients[agent.name]?.lastCall, now: now) {
             case .inUse: return name + " 사용 중"
             case .calledRecently(let date): return name + " " + LiveHeader.ago(date, now: now) + " 호출"
-            case .quiet: return name + " 7일 호출 없음"
+            case .awaitingFirstCall: return name + " 첫 호출 대기"
+            case .quiet: return name + " 7일 넘게 호출 없음"
             case .notConnected: return name + " 연결 안 됨"
             }
         }.joined(separator: " · ")
     }
 
+    /// Only a tool that was called before and then went quiet is a warning;
+    /// one just connected and not yet called is not.
     static func connectionNeedsAttention(_ agents: [DetectedAgent], use: ContextUse, now: Date = Date()) -> Bool {
         agents.contains { agent in
             agent.connection.isConfigured && ManagedAgent(rawValue: agent.name) != nil
-                && AgentCardStatus.of(configured: true, lastCall: use.clients[agent.name]?.lastCall, now: now) == .quiet
+                && AgentCardStatus.of(configured: true, lastCall: use.clients[agent.name]?.lastCall, now: now).isWarning
         }
     }
 
@@ -359,11 +473,11 @@ struct PanelDock: View {
         .padding(.top, 4)
         .padding(.bottom, 12)
         .background {
-            if !ui.hidePrivateDetails {
-                Button("빌드 로그") { BuildLogWindow.show() }
-                    .keyboardShortcut("b", modifiers: .command)
-                    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            }
+            // Available while details are hidden too; the log window then
+            // hides names and paths itself.
+            Button("빌드 로그") { BuildLogWindow.show(hidePrivateDetails: ui.hidePrivateDetails) }
+                .keyboardShortcut("b", modifiers: .command)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
         .animation(PanelMotion.rubber(reduced: reduced), value: ui.page)
         .animation(PanelMotion.rubber(reduced: reduced), value: ui.showSettings)

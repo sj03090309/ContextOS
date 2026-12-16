@@ -43,9 +43,20 @@ final class AppSettings: ObservableObject {
         var breathes: Bool { self == .always }
     }
 
-    /// Show today's savings next to 뭉치 in the menu bar.
+    /// Show today's estimated tokens not sent next to 뭉치 in the menu bar.
+    /// Off unless the user turned it on: the saving is an estimate that no
+    /// experiment has confirmed, so it is not put in front of everyone.
     @Published var showMenuBarSavings: Bool {
         didSet { defaults.set(showMenuBarSavings, forKey: Keys.menuBarSavings) }
+    }
+
+    /// The settings switch for `showMenuBarSavings`.
+    static let menuBarSavingsTitle = "메뉴 막대에 덜 전달한 토큰 (추정)"
+
+    /// The menu-bar text beside 뭉치: empty when off or nothing was saved, and
+    /// marked "≈" so it never reads as a measured count.
+    static func menuBarSavingsText(saved: Int, show: Bool) -> String {
+        show && saved > 0 ? "≈" + TokenEstimator.korean(saved) : ""
     }
 
     @Published var mascotMotion: MascotMotion {
@@ -93,7 +104,8 @@ final class AppSettings: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         agentLogsEnabled = AgentLogCollectionPolicy.permits(defaults: defaults, applicationBundleIdentifier: "com.contextos.app")
-        showMenuBarSavings = defaults.object(forKey: Keys.menuBarSavings) as? Bool ?? true
+        // A choice already saved (on or off) is kept; only a fresh install starts off.
+        showMenuBarSavings = defaults.object(forKey: Keys.menuBarSavings) as? Bool ?? false
         mascotMotion = defaults.string(forKey: Keys.mascotMotion)
             .flatMap(MascotMotion.init(rawValue:)) ?? .whileWorking
         mascotTint = defaults.string(forKey: Keys.mascotTint)
