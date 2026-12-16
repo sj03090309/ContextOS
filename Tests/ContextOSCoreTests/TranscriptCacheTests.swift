@@ -15,7 +15,7 @@ struct TranscriptCacheTests {
     private func claudeLine(input: Int) -> String {
         """
         {"type":"assistant","timestamp":"2026-07-01T10:00:00.000Z","cwd":"/tmp/proj","message":\
-        {"usage":{"input_tokens":\(input),"cache_read_input_tokens":0,"cache_creation_input_tokens":0,\
+        {"id":"\(UUID().uuidString)","usage":{"input_tokens":\(input),"cache_read_input_tokens":0,"cache_creation_input_tokens":0,\
         "output_tokens":10}}}
         """
     }

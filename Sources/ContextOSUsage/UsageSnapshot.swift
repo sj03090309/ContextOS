@@ -219,9 +219,19 @@ public struct ConcurrentUsageSnapshot: Sendable, Equatable {
     /// Complete app-only model totals. Widget rankings remain a top-three view.
     public var todayModels: [TodayModelUsage]
     public var week: WeekUsage
-    public init(widget: WidgetUsageSnapshot = .init(), sessions: [ObservedSession] = [], aiExecution: AIExecutionSummary = .init(), todayModels: [TodayModelUsage] = [], week: WeekUsage = .init()) {
+    /// agent → how well its recent usage records were understood. Show a
+    /// "log format may have changed" notice when `formatWarning` is set.
+    public var formatHealth: [String: UsageFormatHealth]
+    /// The latest plan limits Codex logged. Show only `current(at:)`.
+    public var codexRateLimits: AgentRateLimits?
+    public init(widget: WidgetUsageSnapshot = .init(), sessions: [ObservedSession] = [], aiExecution: AIExecutionSummary = .init(), todayModels: [TodayModelUsage] = [], week: WeekUsage = .init(),
+                formatHealth: [String: UsageFormatHealth] = [:], codexRateLimits: AgentRateLimits? = nil) {
         self.widget = widget; self.sessions = sessions; self.aiExecution = aiExecution; self.todayModels = todayModels
-        self.week = week
+        self.week = week; self.formatHealth = formatHealth; self.codexRateLimits = codexRateLimits
+    }
+    /// Agents whose recent records look like a changed log format.
+    public var formatWarningAgents: [String] {
+        formatHealth.filter(\.value.formatWarning).keys.sorted()
     }
 }
 

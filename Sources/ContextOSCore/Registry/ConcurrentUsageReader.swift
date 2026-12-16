@@ -6,23 +6,9 @@ import ContextOSUsage
 /// arguments, output, or credential fields. Raw JSONL bytes stay transient.
 /// App presence is supplied separately by AppKit and never affects accounting.
 public final class ConcurrentUsageReader: @unchecked Sendable {
-    private struct Counter: Decodable {
-        var input_tokens: Int64?
-        var output_tokens: Int64?
-        var cached_input_tokens: Int64?
-        var cache_read_input_tokens: Int64?
-        var cache_creation_input_tokens: Int64?
-        var total_tokens: Int64?
-        func total(claude: Bool) -> Int64? {
-            let fields = [input_tokens, output_tokens, cached_input_tokens,
-                          cache_read_input_tokens, cache_creation_input_tokens, total_tokens].compactMap { $0 }
-            guard fields.allSatisfy({ $0 >= 0 }), !fields.isEmpty else { return nil }
-            if !claude { return total_tokens } // Includes cached input + reasoning; do not add them again.
-            guard let input_tokens, let output_tokens else { return nil }
-            return [input_tokens, output_tokens, cache_read_input_tokens ?? 0,
-                    cache_creation_input_tokens ?? 0].reduce(0, UsageNumbers.add)
-        }
-    }
+    // Counters are read into `UsageCounters` and judged by `UsageRecordRules`,
+    // the same rule `AgentSessionReader` applies to the all-time totals.
+    private typealias Counter = UsageCounters
     private struct Block: Decodable { var type: String?; var id: String?; var tool_use_id: String? }
     private struct Message: Decodable {
         var id: String?; var model: String?; var usage: Counter?; var stop_reason: String?
@@ -40,6 +26,22 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         }
     }
     private struct Info: Decodable { var total_token_usage: Counter? }
+    /// `rate_limits` of a Codex `token_count` event. A shape this version does
+    /// not know yields no windows; it never makes the line unreadable.
+    private struct RateLimits: Decodable {
+        struct Window: Decodable {
+            var used_percent: Double?; var window_minutes: Int?
+            var resets_at: Double?; var resets_in_seconds: Double?
+        }
+        private enum Keys: String, CodingKey { case primary, secondary }
+        var windows: [(name: String, window: Window)] = []
+        init(from decoder: Decoder) throws {
+            guard let c = try? decoder.container(keyedBy: Keys.self) else { return }
+            for key in [Keys.primary, .secondary] {
+                if let window = try? c.decodeIfPresent(Window.self, forKey: key) { windows.append((key.stringValue, window)) }
+            }
+        }
+    }
     private enum Source: Decodable {
         case named(String), subagent, unknown
         private enum Keys: String, CodingKey { case subagent }
@@ -55,11 +57,14 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var forked_from_id: String?; var info: Info?
         var source: Source?; var originator: String?
         var thread_id: String?; var response_id: String?; var usage: Counter?
+        var rate_limits: RateLimits?
     }
     private struct Envelope: Decodable {
         var type: String?; var timestamp: String?; var sessionId: String?; var uuid: String?
         var cwd: String?; var isMeta: Bool?; var isSidechain: Bool?
         var message: Message?; var payload: Payload?
+        /// Top-level usage, read as a fallback exactly as the all-time reader does.
+        var usage: Counter?
     }
     private struct Metric {
         var date: Date; var tokens: Int64; var model: String; var project: String; var cumulative: Int64? = nil; var sequence = 0
@@ -78,7 +83,11 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var runIncomplete = false
         var hasResponseRecords = false
         var issues = Set<CollectionIssue>()
+        var tally = UsageFormatHealth()
+        var rateLimits: AgentRateLimits?
         mutating func mark(_ issue: CollectionIssue) { partial = true; issues.insert(issue) }
+        /// A usage-like line the shared rule rejected.
+        mutating func fail(_ issue: CollectionIssue) { mark(issue); tally.failedLines += 1 }
     }
     private var rows: [String: Row] = [:]
     private struct MemoKey: Equatable {
@@ -125,6 +134,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var discoveryStates: [CollectionState] = []
         var decodedRows: [(String, [String: Row], CollectionState, Date?, Set<CollectionIssue>, Bool)] = []
         var readFailure = false
+        var formatHealth: [String: UsageFormatHealth] = [:]
+        var codexRateLimits: AgentRateLimits?
         for (index, source) in sources.enumerated() {
             let (agent, _, claude) = source
             let discovery = discoveries[index]
@@ -144,6 +155,9 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     continue
                 }
                 issues.formUnion(row.issues)
+                formatHealth[agent, default: UsageFormatHealth()].add(row.tally)
+                if !claude, let limits = row.rateLimits,
+                   limits.observedAt > (codexRateLimits?.observedAt ?? .distantPast) { codexRateLimits = limits }
                 if row.inherited && !row.hasResponseRecords { issues.insert(.inheritedHistory) }
                 collecting = collecting || row.needsMoreRead
                 if row.partial || (row.inherited && !row.hasResponseRecords) || row.needsMoreRead { state = .partial }
@@ -205,9 +219,23 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         for (agent, merged, initialState, latest, initialIssues, collecting) in decodedRows {
             var state = initialState
             var issues = initialIssues
-            var seenResponses = Set<String>()
             var hasAccounting = false
             var modelKeys: [String: UsageModelKey] = [:]
+            // A record copied into several sessions counts once, as in the
+            // all-time totals: a resumed Claude session repeats its parent's
+            // messages under its own sessionId. The copy with the largest
+            // total wins, credited to the session that was active earliest.
+            var owners: [String: (identity: String, metric: Metric)] = [:]
+            for (identity, row) in merged.sorted(by: {
+                let l = $0.value.lastEvent ?? .distantPast, r = $1.value.lastEvent ?? .distantPast
+                return l != r ? l < r : $0.key < $1.key
+            }) {
+                for (key, metric) in row.metrics where metric.cumulative == nil && (metric.response || !row.hasResponseRecords) {
+                    if let owner = owners[key] {
+                        if metric.tokens > owner.metric.tokens { owners[key] = (owner.identity, metric) }
+                    } else { owners[key] = (identity, metric) }
+                }
+            }
             for (identity, row) in merged.sorted(by: { $0.key < $1.key }) {
                 if agent == "Codex" {
                     runEvents += row.runEvents.map { .init(id: identity + ":" + $0.id, kind: $0.kind, date: $0.date) }
@@ -231,7 +259,10 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     var metric = ordered[metricIndex].value
                     let metricKey = ordered[metricIndex].key
                     metricIndex += 1
-                    if metric.response && !seenResponses.insert(metricKey).inserted { continue }
+                    if metric.cumulative == nil {
+                        guard let owner = owners[metricKey], owner.identity == identity else { continue }
+                        metric = owner.metric
+                    }
                     while metricIndex < ordered.count {
                         let next = ordered[metricIndex].value
                         guard next.date == metric.date, next.sequence == metric.sequence,
@@ -306,7 +337,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             providers: providers),
             sessions: sessions.sorted { ($0.lastEvent ?? .distantPast) > ($1.lastEvent ?? .distantPast) },
             aiExecution: ExplicitAIRuns.summarize(runEvents, now: now, timeZone: timeZone,
-                incomplete: runIncomplete || readFailure, available: discoveries[0].state != .unavailable), todayModels: todayModels, week: week)
+                incomplete: runIncomplete || readFailure, available: discoveries[0].state != .unavailable), todayModels: todayModels, week: week,
+            formatHealth: formatHealth, codexRateLimits: codexRateLimits)
         if !readFailure { memo = (key, value, phases) }
         return value
     }
@@ -432,7 +464,12 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     : ["response_item", "world_state", "compacted", "inter_agent_communication_metadata"]
                 if type.map({ !nonAccounting.contains($0) }) ?? true { row.mark(.oversizedRecord) }
             }) { bytes in
-            guard let e = try? JSONDecoder().decode(Envelope.self, from: Data(bytes)) else { row.mark(.malformedRecord); return }
+            guard let e = try? JSONDecoder().decode(Envelope.self, from: Data(bytes)) else {
+                row.mark(.malformedRecord)
+                let markers = claude ? UsageRecordRules.claudeUsageMarkers : UsageRecordRules.codexUsageMarkers
+                if markers.contains(where: { LineReader.contains(bytes, $0) }) { row.tally.failedLines += 1 }
+                return
+            }
             self.consume(e, claude: claude, now: now, row: &row, capacity: capacity)
         }
         guard let result else { return nil }
@@ -440,6 +477,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         readBudget = max(0, readBudget - result.bytesRead)
         row.skippingLongLine = skipping
         row.needsMoreRead = !result.reachedEOF && row.offset + count < fileSize
+        row.tally.bytesRead += count
         row.offset += count; row.size = fileSize; row.inode = fileInode; row.mtime = mtime
         rows[file.path] = row
         revision &+= 1
@@ -479,13 +517,28 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         if let model = e.message?.model ?? (e.type == "turn_context" ? p?.model : nil) {
             row.model = Self.safeLabel(model, fallback: "모델 미상")
         }
-        guard let stamp = e.timestamp, stamp.utf8.count <= 64, let epoch = TimeKeys.epoch(fromISO8601: stamp) else {
-            if e.message?.usage != nil || p?.type == "token_count" || e.type == "token_usage_record" { row.mark(.invalidRecord) }
+        guard let stamp = e.timestamp, let epoch = UsageRecordRules.epoch(stamp) else {
+            let usageLike = claude ? (e.message?.usage ?? e.usage) != nil
+                : e.type == "token_usage_record" || (e.type == "event_msg" && p?.type == "token_count" && p?.info?.total_token_usage != nil)
+            if usageLike { row.fail(.invalidRecord) }
+            else if p?.type == "token_count" { row.mark(.invalidRecord) }
             if !claude && ["task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted"].contains(p?.type ?? "") { row.runIncomplete = true }
             return
         }
         let date = Date(timeIntervalSince1970: epoch)
         guard date <= now.addingTimeInterval(300) else { row.mark(.invalidRecord); return }
+        if !claude, e.type == "event_msg", p?.type == "token_count", let limits = p?.rate_limits,
+           date >= (row.rateLimits?.observedAt ?? .distantPast) {
+            let windows = limits.windows.compactMap { item -> RateLimitWindow? in
+                guard let used = item.window.used_percent, used.isFinite, used >= 0, used <= 1000 else { return nil }
+                let minutes = item.window.window_minutes.flatMap { $0 > 0 ? $0 : nil }
+                var resets: Date?
+                if let at = item.window.resets_at, at.isFinite, at > 0 { resets = Date(timeIntervalSince1970: at) }
+                else if let after = item.window.resets_in_seconds, after.isFinite, after >= 0 { resets = date.addingTimeInterval(after) }
+                return RateLimitWindow(name: item.name, windowMinutes: minutes, usedPercent: used, resetsAt: resets)
+            }
+            if !windows.isEmpty { row.rateLimits = AgentRateLimits(agent: "Codex", observedAt: date, windows: windows) }
+        }
         let isNewest = date >= (row.lastEvent ?? .distantPast)
         if isNewest {
             let kind = p?.type ?? ""
@@ -532,18 +585,20 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             // Request-level records need stable ownership and response IDs.
             // Unknown shapes are an explicit scope exclusion, not a read error;
             // malformed counters in the supported shape remain a failure.
-            guard let response = p?.response_id, !response.isEmpty, response.utf8.count <= 128,
-                  let thread = p?.thread_id, !thread.isEmpty, thread.utf8.count <= 128 else {
-                row.issues.insert(.unsupportedAccounting); return
+            let verdict = UsageRecordRules.codexRequest(responseID: p?.response_id, threadID: p?.thread_id,
+                                                        usage: p?.usage, timestamp: stamp)
+            let key: String, tokens: Int64
+            switch verdict {
+            case .unsupported: row.issues.insert(.unsupportedAccounting); row.tally.failedLines += 1; return
+            case .invalid: row.fail(.invalidRecord); return
+            case .counted(let k, let t, _): key = k; tokens = t
             }
-            guard let usage = p?.usage, let tokens = usage.total(claude: false) else {
-                row.mark(.invalidRecord); return
-            }
+            row.tally.recognizedLines += 1
+            guard let thread = p?.thread_id else { return }
             if row.session.isEmpty { row.session = thread }
             // Inherited parent requests retain their original thread identity.
             guard thread == row.session else { return }
             row.hasResponseRecords = true
-            let key = "response:" + response
             if let old = row.metrics[key] {
                 if old.tokens != tokens { row.mark(.invalidRecord) }
                 return
@@ -553,16 +608,20 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             return
         }
         guard !row.inherited else { return } // Legacy cumulative fork history has no safe ownership boundary.
-        if claude, let usage = e.message?.usage {
-            guard let tokens = usage.total(claude: true), let id = e.message?.id, id.utf8.count <= 128 else { row.mark(.invalidRecord); return }
-            let key = "message:" + id
+        if claude, let usage = e.message?.usage ?? e.usage {
+            guard case .counted(let key, let tokens, _) = UsageRecordRules.claude(
+                messageID: e.message?.id, usage: usage, timestamp: stamp) else { row.fail(.invalidRecord); return }
+            row.tally.recognizedLines += 1
             if let old = row.metrics[key], old.tokens >= tokens { return }
             guard row.metrics[key] != nil || row.metrics.count + row.runEvents.count < capacity else { row.mark(.recordLimit); return }
             row.metrics[key] = Metric(date: row.metrics[key]?.date ?? date, tokens: tokens,
                                       model: row.model, project: row.project)
         } else if !claude, e.type == "event_msg", p?.type == "token_count", let usage = p?.info?.total_token_usage {
             guard !row.hasResponseRecords else { return }
-            guard let total = usage.total(claude: false) else { row.mark(.invalidRecord); return }
+            guard let (total, _) = UsageRecordRules.codexCumulative(usage: usage, timestamp: stamp) else {
+                row.fail(.invalidRecord); return
+            }
+            row.tally.recognizedLines += 1
             let key = "counter:" + stamp + ":" + String(total)
             guard !row.seen.contains(key) else { return }
             guard row.metrics.count + row.runEvents.count < capacity else { row.mark(.recordLimit); return }

@@ -124,6 +124,7 @@ private struct CachedSessionAccounting: Codable {
     // Optional so earlier saved states still decode.
     var skipping: Bool?
     var issues: [CollectionIssue]?
+    var tally: UsageFormatHealth?
 }
 
 public struct SessionCacheRow: Sendable {
@@ -154,6 +155,10 @@ public struct SessionCacheRow: Sendable {
     public var skippingLongLine = false
     /// Why this parse is incomplete, e.g. a skipped over-long usage record.
     public var issues: Set<CollectionIssue> = []
+    /// Usage lines recognized / failed in the bytes parsed since this count
+    /// began. Rows saved before it existed start from zero bytes, so they can
+    /// never raise a format warning on their own.
+    public var formatTally = UsageFormatHealth()
 
     public init(path: String, agent: String, mtime: Double, size: Int,
                 cursor: Double = 0, lastProject: String = "",
@@ -521,6 +526,7 @@ public final class UsageStore {
                 out[path]?.fileIdentity = cached.fileIdentity
                 out[path]?.skippingLongLine = cached.skipping ?? false
                 out[path]?.issues = Set(cached.issues ?? [])
+                out[path]?.formatTally = cached.tally ?? UsageFormatHealth()
             }
         }
         return out
@@ -586,7 +592,8 @@ public final class UsageStore {
                     let data = try JSONEncoder().encode(CachedSessionAccounting(mtime: row.mtime, size: row.size,
                         fileIdentity: row.fileIdentity, accounting: row.codexAccounting, claude: row.claudeAccounting,
                         skipping: row.skippingLongLine ? true : nil,
-                        issues: row.issues.isEmpty ? nil : CollectionIssue.allCases.filter(row.issues.contains)))
+                        issues: row.issues.isEmpty ? nil : CollectionIssue.allCases.filter(row.issues.contains),
+                        tally: row.formatTally == UsageFormatHealth() ? nil : row.formatTally))
                     sqlite3_reset(accountingStmt)
                     bindText(accountingStmt, 1, row.path)
                     bindText(accountingStmt, 2, String(decoding: data, as: UTF8.self))

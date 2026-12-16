@@ -28,9 +28,9 @@ struct AgentSessionReaderTests {
 
     /// One Claude Code transcript line with a usage block.
     private func claudeLine(_ timestamp: String, input: Int, output: Int,
-                            cwd: String = "/tmp/proj") -> String {
+                            cwd: String = "/tmp/proj", id: String = UUID().uuidString) -> String {
         """
-        {"type":"assistant","timestamp":"\(timestamp)","cwd":"\(cwd)","message":{"usage":\
+        {"type":"assistant","timestamp":"\(timestamp)","cwd":"\(cwd)","message":{"id":"\(id)","usage":\
         {"input_tokens":\(input),"cache_read_input_tokens":0,"cache_creation_input_tokens":0,\
         "output_tokens":\(output)}}}
         """
@@ -112,7 +112,7 @@ struct AgentSessionReaderTests {
     @Test("a line with no cwd inherits the last directory seen, across chunks")
     func inheritsLastCwd() throws {
         let bare = """
-        {"type":"assistant","timestamp":"2026-07-01T11:00:00.000Z","message":{"usage":\
+        {"type":"assistant","timestamp":"2026-07-01T11:00:00.000Z","message":{"id":"bare","usage":\
         {"input_tokens":7,"output_tokens":0}}}
         """
         let url = try tempFile("session.jsonl",
@@ -242,7 +242,7 @@ struct AgentSessionReaderTests {
 
         // The writer finishes that line; its tokens now count, exactly once.
         try append(url, "tant\",\"timestamp\":\"2026-07-01T10:05:00.000Z\",\"cwd\":\"/tmp/proj\"," +
-                   "\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
+                   "\"message\":{\"id\":\"tail\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
         let second = try #require(AgentSessionReader.row(for: url, agent: "Claude Code", cached: first))
         #expect(second.tokens == 130)
     }
@@ -279,7 +279,7 @@ struct AgentSessionReaderTests {
     /// A usage record padded past any test cap; parsed whole it would add `input`.
     private func hugeClaudeLine(_ timestamp: String, input: Int, pad: Int) -> String {
         """
-        {"type":"assistant","timestamp":"\(timestamp)","cwd":"/tmp/proj","message":{"usage":\
+        {"type":"assistant","timestamp":"\(timestamp)","cwd":"/tmp/proj","message":{"id":"\(UUID().uuidString)","usage":\
         {"input_tokens":\(input),"output_tokens":0},"content":"\(String(repeating: "x", count: pad))"}}
         """
     }
@@ -349,7 +349,7 @@ struct AgentSessionReaderTests {
         #expect(second.size == size - partial.utf8.count)
 
         try append(url, "tant\",\"timestamp\":\"2026-07-01T11:05:00.000Z\",\"cwd\":\"/tmp/proj\"," +
-                   "\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
+                   "\"message\":{\"id\":\"tail\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
         let third = try #require(AgentSessionReader.row(for: url, agent: "Claude Code", cached: second, maximumLineBytes: cap))
         let full = try #require(AgentSessionReader.row(for: url, agent: "Claude Code", cached: nil, maximumLineBytes: cap))
         #expect(third.tokens == 185)
