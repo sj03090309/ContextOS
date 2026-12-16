@@ -105,6 +105,15 @@ struct ContextUseTests {
         #expect(PopoverHome.connectionSummary([], use: use, now: now) == "연결된 도구 없음")
     }
 
+    @Test("A chart bar drops the decimal only when the figure would not fit")
+    func barTokens() {
+        #expect(TodayDashboardData.barTokens(39_172_000) == "3917만")
+        #expect(TodayDashboardData.barTokens(33_385_000) == "3339만")
+        #expect(TodayDashboardData.barTokens(3_127_000) == "312.7만")
+        #expect(TodayDashboardData.barTokens(300_000_000) == "3억")
+        #expect(TodayDashboardData.barTokens(nil) == "—")
+    }
+
     @Test("Deliveries from before completeness was kept show no pill")
     func deliveryPill() {
         #expect(DeliveryRow.pill(nil) == nil)

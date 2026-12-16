@@ -27,6 +27,13 @@ enum TodayDashboardData {
         value.map { TokenEstimator.korean(Int($0)) } ?? "—"
     }
 
+    /// A chart bar is about 30pt wide: from 1000만 the decimal goes, so the
+    /// figure is not cut off ("3917.2만" → "3917만").
+    static func barTokens(_ value: Int64?) -> String {
+        guard let value, value >= 10_000_000, value < 100_000_000 else { return tokens(value) }
+        return "\((value + 5_000) / 10_000)만"
+    }
+
     static func week(_ snapshot: ConcurrentUsageSnapshot) -> [Day] {
         snapshot.widget.days.map { day in
             let agents = snapshot.week.agentDays[day.date] ?? [:]
@@ -645,7 +652,7 @@ private struct TodayWeekChart: View {
         let spoken = day.total == nil ? "기록 없음"
             : "\(TodayDashboardData.tokens(day.total)) 토큰, Claude \(TodayDashboardData.tokens(day.claude)), Codex \(TodayDashboardData.tokens(day.codex))"
         return VStack(spacing: 3) {
-            Text(TodayDashboardData.tokens(day.total))
+            Text(TodayDashboardData.barTokens(day.total))
                 .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7)
             VStack(spacing: claude > 0 && claude < height ? 1 : 0) {

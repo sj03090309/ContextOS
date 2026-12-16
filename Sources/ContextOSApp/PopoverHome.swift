@@ -228,8 +228,14 @@ private struct PopoverRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(warn ? Brand.caution : Color.primary)
+                    // The popover is narrow: a value that does not fit breaks
+                    // at its "·" instead of cutting off what follows.
+                    ViewThatFits(in: .horizontal) {
+                        Text(value)
+                        Text(value.replacingOccurrences(of: " · ", with: "\n")).lineLimit(2)
+                    }
+                    .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(warn ? Brand.caution : Color.primary)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 4)

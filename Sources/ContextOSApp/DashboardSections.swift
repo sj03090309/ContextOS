@@ -48,12 +48,18 @@ struct LiveHeader: View {
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                     } else {
-                        Text(Self.headerDetail(live, enabled: agentLogCollectionEnabled,
-                                               lastCall: lastCall, now: context.date))
+                        let detail = Self.headerDetail(live, enabled: agentLogCollectionEnabled,
+                                                       lastCall: lastCall, now: context.date)
+                        // Beside the mascot and buttons there is room for one
+                        // part a line, so a longer status breaks at its "·".
+                        ViewThatFits(in: .horizontal) {
+                            Text(detail).lineLimit(1)
+                            Text(detail.replacingOccurrences(of: " · ", with: "\n")).lineLimit(2)
+                        }
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(detail)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
