@@ -165,7 +165,7 @@ public struct CodeSlicer: Sendable {
         for imp in parsed.imports { keep.formUnion(imp.line...lexicon.declarationEnd(start: imp.line - 1)) }
         // Multiline JS imports have `from` on a later line and therefore need
         // not appear in the line-oriented parser's import edge list.
-        if language == .typescript || language == .javascript {
+        if language.scriptHost == .typescript || language == .javascript {
             for i in lines.indices where lexicon.codeLines[i].trimmingCharacters(in: .whitespaces).hasPrefix("import ") {
                 keep.formUnion((i + 1)...lexicon.declarationEnd(start: i))
             }
@@ -450,7 +450,7 @@ public struct CodeSlicer: Sendable {
     }
 
     private static func bindingName(_ line: String, language: Language) -> String? {
-        switch language {
+        switch language.scriptHost {
         case .csharp: return csharpMember.firstCaptured(in: line)
         case .swift: return swiftBinding.firstCaptured(in: line)
         case .python: return pythonBinding.firstCaptured(in: line) ?? pythonAnnotation.firstCaptured(in: line)

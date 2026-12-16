@@ -64,6 +64,14 @@ public struct ProjectScanner: Sendable {
                 return ignored
             }
 
+            // Names in this listing, built only when a context-dependent
+            // directory name (`build`, `vendor`, …) needs its siblings.
+            var siblingNames: Set<String>?
+            func hasSibling(_ name: String) -> Bool {
+                if siblingNames == nil { siblingNames = Set(entries.map(\.lastPathComponent)) }
+                return siblingNames!.contains(name)
+            }
+
             for entry in entries {
                 // One `lstat` answers type, size and both timestamps. It never
                 // follows a link, so reading outside the root, directory cycles,
@@ -79,7 +87,8 @@ public struct ProjectScanner: Sendable {
                 let relative = dirRelative.isEmpty ? component : dirRelative + "/" + component
 
                 if kind == S_IFDIR {
-                    if filter.shouldSkipDirectory(named: name) { continue }
+                    if filter.shouldSkipDirectory(named: name, atRoot: dirRelative.isEmpty, sibling: hasSibling,
+                                                  child: { Self.exists(entry.path + "/" + $0) }) { continue }
                     if ignored(relative, isDirectory: true) { continue }
                     stack.append((entry, relative, scopes))
                     continue
@@ -116,6 +125,12 @@ public struct ProjectScanner: Sendable {
 
         results.sort { $0.relativePath < $1.relativePath }
         return results
+    }
+
+    /// Whether anything (file, directory or link) is at `path`, not following links.
+    static func exists(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0
     }
 
     /// The spelling a non-ASCII name is indexed and delivered under.

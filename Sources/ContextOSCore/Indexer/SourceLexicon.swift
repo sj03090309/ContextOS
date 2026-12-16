@@ -14,9 +14,12 @@ struct SourceLexicon {
     let uncertain: Bool
 
     init(source: String, language: Language, lines: [String]? = nil) {
-        self.language = language
+        // A Vue/Svelte component lexes as TypeScript over its `<script>`
+        // blocks; template and style lines are blank code on the same lines.
+        self.language = language.scriptHost
         self.lines = lines ?? source.components(separatedBy: "\n")
-        var scanner = Masker(bytes: Array(source.utf8), language: language)
+        let bytes = language.scriptHost == language ? Array(source.utf8) : ComponentScript.blankingNonScript(Array(source.utf8))
+        var scanner = Masker(bytes: bytes, language: language.scriptHost)
         scanner.code()
         codeLines = String(decoding: scanner.masked, as: UTF8.self).components(separatedBy: "\n")
         literalLines = scanner.literalLines

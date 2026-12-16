@@ -51,7 +51,39 @@ extension ModuleConfiguration {
             scopes.typeScript[directory] = own.resolved(over: parents)
             typeScriptCount += 1
         }
+        scopes.workspaces = loadWorkspaces(access: access, paths: paths, indexed: indexed)
         return scopes
+    }
+
+    /// Packages selected by the root `package.json` `workspaces` and
+    /// `pnpm-workspace.yaml` `packages`, read from their indexed manifests,
+    /// at most `WorkspacePackages.maximumPackages`, shallow first.
+    static func loadWorkspaces(access: ProjectFileAccess, paths: [String], indexed: (String) -> Bool) -> WorkspacePackages {
+        func read(_ path: String) -> Data? {
+            indexed(path) ? try? access.read(path, maximumBytes: maximumBytes) : nil
+        }
+        var globs = read("package.json").flatMap(WorkspacePackages.patterns(packageJSON:)) ?? []
+        if let data = read("pnpm-workspace.yaml"), let text = String(data: data, encoding: .utf8) {
+            globs += WorkspacePackages.patterns(pnpmWorkspace: text)
+        }
+        guard !globs.isEmpty else { return WorkspacePackages() }
+        let manifests = paths.filter { $0.hasSuffix("/package.json") && indexed($0) }.map { ($0 as NSString).deletingLastPathComponent }
+        let directories = WorkspacePackages.directories(matching: globs, among: manifests)
+            .sorted { ($0.split(separator: "/").count, $0) < ($1.split(separator: "/").count, $1) }
+            .prefix(WorkspacePackages.maximumPackages)
+        var result = WorkspacePackages()
+        for directory in directories {
+            guard let data = read(directory + "/package.json"),
+                  let (name, package) = WorkspacePackages.manifest(data, directory: directory) else { continue }
+            if result.ambiguous.contains(name) { continue }
+            if result.byName[name] != nil {
+                result.byName[name] = nil
+                result.ambiguous.insert(name)
+            } else {
+                result.byName[name] = package
+            }
+        }
+        return result
     }
 
     static let maximumScopes = 64

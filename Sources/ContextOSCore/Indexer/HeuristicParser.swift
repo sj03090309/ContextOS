@@ -4,14 +4,14 @@ import Foundation
 /// lexical view for comments, literals and source ranges. It does not perform
 /// type checking or provide the guarantees of a full language parser.
 public struct HeuristicParser: LanguageParser {
-    static let cacheRevision = "lexical-declarations-7"
+    static let cacheRevision = "lexical-declarations-8"
 
     public init() {}
 
     public func supports(_ language: Language) -> Bool {
         switch language {
         case .swift, .python, .javascript, .typescript, .go, .rust, .java, .kotlin,
-             .c, .cpp, .ruby, .objectiveC, .csharp, .php, .dart, .scala:
+             .c, .cpp, .ruby, .objectiveC, .csharp, .php, .dart, .scala, .vue, .svelte:
             return true
         case .unknown:
             return false
@@ -24,6 +24,8 @@ public struct HeuristicParser: LanguageParser {
     }
 
     func parse(lexicon: SourceLexicon, language: Language) -> ParsedFile {
+        // Vue/Svelte: the lexicon already blanked everything but `<script>`.
+        let language = language.scriptHost
         let rules = Self.rules(for: language)
         guard !rules.isEmpty else { return .empty }
 
@@ -371,8 +373,8 @@ public struct HeuristicParser: LanguageParser {
                 Rule(pattern: rx(#"\b(?:class|trait|object|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.type)),
                 Rule(pattern: rx(#"\bdef\s+([A-Za-z_][A-Za-z0-9_]*)"#), result: .symbol(.function))
             ]
-        case .unknown:
-            return []
+        case .vue, .svelte, .unknown:
+            return [] // components parse with their `scriptHost` rules
         }
     }
 

@@ -31,6 +31,7 @@ struct ProjectModuleResolver {
     }
 
     func resolve(_ module: String, from path: String, language: Language) -> String? {
+        let language = language.scriptHost
         switch language {
         case .python, .typescript, .javascript: return resolveScript(module, from: path, language: language)
         case .java, .kotlin: return resolveQualified(module)
@@ -89,8 +90,9 @@ struct ProjectModuleResolver {
     /// A configured or module-local specifier: failing to resolve it means
     /// missing context, not an external package.
     func isLocal(_ module: String, language: Language, from path: String? = nil) -> Bool {
-        switch language {
-        case .typescript, .javascript: return scriptConfiguration(for: path).aliasTargets(for: module) != nil
+        switch language.scriptHost {
+        case .typescript, .javascript:
+            return scriptConfiguration(for: path).aliasTargets(for: module) != nil || scopes.workspaces.package(for: module) != nil
         case .go: return goPackage(module, from: path) != nil
         case .rust: return ["crate::", "self::", "super::"].contains(where: module.hasPrefix)
         default: return false
@@ -129,6 +131,11 @@ struct ProjectModuleResolver {
                 aliased = true
                 bases += targets.compactMap { normalize($0.split(separator: "/").map(String.init)) }
             }
+            // A monorepo package by its `package.json` name (`@scope/pkg`).
+            if let targets = scopes.workspaces.targets(for: module) {
+                aliased = true
+                bases += targets
+            }
             if let baseURL = configuration.baseURL, let base = normalize((baseURL + "/" + module).split(separator: "/").map(String.init)) {
                 bases.append(base)
             }
@@ -138,9 +145,12 @@ struct ProjectModuleResolver {
             var candidates = [base]
             if language == .python { candidates += [base + ".py", base + "/__init__.py"] }
             else {
-                candidates += ["ts", "tsx", "js", "jsx"].map { base + "." + $0 }
-                candidates += ["ts", "tsx", "js", "jsx"].map { base + "/index." + $0 }
-                if base.hasSuffix(".js") { candidates += [String(base.dropLast(3)) + ".ts", String(base.dropLast(3)) + ".tsx"] }
+                candidates += Self.scriptExtensions.map { base + "." + $0 }
+                candidates += Self.scriptExtensions.map { base + "/index." + $0 }
+                // ESM TypeScript imports the emitted name: `./a.js` is `a.ts`.
+                for (emitted, sources) in Self.emittedExtensions where base.hasSuffix(emitted) {
+                    candidates += sources.map { String(base.dropLast(emitted.count)) + $0 }
+                }
             }
             if let match = candidates.first(where: allowed) { return match }
         }
@@ -149,6 +159,11 @@ struct ProjectModuleResolver {
         let matches = stems[stem.lowercased()] ?? []
         return matches.count == 1 ? matches.first : nil
     }
+
+    static let scriptExtensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+    static let emittedExtensions: [(String, [String])] = [
+        (".js", [".ts", ".tsx"]), (".jsx", [".tsx"]), (".mjs", [".mts"]), (".cjs", [".cts"])
+    ]
 
     /// `com.foo.Bar` names a file ending in `com/foo/Bar.java` or `.kt`; a
     /// member/nested import falls back to its enclosing class. Wildcards and
