@@ -7,6 +7,8 @@ import Foundation
 struct ModuleScopes: Sendable, Equatable {
     var typeScript: [String: ModuleConfiguration] = [:]
     var goModules: [String: String] = [:]
+    /// JS/TS monorepo packages from the root workspace declaration.
+    var workspaces = WorkspacePackages()
 
     var root: ModuleConfiguration {
         var configuration = typeScript[""] ?? ModuleConfiguration()

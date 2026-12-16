@@ -45,10 +45,18 @@ public final class FileWatcher: @unchecked Sendable {
         if path == root { return true }
         let relative = String(path.dropFirst(root.count + 1))
         let parts = relative.split(separator: "/").map(String.init)
-        if parts.dropLast().contains(where: filter.shouldSkipDirectory) { return false }
+        // The scanner's rule: a context-dependent name (`build`, `vendor`, …)
+        // is skipped at the root or beside/holding its ecosystem's marker.
+        func skipped(_ index: Int) -> Bool {
+            let parent = ([root] + parts[..<index]).joined(separator: "/")
+            return filter.shouldSkipDirectory(named: parts[index], atRoot: index == 0,
+                                              sibling: { ProjectScanner.exists(parent + "/" + $0) },
+                                              child: { ProjectScanner.exists(parent + "/" + parts[index] + "/" + $0) })
+        }
+        if parts.indices.dropLast().contains(where: skipped) { return false }
         if SensitiveFilePolicy.isSensitivePath(relative) { return false }
         guard let name = parts.last else { return true }
-        if isDirectory { return !filter.shouldSkipDirectory(named: name) }
+        if isDirectory { return !skipped(parts.count - 1) }
         if name == ".gitignore" { return true } // changed ignore rules invalidate the index
         if name == ".contextos" || name == ".git" { return false }
         return !filter.shouldSkipFile(named: name)

@@ -21,6 +21,9 @@ public enum Language: String, Sendable, CaseIterable {
     case php
     case dart
     case scala
+    /// Single-file components: only their `<script>` blocks are code.
+    case vue
+    case svelte
     case unknown
 
     /// Best-effort detection from a file extension (without the leading dot).
@@ -29,7 +32,7 @@ public enum Language: String, Sendable, CaseIterable {
         case "swift": return .swift
         case "py", "pyi": return .python
         case "js", "jsx", "mjs", "cjs": return .javascript
-        case "ts", "tsx": return .typescript
+        case "ts", "tsx", "mts", "cts": return .typescript
         case "go": return .go
         case "rs": return .rust
         case "java": return .java
@@ -42,6 +45,8 @@ public enum Language: String, Sendable, CaseIterable {
         case "php": return .php
         case "dart": return .dart
         case "scala", "sc": return .scala
+        case "vue": return .vue
+        case "svelte": return .svelte
         default: return .unknown
         }
     }
@@ -98,6 +103,16 @@ public enum Language: String, Sendable, CaseIterable {
         return cpp ? .cpp : .c
     }
 
+    /// The language whose lexer, parser and import rules read this file's
+    /// code. A Vue/Svelte component is read as TypeScript (a superset of the
+    /// JavaScript it may hold) over its `<script>` blocks only.
+    public var scriptHost: Language {
+        switch self {
+        case .vue, .svelte: return .typescript
+        default: return self
+        }
+    }
+
     /// Whether this is source code (denser tokenization) vs prose/markup.
     public var isCode: Bool {
         self != .unknown
@@ -121,6 +136,8 @@ public enum Language: String, Sendable, CaseIterable {
         case .php: return "PHP"
         case .dart: return "Dart"
         case .scala: return "Scala"
+        case .vue: return "Vue"
+        case .svelte: return "Svelte"
         case .unknown: return "Unknown"
         }
     }

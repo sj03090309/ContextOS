@@ -25,7 +25,7 @@ struct LanguageCoverageTests {
         #expect(Language.detect(fromExtension: "dart") == .dart)
         #expect(Language.detect(fromExtension: "scala") == .scala)
         #expect(Language.detect(fromExtension: "sc") == .scala)
-        #expect(Language.detect(fromExtension: "vue") == .unknown)
+        #expect(Language.detect(fromExtension: "vue") == .vue)
         #expect([Language.csharp, .php, .dart, .scala].map(\.displayName) == ["C#", "PHP", "Dart", "Scala"])
         #expect(Language.allCases.filter { $0 != .unknown }.allSatisfy { parser.supports($0) && $0.isCode })
     }

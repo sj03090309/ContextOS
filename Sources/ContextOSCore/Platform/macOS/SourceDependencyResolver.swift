@@ -154,7 +154,7 @@ final class SourceDependencyResolver {
                 }
         }
 
-        if document.language == .typescript || document.language == .javascript || document.language == .python {
+        if document.language.scriptHost == .typescript || document.language == .javascript || document.language == .python {
             let lines = document.lexicon.lines
             for index in lines.indices {
                 let masked = document.lexicon.codeLines[index].trimmingCharacters(in: .whitespaces)
