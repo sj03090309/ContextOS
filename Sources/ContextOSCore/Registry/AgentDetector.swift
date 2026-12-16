@@ -16,17 +16,22 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
     /// Whether the agent's prompt hook runs ContextOS (Claude Code's
     /// settings.json, Codex's hooks.json). Nil where the agent has no such hook.
     public var promptHook: Bool?
+    /// Hook events a connection made by an older ContextOS lacks while its
+    /// prompt hook is registered: applying the connection again adds them.
+    public var missingHookEvents: [String]
     public var id: String { name }
 
     public init(name: String, present: Bool, detail: String? = nil,
                 connection: ContextOSConnectionStatus = .unsupported,
-                usage: LocalUsageStatus = .unavailable, promptHook: Bool? = nil) {
+                usage: LocalUsageStatus = .unavailable, promptHook: Bool? = nil,
+                missingHookEvents: [String] = []) {
         self.name = name
         self.present = present
         self.detail = detail
         self.connection = connection
         self.usage = usage
         self.promptHook = promptHook
+        self.missingHookEvents = missingHookEvents
     }
 }
 
@@ -106,13 +111,17 @@ public enum AgentDetector {
         if exists(".claude", home: home) {
             let projects = countEntries(".claude/projects", home: home)
             let config = home.appendingPathComponent(".claude.json")
+            let settings = try? Data(contentsOf: home.appendingPathComponent(".claude/settings.json"))
+            let hook = settings.map(ConnectionManager.registersPromptHook(settings:)) ?? false
             agents.append(DetectedAgent(
                 name: "Claude Code", present: true,
                 detail: projects.map { "프로젝트 \($0)개" },
                 connection: mcpStatus(in: config),
                 usage: transcriptUsage(agent: "Claude Code", snapshot: usage),
-                promptHook: (try? Data(contentsOf: home.appendingPathComponent(".claude/settings.json")))
-                    .map(ConnectionManager.registersPromptHook(settings:)) ?? false
+                promptHook: hook,
+                missingHookEvents: hook ? settings.map {
+                    ConnectionManager.missingHookEvents(settings: $0, registrations: RuntimeContract.claudeHookEvents)
+                } ?? [] : []
             ))
         }
 

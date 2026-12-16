@@ -22,13 +22,15 @@ ContextOS는 자체 LLM API, 원격 서버, 계정, 결제, 텔레메트리, 자
 | `~/Library/Application Support/ContextOS/outline-first` | "큰 파일은 목차 먼저"를 켰다는 표시(내용 없는 파일). 끄면 지움 |
 | `~/.contextos-backups/` | 변경 전 설정 전체, 연결 관리 기록, 로컬 잠금 파일 |
 | 앱 UserDefaults | 메뉴바 표시·마스코트 동작 등 UI 선호 설정 |
-| Claude/Codex 설정·지침 | 적용을 선택한 ContextOS MCP·훅·마커 지침 항목. Claude 훅은 `UserPromptSubmit`·`Stop`·`PreToolUse`(`Read`)에 등록 |
+| Claude/Codex 설정·지침 | 적용을 선택한 ContextOS MCP·훅·마커 지침 항목. Claude 훅은 `UserPromptSubmit`·`Stop`·`PreToolUse`(`Read`)·`PostToolUse`(`Bash\|Grep`)에 등록 |
 
 최적화 요청은 비밀값을 가린 뒤 앞 200자까지 로컬 사용 기록에 남을 수 있습니다. 민감 파일 참조는 가리지만 요청 문장 자체에 포함된 비밀번호·개인정보를 완전히 탐지하는 기능은 없습니다. UI와 백업을 공유하기 전 내용을 확인하세요. 앱 사용 기록과 백업은 자동 만료되지 않으며, 앱을 제거해도 남습니다. 원래 AI 도구 로그는 삭제하지 않습니다.
 
 MCP 도구 호출과 훅의 힌트 주입은 같은 DB의 `tool_calls_daily`에 **횟수만** 더합니다. 한 줄은 날짜·프로젝트 경로·도구 이름 하나이고, 값은 호출 수, `read_optimized`에 receipt를 돌려준 수, 그 receipt가 살아 있는 전달 기록과 맞은 수, 그래서 생략한 본문 수, 필요한 코드를 빼고 "불완전"으로 표시한 응답 수입니다. 기억이 파일 읽기·세션 복원·훅으로 자동 전달된 횟수는 도구 이름 대신 `memory_note`로 셉니다. 같은 DB의 `client_calls_daily`에는 날짜와 에이전트 이름(MCP 클라이언트가 보낸 이름을 "Claude Code"·"Codex"·"기타" 셋 중 하나로 바꾼 값)별 호출 수와 마지막 호출 시각만 남깁니다. 최적화 기록(`usage`)에는 빠진 코드 조각의 **개수**를 더합니다. 요청 문장, 파일 이름, 호출별 기록은 남기지 않습니다. 365일이 지난 날짜는 다음 기록 때 지웁니다. `contextos usage`가 이 횟수를 읽어 보여 주며, DB가 아직 없으면 새로 만들지 않습니다.
 
 연결을 적용하면 Claude Code는 `Read`를 실행하기 전마다 `contextos hook`을 실행해 읽으려는 파일 경로와 세션 ID·모델 ID를 넘깁니다. "큰 파일은 목차 먼저"(기본 꺼짐)가 꺼져 있어도 실행되며, 그때는 모델 ID만 프로젝트 `.contextos`에 기록하고 아무것도 출력하지 않습니다. 켜져 있으면 2만 자가 넘는 코드 파일을 이 컴퓨터에서 읽어 선언 이름과 줄 번호로 된 목차를 세션·파일마다 한 번 Claude Code에 돌려주고, 횟수만 `read_outline`으로 셉니다. 민감 파일은 목차를 만들지 않고, Claude 설정 파일의 `permissions`에 `Read` 거부·확인 규칙이 있거나 설정 파일을 읽지 못하면 작동하지 않습니다. 효과는 확인되지 않았습니다(실측 24회에서 발동 0회).
+
+연결을 적용하면 Claude Code는 셸 명령(`Bash`)과 `Grep`을 실행한 뒤마다 `contextos hook`을 실행해 명령·검색어와 그 출력, 세션 ID를 넘깁니다. 첫 명령이 `grep`·`rg`·`git grep`이고 검색어가 코드식 이름이며 출력이 40줄 이하일 때만, 이미 색인된 프로젝트에서 그 이름의 정의 본문(최대 2개, 이름당 40줄, 2,000자, 비밀값 가림, 민감 파일 제외)을 이 컴퓨터에서 읽어 돌려줍니다. 검색이 0건이면 정의 위치만 알려 줍니다. 그 밖의 명령은 읽지 않고 그대로 통과합니다. 명령·출력·이름은 저장하지 않으며, 세션마다 이미 보낸 이름은 해시로 프로젝트 `.contextos`에 남기고 횟수만 `search_followup`으로 셉니다.
 
 `scripts/measure_agent_usage.py`는 사용자가 직접 실행할 때만 `~/.claude/projects`의 Claude Code 기록을 읽어, ContextOS 도구 호출 수·receipt 반환·힌트와 실제 수정 파일의 겹침을 **숫자로만** 출력합니다. 대화 내용·코드·다른 프로젝트의 파일 이름은 출력하지 않고 아무것도 보내지 않습니다. `--calibration-out`을 주면 ContextOS가 돌려준 결과 본문을 지정한 폴더에 저장하므로(토큰 추정 보정용), 저장소 안의 폴더는 거부하며 쓴 뒤에는 지우는 것이 좋습니다.
 

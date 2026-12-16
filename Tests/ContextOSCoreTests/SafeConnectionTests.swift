@@ -117,10 +117,10 @@ final class SafeConnectionTests: XCTestCase {
         ((group["hooks"] as? [[String: Any]]) ?? []).compactMap { $0["command"] as? String }
     }
 
-    /// A new connection registers the hook for three events, the Read one
-    /// under its own matcher; disconnecting removes those entries and nothing
-    /// of the user's.
-    func testConnectRegistersThreeHookEventsAndDisconnectRemovesOnlyOurs() throws {
+    /// A new connection registers the hook for four events, the tool ones
+    /// under their own matchers; disconnecting removes those entries and
+    /// nothing of the user's.
+    func testConnectRegistersFourHookEventsAndDisconnectRemovesOnlyOurs() throws {
         try write(".claude/settings.json", #"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/audit/guard"}]},{"matcher":"Read","hooks":[{"type":"command","command":"/audit/read-log","timeout":5}]}],"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"/audit/format"}]}]}}"#)
         let userGroups = try hookGroups("PreToolUse") as NSArray
         try manager.apply(manager.previewConnect(.claudeCode))
@@ -134,7 +134,9 @@ final class SafeConnectionTests: XCTestCase {
         let groups = try hookGroups("PreToolUse")
         XCTAssertEqual(groups.map { $0["matcher"] as? String }, ["Bash", "Read", "Read"])
         XCTAssertEqual(groups.map(commands), [["/audit/guard"], ["/audit/read-log"], ["/audit/contextos hook"]])
-        XCTAssertEqual(try hookEntries("PostToolUse").count, 1)
+        let after = try hookGroups("PostToolUse")
+        XCTAssertEqual(after.map { $0["matcher"] as? String }, ["Edit", "Bash|Grep"])
+        XCTAssertEqual(after.map(commands), [["/audit/format"], ["/audit/contextos hook"]])
         XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
 
         try manager.apply(manager.previewDisconnect(.claudeCode))
@@ -159,7 +161,7 @@ final class SafeConnectionTests: XCTestCase {
             (receipt["mutations"] as! [[String: Any]]).filter { $0["kind"] as? String == "hook" }
                 .compactMap { ($0["path"] as? [String])?.last }
         }
-        XCTAssertEqual(recordedHooks(receipt), ["UserPromptSubmit", "Stop", "PreToolUse"])
+        XCTAssertEqual(recordedHooks(receipt), ["UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse"])
         receipt["mutations"] = (receipt["mutations"] as! [[String: Any]]).filter { ($0["path"] as? [String]) != ["hooks", "PreToolUse"] }
         try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
         var settings = try json(".claude/settings.json")
@@ -178,13 +180,50 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertEqual(try hookEntries("UserPromptSubmit").count, 1)
         XCTAssertEqual(try hookEntries("Stop").count, 1)
         XCTAssertEqual(recordedHooks(try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]),
-                       ["UserPromptSubmit", "Stop", "PreToolUse"])
+                       ["UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse"])
         XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
 
         try manager.apply(manager.previewDisconnect(.claudeCode))
         XCTAssertEqual(try hookGroups("PreToolUse").map(commands), [["/audit/guard"]])
         XCTAssertTrue(try hookEntries("UserPromptSubmit").isEmpty)
         XCTAssertTrue(try hookEntries("Stop").isEmpty)
+        XCTAssertFalse(try read(".claude/settings.json").contains("contextos"))
+    }
+
+    /// A connection made on 2026-12-14 has three hooks. Its settings report
+    /// the missing `PostToolUse` (the app asks to apply again), and applying
+    /// again adds and records it; disconnecting removes all four.
+    func testConnectionWithoutTheSearchHookIsReportedAndGainsItOnReconnect() throws {
+        try write(".claude/settings.json", #"{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/audit/lint"}]}]}}"#)
+        // Detection counts only a hook whose program exists.
+        let binary = try write("bin/contextos", "#!/bin/sh\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        let manager = ConnectionManager(home: home, mcpBinaryPath: "/audit/contextos-mcp", cliBinaryPath: binary.path)
+        try manager.apply(manager.previewConnect(.claudeCode))
+        let settingsURL = home.appendingPathComponent(".claude/settings.json")
+        XCTAssertEqual(ConnectionManager.missingHookEvents(settings: try Data(contentsOf: settingsURL),
+                                                           registrations: RuntimeContract.claudeHookEvents), [])
+        let receiptURL = home.appendingPathComponent(".contextos-backups/owners/claude.json")
+        var receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]
+        receipt["mutations"] = (receipt["mutations"] as! [[String: Any]]).filter { ($0["path"] as? [String]) != ["hooks", "PostToolUse"] }
+        try JSONSerialization.data(withJSONObject: receipt).write(to: receiptURL)
+        var settings = try json(".claude/settings.json")
+        var hooks = settings["hooks"] as! [String: Any]
+        hooks["PostToolUse"] = (hooks["PostToolUse"] as! [[String: Any]]).filter { $0["matcher"] as? String != "Bash|Grep" }
+        settings["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: settings, options: [.withoutEscapingSlashes]).write(to: settingsURL)
+        XCTAssertEqual(ConnectionManager.missingHookEvents(settings: try Data(contentsOf: settingsURL),
+                                                           registrations: RuntimeContract.claudeHookEvents), ["PostToolUse"])
+
+        let reconnect = try manager.previewConnect(.claudeCode)
+        XCTAssertTrue(reconnect.hasChanges)
+        try manager.apply(reconnect)
+        XCTAssertEqual(try hookGroups("PostToolUse").map(commands), [["/audit/lint"], [binary.path + " hook"]])
+        XCTAssertEqual(ConnectionManager.missingHookEvents(settings: try Data(contentsOf: settingsURL),
+                                                           registrations: RuntimeContract.claudeHookEvents), [])
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
+        try manager.apply(manager.previewDisconnect(.claudeCode))
+        XCTAssertEqual(try hookGroups("PostToolUse").map(commands), [["/audit/lint"]])
         XCTAssertFalse(try read(".claude/settings.json").contains("contextos"))
     }
 

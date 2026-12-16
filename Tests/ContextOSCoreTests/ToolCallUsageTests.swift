@@ -138,6 +138,10 @@ struct ToolCallUsageTests {
         #expect(notesOnly.contains("기억 자동 전달(memory_note): 4회"))
         #expect(notesOnly.contains("기록된 호출이 없습니다"))
         #expect(!notesOnly.contains("  memory_note: 4회"))
+        // A definition added after a search is the hook's, not a tool call.
+        let followUps = text([ToolCallCount.searchFollowUp: ToolCallTotals(calls: 5)])
+        #expect(followUps.contains("검색 뒤 정의 안내(search_followup): 5회"))
+        #expect(!followUps.contains("  search_followup: 5회") && followUps.contains("기록된 호출이 없습니다"))
 
         let hintsOnly = text([ToolCallCount.promptHook: ToolCallTotals(calls: 9), "restore_session": ToolCallTotals(calls: 2)])
         #expect(hintsOnly.contains("힌트는 9번 넣었지만 read_optimized 호출은 없었습니다"))

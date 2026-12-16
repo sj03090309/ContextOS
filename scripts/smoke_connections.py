@@ -34,7 +34,13 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     for agent in ['Claude Code','Codex']:
         run('connect','--agent',agent,'--apply')
         connected=snapshot()
+        if agent=='Claude Code':
+            hooks=json.loads((home/'.claude/settings.json').read_text())['hooks']
+            assert {event:[g.get('matcher') for g in hooks[event]] for event in hooks}=={
+                'UserPromptSubmit':[None],'Stop':[None],'PreToolUse':['Read'],'PostToolUse':['Bash|Grep']},hooks
+            assert all(h['command']==f'{binary} hook' for groups in hooks.values() for g in groups for h in g['hooks'])
         if agent=='Codex':
+            assert set(json.loads((home/'.codex/hooks.json').read_text())['hooks'])=={'UserPromptSubmit','Stop'}
             stop=json.loads((home/'.codex/hooks.json').read_text())['hooks']['Stop']
             assert [h['command'] for g in stop for h in g['hooks']]==['/keep/other-hook',f'{binary} hook'],stop
         run('connect','--agent',agent,'--apply')
@@ -54,4 +60,4 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     before=snapshot()
     run('connect','--agent','Claude Code','--apply',success=False)
     assert snapshot()==before
-print('CLI smoke passed: preview/cancel, connect repetition, disconnect, restore, Codex hooks.json, malformed settings; temporary home only.')
+print('CLI smoke passed: preview/cancel, Claude hook events and matchers, connect repetition, disconnect, restore, Codex hooks.json, malformed settings; temporary home only.')

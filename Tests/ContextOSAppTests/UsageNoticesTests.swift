@@ -101,6 +101,16 @@ struct UsageNoticesTests {
         #expect(never.value == "꺼짐 · 연결하면 훅이 추가돼요" && never.tone == .plain)
     }
 
+    @Test("A Claude Code connection without the search hook asks to apply the connection again")
+    func claudeHookUpdate() {
+        let current = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 0, toolsWithHook: 1)
+        #expect(current.value == "✓ 켜짐" && current.tone == .good)
+        let older = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 3,
+                                      toolsWithHook: 1, missing: ["PostToolUse"])
+        #expect(older.value == "✓ 켜짐 · 연결을 다시 적용해 주세요" && older.tone == .warn)
+        #expect(older.help.contains("PostToolUse"))
+    }
+
     @Test("A hint count shared by two tools' hooks says so")
     func sharedHintCount() {
         let alone = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 4, toolsWithHook: 1)

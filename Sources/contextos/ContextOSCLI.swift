@@ -133,7 +133,9 @@ struct RestoreSettings: ParsableCommand {
 /// Claude Code hook. On `UserPromptSubmit` it (a) signals the menu-bar mascot to
 /// start eating this instant and (b) injects the files the prompt named, the
 /// project's test command (once) and saved notes; on `Stop` it signals the
-/// mascot to stop. Always exits 0 (never blocks the turn).
+/// mascot to stop; on `PreToolUse` (Read) it may answer with an outline; on
+/// `PostToolUse` (Bash, Grep) it may add the definition a search looked for.
+/// Any other event passes through. Always exits 0 (never blocks the turn).
 struct Hook: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Claude Code hook (reads stdin JSON; injects context + drives the mascot in real time)."
@@ -163,7 +165,9 @@ struct Hook: ParsableCommand {
     }
 
     static func handle(_ obj: [String: Any]) {
-        let event = (obj["hook_event_name"] as? String) ?? "UserPromptSubmit"
+        // An event this version does not answer passes through: no output,
+        // no mascot, no record.
+        guard let event = HookEvent(hookInput: obj) else { return }
 
         // Tool and stop events name the session's model; the MCP server, which
         // is told nothing, reads it from here. Before the returns below.
@@ -171,16 +175,21 @@ struct Hook: ParsableCommand {
         // model must not become a Claude Code session's in this project.
         if HookClient(hookInput: obj).recordsSessionModel { SessionModel.record(hookInput: obj) }
 
-        // A tool is about to run, not a turn starting: only the outline applies.
-        if event == "PreToolUse" {
+        switch event {
+        case .preToolUse:
+            // A tool is about to run, not a turn starting: only the outline applies.
             Self.outlineLargeRead(obj)
             return
-        }
-
-        // Real-time mascot control: the turn just ended → stop eating now.
-        if event == "Stop" {
+        case .postToolUse:
+            // A tool just ran: a search may be followed by its definition.
+            Self.followUpSearch(obj)
+            return
+        case .stop:
+            // Real-time mascot control: the turn just ended → stop eating now.
             Self.post(UsageStore.turnStopNotification)
             return
+        case .userPromptSubmit:
+            break
         }
         // The turn just started (user hit enter) → start eating now, for *any*
         // prompt, before the injection guards below.
@@ -246,6 +255,12 @@ struct Hook: ParsableCommand {
 
         if Self.emit(text) {
             if typedNote != nil { Self.recordTypedNote(root: root) }
+            // The named function's body went out: a search for it later in
+            // the session is not followed by the same body again.
+            if fileText != nil, let name = files?.snippetName {
+                let bodiesURL = Self.stateURL(root: root, sessionID: Self.contextKey(obj), kind: "bodies")
+                Self.savePreviousPaths(bodiesURL, Self.appending([SearchFollowUp.bodyKey(name)], to: bodiesURL))
+            }
             // Counted only when a file hint really went out, after it is written,
             // so injected hints can be compared with read_optimized calls: a
             // prompt that got only the test command or a note is not one. One
@@ -290,6 +305,45 @@ struct Hook: ParsableCommand {
         FileHandle.standardOutput.write(out)
         UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.readOutline, project: root.path),
                                   maxWaitMilliseconds: 100)
+    }
+
+    /// After a `grep`/`rg`/`git grep` (or the Grep tool) for a name written
+    /// as code, the definition the index holds exactly once, beside the
+    /// output; where it is defined when the search found nothing. Silent for
+    /// every other tool call, and in a project not yet indexed.
+    static func followUpSearch(_ obj: [String: Any]) {
+        guard let cwd = obj["cwd"] as? String else { return }
+        let root = URL(fileURLWithPath: cwd).standardizedFileURL
+        // The command first: almost every tool call ends here, opening nothing.
+        guard let search = SearchFollowUp.search(toolName: obj["tool_name"] as? String,
+                                                 toolInput: obj["tool_input"] as? [String: Any],
+                                                 toolResponse: obj["tool_response"], projectRoot: root),
+              ContextService.looksLikeProjectRoot(root),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent(".contextos").path) else { return }
+        let bodiesURL = Self.stateURL(root: root, sessionID: Self.contextKey(obj), kind: "bodies")
+        let shown = Self.loadPreviousPaths(bodiesURL)
+        guard let found = ContextService().searchFollowUp(search, projectRoot: root, excluding: shown),
+              Self.emit(found.text, event: "PostToolUse") else { return }
+        Self.savePreviousPaths(bodiesURL, Self.appending(found.keys, to: bodiesURL))
+        UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.searchFollowUp, project: root.path),
+                                  maxWaitMilliseconds: 100)
+    }
+
+    /// The conversation a hook event belongs to: the session, or a subagent
+    /// in it (`agent_id`), which starts without what the session was shown.
+    static func contextKey(_ obj: [String: Any]) -> String? {
+        let session = obj["session_id"] as? String
+        guard let agent = obj["agent_id"] as? String, !agent.isEmpty else { return session }
+        return (session ?? "default") + "-" + PromptSearch.key(agent)
+    }
+
+    /// Keys shown in one conversation, oldest dropped past `keysPerSession`.
+    static let keysPerSession = 400
+
+    private static func appending(_ keys: [String], to url: URL) -> [String] {
+        guard let data = try? Data(contentsOf: url),
+              let stored = try? JSONSerialization.jsonObject(with: data) as? [String] else { return keys }
+        return Array((stored.filter { !keys.contains($0) } + keys).suffix(keysPerSession))
     }
 
     /// Notes remembered as shown in one session; older ids may show again.

@@ -54,10 +54,10 @@ extension Hook {
 
     /// Writes `text` as the prompt's additional context. False when nothing was written.
     @discardableResult
-    static func emit(_ text: String) -> Bool {
+    static func emit(_ text: String, event: String = "UserPromptSubmit") -> Bool {
         let payload: [String: Any] = [
             "hookSpecificOutput": [
-                "hookEventName": "UserPromptSubmit",
+                "hookEventName": event,
                 "additionalContext": text
             ]
         ]

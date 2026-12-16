@@ -55,6 +55,11 @@ def main():
         assert successful(mcp, ["--version"], env) == contract["version"]
         if args.compare_to:
             assert json.loads(args.compare_to.read_text(encoding="utf-8")) == contract, "Platform/profile contract differs"
+        hook_events = contract["hook_events"]
+        assert hook_events["Claude Code"] == [
+            {"event": "UserPromptSubmit"}, {"event": "Stop"}, {"event": "PreToolUse", "matcher": "Read"},
+            {"event": "PostToolUse", "matcher": "Bash|Grep"}], hook_events
+        assert hook_events["Codex"] == [{"event": "UserPromptSubmit"}, {"event": "Stop"}], hook_events
         help_text = successful(cli, ["--help"], env)
         for name in contract["cli_commands"]:
             assert any(line.strip().startswith(name + " ") for line in help_text.splitlines()), f"Missing CLI command: {name}"
@@ -81,6 +86,15 @@ def main():
         assert messages[0]["result"]["serverInfo"]["version"] == contract["version"]
         assert messages[0]["result"]["protocolVersion"] == contract["mcp_protocol_version"]
         assert messages[1]["result"]["tools"] == contract["mcp_tools"], "Actual tools/list differs from contract"
+        if not args.preparation:
+            # An event the hook does not answer, and a tool call that is not a
+            # search, pass through: no output, nothing written.
+            for event in ({"hook_event_name": "SessionStart"},
+                          {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"},
+                           "tool_response": {"stdout": "login.py\n", "stderr": ""}}):
+                event = dict(event, cwd=str(project), session_id="contract")
+                result = run(cli, ["hook"], env, stdin=json.dumps(event))
+                assert result.returncode == 0 and result.stdout == "", (event, result.stdout, result.stderr)
         if args.preparation:
             for message in messages[3:]:
                 result = message["result"]
