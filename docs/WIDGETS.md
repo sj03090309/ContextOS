@@ -6,7 +6,9 @@ This candidate adds a real WidgetKit app extension, `NativeWidgets/ContextOSWidg
 - Medium: today's top-three model counts and relative bars, falling back to AI/tool ranks when model ranks are absent.
 - Large: seven-day bars and observed sum, plus today's model ranks (AI/tool fallback). Project ranks and the previous-day comparison remain in the app detail dashboard.
 
-The menu-bar dashboard also has an **AI 동시 세션** entry opening a larger live dashboard. This is independent of the widgets. It lists every discovered supported main session, its last lifecycle evidence, today's tokens and its retained-log total. App presence is a separate desktop-app observation and never establishes work or tokens. CLI process presence is not observed; the UI says so. Unsupported sources have no invented zero or workload.
+Token figures use the app's Korean 만/억 units (for example `3917만`, `1.2억`), shortened the same way as the app's chart bars; a day without a record is `—`. If saving the shared snapshot fails, the app shows "위젯 갱신 실패" in 설정 → 위젯 and retries on the next aggregation.
+
+In the menu-bar popover, the home page's **AI 사용량** row opens the **AI 사용량** page (a larger **AI 사용 현황** window exists only in review builds). This is independent of the widgets. It lists every discovered supported main session per provider and model, with its last lifecycle state and today's tokens. In the review window, app presence is a separate desktop-app observation and never establishes work or tokens. CLI process presence is not observed; the UI says so. Unsupported sources have no invented zero or workload.
 
 ## Data scope and accounting
 

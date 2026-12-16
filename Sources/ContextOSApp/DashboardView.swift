@@ -130,20 +130,25 @@ final class DashboardUIState: ObservableObject {
     /// Display only: what names and paths show. Connection actions work either way.
     @Published var hidePrivateDetails = true
 
-    /// The surface closed: details hide again, and a preview or notice from
-    /// before cannot appear when it reopens.
+    /// The surface closed: details hide again, and a preview or passing notice
+    /// from before cannot appear when it reopens. A notice that asks for a next
+    /// step (restart the tool) stays: closing the popover to go and restart the
+    /// tool is exactly what it asked for. It names no path or project.
     func surfaceClosed() {
         hidePrivateDetails = true
         pendingPreview?.cancel()
         pendingPreview = nil
         preparingAgent = nil
         connectionPreview = nil
-        noticeTask?.cancel()
-        notice = nil
+        if !noticeIsSticky { dismissNotice() }
     }
     @Published var connectionPreview: ConnectionPreview?
     @Published private(set) var preparingAgent: String?
     @Published private(set) var notice: String?
+    /// The notice stays until dismissed (or until `noticeAwaitsCall` is met).
+    @Published private(set) var noticeIsSticky = false
+    /// A sticky notice also clears itself once this agent calls after this time.
+    private(set) var noticeAwaitsCall: (agent: String, after: Date)?
     private var pendingPreview: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
 
@@ -169,13 +174,36 @@ final class DashboardUIState: ObservableObject {
         return task
     }
 
-    func showNotice(_ text: String) {
+    /// A passing confirmation fades after six seconds. A notice that asks the
+    /// user to do something next is `sticky`: it stays until they dismiss it,
+    /// or — with `awaitingCallFrom` — until that agent's first call arrives.
+    func showNotice(_ text: String, sticky: Bool = false, awaitingCallFrom agent: String? = nil,
+                    now: Date = Date()) {
         notice = text
+        noticeIsSticky = sticky
+        noticeAwaitsCall = sticky ? agent.map { ($0, now) } : nil
         noticeTask?.cancel()
+        noticeTask = nil
+        guard !sticky else { return }
         noticeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6))
-            if !Task.isCancelled { self?.notice = nil }
+            if !Task.isCancelled { self?.dismissNotice() }
         }
+    }
+
+    func dismissNotice() {
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = nil
+        noticeIsSticky = false
+        noticeAwaitsCall = nil
+    }
+
+    /// Clears a restart notice once the connected agent has really called.
+    func resolveNotice(with use: ContextUse) {
+        guard let awaited = noticeAwaitsCall,
+              let last = use.clients[awaited.agent]?.lastCall, last > awaited.after else { return }
+        dismissNotice()
     }
     /// Wired by the app's public window command; no independent data source.
     var openWindow: (() -> Void)?
@@ -342,11 +370,11 @@ struct DashboardView: View {
 // MARK: - Shared surfaces
 
 extension View {
-    /// A content card: a solid, borderless surface with generous corners.
+    /// A content card: a solid, borderless surface with the corner radius asked for.
     func dashboardCard(radius: CGFloat = 16, padding: CGFloat = 12) -> some View {
         self
             .padding(padding)
             .background(Brand.surface,
-                        in: RoundedRectangle(cornerRadius: max(radius, 18), style: .continuous))
+                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }

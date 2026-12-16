@@ -85,12 +85,21 @@ final class DashboardModel: ObservableObject {
         payload.timing = timing ?? WorkTimeController.shared.snapshot
         payload.smallMetric = metric ?? WorkTimeController.shared.smallMetric
         payload.showMascot = mascot ?? WorkTimeController.shared.showWidgetMascot
-        let published = try? widgetPublisher.publish(payload, to: container, force: force,
-                                                     preferenceChange: pendingWidgetPreferenceChange) {
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshotStore.kind)
+        do {
+            let published = try widgetPublisher.publish(payload, to: container, force: force,
+                                                        preferenceChange: pendingWidgetPreferenceChange) {
+                WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshotStore.kind)
+            }
+            if published { pendingWidgetPreferenceChange = false }
+            if widgetUpdateStatus != nil { widgetUpdateStatus = nil }
+        } catch {
+            // No path or system error text belongs on screen; the next save retries.
+            widgetUpdateStatus = "위젯 갱신 실패 · 위젯이 이전 값을 보여 줄 수 있어요. 다음 집계 때 다시 저장해요."
         }
-        if published == true { pendingWidgetPreferenceChange = false }
     }
+
+    /// Set when the last attempt to save the widget's shared snapshot failed.
+    @Published private(set) var widgetUpdateStatus: String?
 
     @Published var connectionBusy = false
     /// ContextOS's own calls, hints and receipts from the local counters.
@@ -786,8 +795,8 @@ final class DashboardModel: ObservableObject {
 
     private func prepareConnection(agent name: String, action: String, in ui: DashboardUIState) {
         guard !connectionBusy else { return }
-        guard let agent = ManagedAgent(rawValue: name) else { ui.showNotice("이 단계는 Claude Code·Codex 설정 관리를 지원합니다."); return }
-        guard let manager = Self.connectionManager() else { ui.showNotice("연결에 필요한 실행 파일을 찾지 못했습니다."); return }
+        guard let agent = ManagedAgent(rawValue: name) else { ui.showNotice("설정 관리는 Claude Code·Codex만 지원해요."); return }
+        guard let manager = Self.connectionManager() else { ui.showNotice("연결에 필요한 실행 파일을 찾지 못했어요. 앱을 다시 설치해 주세요."); return }
         ui.prepareConnection(agent: name) {
             try await Task.detached(priority: .userInitiated) {
                 switch action {
@@ -804,18 +813,45 @@ final class DashboardModel: ObservableObject {
               let manager = Self.connectionManager() else { return }
         connectionBusy = true
         Task {
-            let message: String
+            let notice: AppliedNotice
             do {
                 _ = try await Task.detached(priority: .userInitiated) { try manager.apply(preview) }.value
-                message = preview.hasChanges ? "설정 변경 완료 · 도구를 다시 시작해 주세요." : "변경할 설정이 없습니다."
+                notice = Self.appliedNotice(agent: preview.agent.rawValue, action: preview.action,
+                                            hasChanges: preview.hasChanges)
                 refreshAgentPresence()
                 refreshSlow(includeWeek: false, priority: .userInitiated)
-            } catch { message = error.localizedDescription }
+            } catch { notice = AppliedNotice(text: error.localizedDescription, sticky: false, awaitsCall: false) }
             connectionBusy = false
             if ui.connectionPreview?.id == preview.id {
                 ui.connectionPreview = nil
-                ui.showNotice(message)
+                ui.showNotice(notice.text, sticky: notice.sticky,
+                              awaitingCallFrom: notice.awaitsCall ? preview.agent.rawValue : nil)
             }
+        }
+    }
+
+    struct AppliedNotice: Equatable {
+        var text: String
+        /// Asks for a next step, so it stays until dismissed.
+        var sticky: Bool
+        /// Clears itself once the agent's first call after the change arrives.
+        var awaitsCall: Bool
+    }
+
+    /// What to say after a settings change was written. A change only takes
+    /// effect once the tool restarts, so that request stays on screen.
+    nonisolated static func appliedNotice(agent: String, action: String, hasChanges: Bool) -> AppliedNotice {
+        guard hasChanges else { return AppliedNotice(text: "바꿀 설정이 없어요.", sticky: false, awaitsCall: false) }
+        switch action {
+        case "disconnect":
+            return AppliedNotice(text: "\(agent) 연결을 해제했어요 · \(agent)를 다시 시작하면 반영돼요.",
+                                 sticky: true, awaitsCall: false)
+        case "restore":
+            return AppliedNotice(text: "\(agent) 설정을 백업으로 되돌렸어요 · \(agent)를 다시 시작하면 반영돼요.",
+                                 sticky: true, awaitsCall: false)
+        default:
+            return AppliedNotice(text: "\(agent) 설정을 바꿨어요 · \(agent)를 다시 시작해야 연결돼요. 첫 호출이 확인되면 이 안내는 사라져요.",
+                                 sticky: true, awaitsCall: true)
         }
     }
 

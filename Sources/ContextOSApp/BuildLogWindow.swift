@@ -99,6 +99,10 @@ enum ProjectWindowMemory {
     /// Asked for from elsewhere (the dashboard) and not yet shown.
     static var pendingDay: String?
     static var pendingDebtProject: String?
+    /// Follows the dashboard it was opened from: names, commit messages and
+    /// paths stay hidden until the user shows them. Reset to hidden on close,
+    /// the same rule the dashboard keeps.
+    static var hidePrivateDetails = true
 }
 
 extension Notification.Name {
@@ -111,6 +115,7 @@ struct BuildLogView: View {
     @StateObject private var model = BuildLogModel()
     @StateObject private var debtModel = CodeDebtModel()
     @State private var tab: ProjectTab = ProjectWindowMemory.tab
+    @State private var hidePrivate = ProjectWindowMemory.hidePrivateDetails
 
     var body: some View {
         VStack(spacing: 0) {
@@ -126,7 +131,7 @@ struct BuildLogView: View {
                     timeline
                 }
             case .debt:
-                CodeDebtView(model: debtModel)
+                CodeDebtView(model: debtModel, hidePrivateDetails: hidePrivate)
             }
         }
         .frame(minWidth: 760, minHeight: 560)
@@ -166,11 +171,20 @@ struct BuildLogView: View {
             case .debt:
                 // Debt is per-project; the build log spans every repo.
                 Picker("", selection: $debtModel.selected) {
-                    ForEach(debtModel.projects, id: \.path) { Text($0.name).tag(Optional($0.path)) }
+                    ForEach(Array(debtModel.projects.enumerated()), id: \.element.path) { index, project in
+                        Text(hidePrivate ? "프로젝트 \(index + 1)" : project.name).tag(Optional(project.path))
+                    }
                 }
                 .labelsHidden()
                 .frame(maxWidth: 220)
             }
+            Button {
+                hidePrivate.toggle()
+                ProjectWindowMemory.hidePrivateDetails = hidePrivate
+            } label: { Image(systemName: hidePrivate ? "eye.slash" : "eye") }
+                .buttonStyle(.borderless)
+                .help(hidePrivate ? "프로젝트 이름·커밋 메시지·경로 표시" : "프로젝트 이름·커밋 메시지·경로 숨기기")
+                .accessibilityValue(hidePrivate ? "숨김" : "표시 중")
             Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
                 .help("새로고침")
@@ -181,6 +195,7 @@ struct BuildLogView: View {
 
     /// A day or a project the dashboard asked this window to show.
     private func applyPending() {
+        hidePrivate = ProjectWindowMemory.hidePrivateDetails
         if let day = ProjectWindowMemory.pendingDay {
             ProjectWindowMemory.pendingDay = nil
             tab = .buildLog
@@ -216,8 +231,8 @@ struct BuildLogView: View {
         let s = model.log.summary
         return VStack(spacing: 8) {
             HStack(spacing: 8) {
-                statTile("추가된 줄", "+\(s.added.formatted())", .green)
-                statTile("삭제된 줄", "−\(s.deleted.formatted())", .red)
+                statTile("추가된 줄", "+\(s.added.formatted())", Brand.positive)
+                statTile("삭제된 줄", "−\(s.deleted.formatted())", Brand.negative)
             }
             HStack(spacing: 8) {
                 statTile("커밋", "\(s.commits)", .primary)
@@ -273,13 +288,13 @@ struct BuildLogView: View {
 
     private var legend: some View {
         HStack(spacing: 4) {
-            Text("적음").font(.system(size: 9)).foregroundStyle(.secondary)
+            Text("적음").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
             ForEach([0.12, 0.3, 0.5, 0.75, 1.0], id: \.self) { opacity in
                 RoundedRectangle(cornerRadius: 2)
                     .fill(opacity == 0.12 ? Color.secondary.opacity(0.12) : Brand.accent.opacity(opacity))
                     .frame(width: 11, height: 11)
             }
-            Text("많음").font(.system(size: 9)).foregroundStyle(.secondary)
+            Text("많음").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
             Spacer()
         }
     }
@@ -350,8 +365,8 @@ struct BuildLogView: View {
 
             HStack(spacing: 8) {
                 if day.added > 0 || day.deleted > 0 {
-                    Text("+\(day.added.formatted())").foregroundStyle(.green)
-                    Text("−\(day.deleted.formatted())").foregroundStyle(.red)
+                    Text("+\(day.added.formatted())").foregroundStyle(Brand.positive)
+                    Text("−\(day.deleted.formatted())").foregroundStyle(Brand.negative)
                 }
                 if !day.commits.isEmpty {
                     Text("커밋 \(day.commits.count)").foregroundStyle(.secondary)
@@ -359,7 +374,7 @@ struct BuildLogView: View {
                 if day.uncommittedAdded > 0 || day.uncommittedDeleted > 0 {
                     Label("미커밋 +\(day.uncommittedAdded) −\(day.uncommittedDeleted)",
                           systemImage: "pencil.line")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Brand.caution)
                 }
             }
             .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -385,13 +400,14 @@ struct BuildLogView: View {
             VStack(alignment: .leading, spacing: 3) {
                 // The commit subject verbatim: it is already a human-written
                 // summary, and paraphrasing it locally could only make it wrong.
-                Text(commit.subject)
+                Text(hidePrivate ? "커밋 메시지 숨김" : commit.subject)
                     .font(.system(size: 12))
+                    .foregroundStyle(hidePrivate ? Color.secondary : Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    badge(commit.projectName, systemImage: "folder")
-                    Text("+\(commit.added)").foregroundStyle(.green)
-                    Text("−\(commit.deleted)").foregroundStyle(.red)
+                    badge(hidePrivate ? "프로젝트 숨김" : commit.projectName, systemImage: "folder")
+                    Text("+\(commit.added)").foregroundStyle(Brand.positive)
+                    Text("−\(commit.deleted)").foregroundStyle(Brand.negative)
                     Text("파일 \(commit.files)").foregroundStyle(.secondary)
                     ForEach(commit.agents, id: \.self) { agent in
                         badge(agent, systemImage: "sparkles")
@@ -444,9 +460,12 @@ enum BuildLogWindow {
     private static let releaseDelay: TimeInterval = 120
 
     /// Open the window — on one calendar day, or on one project's code debt.
-    static func show(day: String? = nil, debtProject: String? = nil) {
+    /// `hidePrivateDetails` carries over the dashboard's hidden state, so the
+    /// window can be opened while details are hidden without revealing them.
+    static func show(day: String? = nil, debtProject: String? = nil, hidePrivateDetails: Bool) {
         release?.invalidate()
         release = nil
+        ProjectWindowMemory.hidePrivateDetails = hidePrivateDetails
         if let day { ProjectWindowMemory.pendingDay = day }
         if let debtProject {
             ProjectWindowMemory.pendingDebtProject = debtProject
@@ -455,9 +474,8 @@ enum BuildLogWindow {
             ProjectWindowMemory.debtProject = debtProject
         }
         if let controller, let window = controller.window {
-            if day != nil || debtProject != nil {
-                NotificationCenter.default.post(name: .contextOSProjectWindowRequest, object: nil)
-            }
+            // Always: the hidden state may have changed even with no day or project.
+            NotificationCenter.default.post(name: .contextOSProjectWindowRequest, object: nil)
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -473,7 +491,12 @@ enum BuildLogWindow {
         window.isReleasedWhenClosed = false      // we hold it; AppKit must not free it
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
-            MainActor.assumeIsolated { scheduleRelease() }
+            MainActor.assumeIsolated {
+                // Closing hides details again, as closing the dashboard does.
+                ProjectWindowMemory.hidePrivateDetails = true
+                NotificationCenter.default.post(name: .contextOSProjectWindowRequest, object: nil)
+                scheduleRelease()
+            }
         }
 
         let holder = NSWindowController(window: window)

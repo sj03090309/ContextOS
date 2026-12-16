@@ -102,7 +102,7 @@ struct LiveHeader: View {
         switch health {
         case .active: return Brand.positiveDot
         case .attention: return Brand.caution
-        case .idle, .unknown: return Color.secondary.opacity(0.55)
+        case .idle, .awaitingFirstCall, .unknown: return Color.secondary.opacity(0.55)
         }
     }
 
@@ -200,8 +200,8 @@ struct CalendarCard: View {
             HStack(spacing: 4) {
                 ForEach(Self.weekdays, id: \.self) { day in
                     Text(day)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: DashboardFont.footnote))
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -334,14 +334,14 @@ struct CalendarCard: View {
             let usage = tokens > 0 ? TokenEstimator.korean(tokens) + " 토큰" : "AI 기록 없음"
             let use = model.contextUse.byDay[day]
             let context = use.map { figures in
-                " · 파일 안내 \(figures.hints) · AI의 요청 \(figures.calls)" + (figures.incomplete > 0 ? " · 빠진 코드 \(figures.incomplete)" : "")
+                " · 파일 안내 \(figures.hints) · AI의 요청 \(figures.calls)" + (figures.incomplete > 0 ? " · 빠진 코드 \(figures.incomplete)회" : "")
             } ?? ""
             detailContent(
                 title: Self.dayTitle(day),
                 facts: detail.map { $0.commits > 0 ? "커밋 \($0.commits)" : "커밋 없음" } ?? "…",
                 lead: usage + context,
                 added: detail?.added ?? 0, deleted: detail?.deleted ?? 0,
-                action: "이날 로그") { BuildLogWindow.show(day: day) }
+                action: "이날 로그") { BuildLogWindow.show(day: day, hidePrivateDetails: ui.hidePrivateDetails) }
         } else {
             let week = model.week
             let ai = week.commits > 0 ? " · AI \(week.aiCommits * 100 / week.commits)%" : ""
@@ -350,7 +350,7 @@ struct CalendarCard: View {
                 facts: "커밋 \(week.commits)" + ai,
                 lead: nil,
                 added: week.added, deleted: week.deleted,
-                action: "빌드 로그") { BuildLogWindow.show() }
+                action: "빌드 로그") { BuildLogWindow.show(hidePrivateDetails: ui.hidePrivateDetails) }
         }
     }
 
@@ -375,21 +375,21 @@ struct CalendarCard: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 6)
-            if !ui.hidePrivateDetails {
-                Button(action: perform) {
-                    HStack(spacing: 3) {
-                        Text(action)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .contentShape(Rectangle())
+            // Shown while details are hidden too: the log window hides names
+            // and paths itself in that case.
+            Button(action: perform) {
+                HStack(spacing: 3) {
+                    Text(action)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
                 }
-                .buttonStyle(PanelPressStyle())
+                .font(.system(size: 11.5, weight: .medium))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PanelPressStyle())
         }
         .padding(.leading, 11)
         .padding(.trailing, 8)
@@ -601,7 +601,10 @@ struct ProjectCard: View {
                     }
                     chip("터미널", "terminal") { Self.openTerminal(at: project.path) }
                     if FileManager.default.fileExists(atPath: project.path + "/.git") {
-                        chip("코드 부채", "checklist") { BuildLogWindow.show(debtProject: project.path) }
+                        // Only drawn while details are shown (`privateLabel == nil`).
+                        chip("코드 부채", "checklist") {
+                            BuildLogWindow.show(debtProject: project.path, hidePrivateDetails: false)
+                        }
                     }
                 }
                 .padding(.top, 3)
@@ -699,6 +702,8 @@ struct ActivityList: View {
             Text("−" + TokenEstimator.korean(e.savedTokens))
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Brand.positive)
+                .help("덜 전달한 토큰 · 추정 — 전체 파일을 보냈을 때와 비교한 값이에요")
+                .accessibilityLabel("덜 전달한 토큰 추정 \(TokenEstimator.korean(e.savedTokens))")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -743,11 +748,24 @@ struct AgentsList: View {
         let detectedOnly = model.agents.filter { ManagedAgent(rawValue: $0.name) == nil }
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if let notice = ui.notice {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                    Text(notice).lineLimit(3)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: ui.noticeIsSticky ? "arrow.clockwise.circle" : "info.circle")
+                        .accessibilityHidden(true)
+                    Text(notice)
+                        .foregroundStyle(ui.noticeIsSticky ? Color.primary : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { ui.dismissNotice() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PanelPressStyle())
+                    .help("안내 닫기")
+                    .accessibilityLabel("안내 닫기")
                 }
-                .font(.system(size: 11.5))
+                .font(.system(size: DashboardFont.caption))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -775,6 +793,9 @@ struct AgentsList: View {
             }
         }
         .animation(PanelMotion.response(reduced: reduced), value: ui.notice)
+        // A restart notice clears itself once that tool's first call arrives.
+        .onAppear { ui.resolveNotice(with: model.contextUse) }
+        .onChange(of: model.contextUse) { _, use in ui.resolveNotice(with: use) }
     }
 
     /// Connected tools first, then the ones a click away, then the rest.
@@ -795,24 +816,31 @@ struct AgentsList: View {
 /// What a managed agent's card says, decided without a view so it can be tested.
 enum AgentCardStatus: Equatable {
     case notConnected
+    /// Configured, with no call on record yet — normal right after connecting,
+    /// until the tool is restarted and used. Neutral, never a warning.
+    case awaitingFirstCall
     case inUse
     case calledRecently(Date)
+    /// Called before, but not in the last seven days. The only warning state.
     case quiet
 
     static func of(configured: Bool, lastCall: Date?, now: Date = Date()) -> AgentCardStatus {
         guard configured else { return .notConnected }
-        guard let lastCall else { return .quiet }
+        guard let lastCall else { return .awaitingFirstCall }
         let age = now.timeIntervalSince(lastCall)
         if age < ContextHealth.activeWindow { return .inUse }
         return age < 7 * 86_400 ? .calledRecently(lastCall) : .quiet
     }
 
+    var isWarning: Bool { self == .quiet }
+
     func label(now: Date = Date()) -> String {
         switch self {
         case .notConnected: return "연결 안 됨"
+        case .awaitingFirstCall: return "연결됨 · 첫 호출 대기"
         case .inUse: return "사용 중"
         case .calledRecently(let date): return "마지막 호출 " + LiveHeader.ago(date, now: now)
-        case .quiet: return "설정됐지만 7일간 호출 없음"
+        case .quiet: return "7일 넘게 호출 없음"
         }
     }
 }
@@ -827,32 +855,55 @@ private struct AgentCard: View {
         let client = model.contextUse.clients[agent.name]
         let status = AgentCardStatus.of(configured: agent.connection.isConfigured, lastCall: client?.lastCall)
         VStack(alignment: .leading, spacing: compact ? 10 : 12) {
-            HStack(spacing: 10) {
-                LogoBadge(subject: .agent(agent.name), side: compact ? 28 : 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(agent.name).font(.system(size: compact ? 13.5 : 16, weight: .semibold)).lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: compact ? 10.5 : 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
+            // The badge sits beside the name when both fit, and drops below it
+            // in the narrow popover rather than squeezing the name away.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    identity
+                    Spacer(minLength: 6)
+                    badge(status).fixedSize()
                 }
-                Spacer(minLength: 6)
-                badge(status).fixedSize()
+                VStack(alignment: .leading, spacing: 8) {
+                    identity
+                    badge(status).fixedSize()
+                }
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top),
                                      count: compact ? 2 : 4), alignment: .leading, spacing: 6) {
                 fact("MCP 서버", agent.connection.isConfigured ? "✓ 설정됨" : "설정 안 됨",
                      tone: agent.connection.isConfigured ? .good : .plain)
                 hookFact
-                fact("AI의 마지막 요청", lastCallText(client),
-                     tone: status == .quiet ? .warn : .plain)
+                fact("AI의 마지막 요청", lastCallText(client, status: status),
+                     tone: status.isWarning ? .warn : .plain)
                 fact("7일 호출", "\((client?.week ?? 0).formatted())회")
+            }
+            if status == .awaitingFirstCall {
+                Text("\(agent.name)를 다시 시작하면 연결돼요. 첫 요청이 오면 여기에 표시돼요.")
+                    .font(.system(size: DashboardFont.footnote))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             actions
         }
         .padding(compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.surface, in: RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous))
+    }
+
+    private var identity: some View {
+        HStack(spacing: 10) {
+            LogoBadge(subject: .agent(agent.name), side: compact ? 28 : 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(agent.name).font(.system(size: compact ? 13.5 : 16, weight: .semibold)).lineLimit(1)
+                // A long settings path shortens in the middle; it does not
+                // count toward whether the badge fits beside the name.
+                Text(subtitle)
+                    .font(.system(size: compact ? 10.5 : 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(idealWidth: 60, maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
     private var subtitle: String {
@@ -863,21 +914,29 @@ private struct AgentCard: View {
 
     @ViewBuilder
     private var hookFact: some View {
+        // Claude Code gets file hints from a prompt hook ContextOS registers;
+        // Codex has no such hook and reads its instructions from AGENTS.md.
         switch agent.promptHook {
         case .some(true):
             // A hint goes out only when a request names a file or function,
             // so a day without one is normal: say nothing rather than "0회".
             let hints = model.contextUse.today.hints
-            fact("프롬프트 훅", hints > 0 ? "✓ 등록됨 · 오늘 파일 안내 \(hints)회" : "✓ 등록됨", tone: .good)
+            fact("요청 때 파일 안내", hints > 0 ? "✓ 켜짐 · 오늘 \(hints)회" : "✓ 켜짐", tone: .good)
+                .help("요청에 파일·함수 이름이 나오면 그 위치를 AI에게 자동으로 알려 줘요 (Claude Code 프롬프트 훅).")
         case .some(false):
-            fact("프롬프트 훅", "등록 안 됨", tone: agent.connection.isConfigured ? .warn : .plain)
+            fact("요청 때 파일 안내", "꺼짐 · 연결을 다시 적용하면 켜져요",
+                 tone: agent.connection.isConfigured ? .warn : .plain)
+                .help("Claude Code 설정에 ContextOS 프롬프트 훅이 없어요.")
         case .none:
-            fact("프롬프트 훅", "지침 파일로 안내")
+            fact("요청 때 파일 안내", "AGENTS.md 지침으로 대신해요")
+                .help("Codex에는 요청마다 끼어드는 훅이 없어서, AGENTS.md에 ContextOS 사용법을 적어 둬요.")
         }
     }
 
-    private func lastCallText(_ client: ContextUse.Client?) -> String {
-        guard let last = client?.lastCall else { return "기록 없음" }
+    private func lastCallText(_ client: ContextUse.Client?, status: AgentCardStatus) -> String {
+        guard let last = client?.lastCall else {
+            return status == .awaitingFirstCall ? "아직 없음" : "기록 없음"
+        }
         let today = client?.today ?? 0
         return LiveHeader.ago(last) + (today > 0 ? " · 오늘 \(today)회" : "")
     }
@@ -903,7 +962,7 @@ private struct AgentCard: View {
         let (fill, text): (Color, Color) = switch status {
         case .inUse: (Brand.positiveDot.opacity(0.14), Brand.positive)
         case .quiet: (Brand.caution.opacity(0.14), Brand.caution)
-        case .notConnected, .calledRecently: (Color.primary.opacity(0.07), Color.secondary)
+        case .notConnected, .awaitingFirstCall, .calledRecently: (Color.primary.opacity(0.07), Color.secondary)
         }
         Text(status.label())
             .font(.system(size: 11, weight: .semibold))
@@ -959,19 +1018,35 @@ struct RuntimeCheckRow: View {
     var compact = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
-            Text(text)
-                .font(.system(size: compact ? 11.5 : 13))
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button("진단 다시 실행") { model.checkRuntime() }
-                .font(.system(size: 11.5))
-                .controlSize(.small)
+        // One line with the button beside it when it fits; otherwise the whole
+        // sentence wraps and the button moves underneath, so nothing is cut off.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                status.lineLimit(1)
+                Spacer(minLength: 6)
+                button
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                status.fixedSize(horizontal: false, vertical: true)
+                button.padding(.leading, 18)
+            }
         }
         .padding(.horizontal, compact ? 12 : 16).padding(.vertical, compact ? 9 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var status: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
+            Text(text).font(.system(size: compact ? 11.5 : 13))
+        }
+    }
+
+    private var button: some View {
+        Button("진단 다시 실행") { model.checkRuntime() }
+            .font(.system(size: 11.5))
+            .controlSize(.small)
     }
 
     private var color: Color {
@@ -1022,7 +1097,7 @@ struct LargeReadToggle: View {
                 enabled = ReadOutline.isEnabled()
             }))
             .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
-            Text("2만 자가 넘는 코드 파일을 통째로 읽으려 하면 함수 목차를 먼저 보여 줘요(효과는 아직 재지 못했어요). 처음 켤 때는 '연결' 탭에서 Claude Code 연결 설정을 한 번 더 적용하세요. Claude Code에 Read 거부·확인 규칙이 있으면 작동하지 않아요.")
+            Text("2만 자가 넘는 코드 파일을 통째로 읽으려 하면 함수 목차를 먼저 보여 줘요(효과는 아직 재지 못했어요). 처음 켤 때는 '연결' 탭에서 Claude Code 연결 설정을 한 번 더 적용해 주세요. Claude Code 권한 설정에서 파일 읽기(Read)를 막거나 매번 묻도록 해 두었다면 작동하지 않아요.")
                 .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

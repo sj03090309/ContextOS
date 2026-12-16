@@ -1,0 +1,131 @@
+import Foundation
+import Testing
+import ContextOSCore
+import ContextOSUsage
+import ContextOSUsageUI
+@testable import ContextOSApp
+
+/// Wording, number format and first-use rules shared by the popover, the
+/// window, the menu bar and the widget.
+@Suite("Dashboard wording and formats", .serialized)
+@MainActor
+struct DashboardWordingTests {
+    @Test("The widget's 만/억 text is the app's, figure for figure")
+    func widgetMatchesAppNumbers() {
+        let values: [Int64] = [0, 7, 999, 8_500, 9_999, 10_000, 12_345, 99_950, 3_127_000, 9_999_999,
+                               39_172_000, 99_999_999, 100_000_000, 123_456_789, 12_345_000_000]
+        for value in values {
+            #expect(KoreanTokenText.korean(value) == TokenEstimator.korean(Int(value)), "\(value)")
+        }
+    }
+
+    @Test("Narrow places drop the decimal instead of cutting the figure off")
+    func shortFigures() {
+        #expect(KoreanTokenText.short(nil) == "—")
+        #expect(KoreanTokenText.short(0) == "0")
+        #expect(KoreanTokenText.short(5_000) == "5,000")
+        #expect(KoreanTokenText.short(312_700) == "31.3만")
+        #expect(KoreanTokenText.short(39_172_000) == "3917만")
+        #expect(KoreanTokenText.short(99_999_999) == "1억")
+        #expect(KoreanTokenText.short(150_000_000) == "1.5억")
+        #expect(KoreanTokenText.short(12_350_000_000) == "124억")
+        // The chart bar and the widget follow one rule.
+        for value: Int64 in [5_000, 39_172_000, 300_000_000] {
+            #expect(TodayDashboardData.barTokens(value) == KoreanTokenText.short(value))
+        }
+    }
+
+    @Test("Today's estimated saving stays off the menu bar unless the user chose it")
+    func menuBarSavingsDefault() throws {
+        let suite = "ContextOS.MenuBarSavings." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!AppSettings(defaults: defaults).showMenuBarSavings)
+        // A choice already saved is kept, on or off.
+        defaults.set(true, forKey: "contextos.menuBar.showSavings")
+        #expect(AppSettings(defaults: defaults).showMenuBarSavings)
+        defaults.set(false, forKey: "contextos.menuBar.showSavings")
+        #expect(!AppSettings(defaults: defaults).showMenuBarSavings)
+
+        #expect(AppSettings.menuBarSavingsText(saved: 32_000, show: true) == "≈3.2만")
+        #expect(AppSettings.menuBarSavingsText(saved: 32_000, show: false).isEmpty)
+        #expect(AppSettings.menuBarSavingsText(saved: 0, show: true).isEmpty)
+        #expect(AppSettings.menuBarSavingsTitle.contains("추정"))
+    }
+
+    @Test("One name per idea, and the receipt's n/m says what m counts")
+    func sharedTerms() {
+        #expect(ContextTerms.savedEstimate == "덜 전달한 토큰 · 추정")
+        #expect(ContextTerms.incompletePill(3)?.text == "빠진 코드 3개")
+        #expect(ContextTerms.receiptExplanation(sent: 2, reads: 5).hasPrefix("코드 읽기 5회 중 2회는"))
+    }
+
+    @Test("A restart request stays until dismissed or until that tool's first call")
+    func stickyRestartNotice() {
+        let ui = DashboardUIState()
+        let applied = Date(timeIntervalSince1970: 1_000)
+        let notice = DashboardModel.appliedNotice(agent: "Codex", action: "connect", hasChanges: true)
+        #expect(notice.sticky && notice.awaitsCall)
+        #expect(notice.text.contains("다시 시작"))
+        ui.showNotice(notice.text, sticky: true, awaitingCallFrom: "Codex", now: applied)
+
+        // Closing the popover to go and restart the tool keeps the request.
+        ui.surfaceClosed()
+        #expect(ui.notice == notice.text)
+
+        // A call from before the change, or from another tool, does not count.
+        var use = ContextUse()
+        use.clients["Codex"] = .init(today: 1, week: 1, lastCall: applied.addingTimeInterval(-60))
+        use.clients["Claude Code"] = .init(today: 1, week: 1, lastCall: applied.addingTimeInterval(60))
+        ui.resolveNotice(with: use)
+        #expect(ui.notice != nil)
+
+        use.clients["Codex"] = .init(today: 2, week: 2, lastCall: applied.addingTimeInterval(30))
+        ui.resolveNotice(with: use)
+        #expect(ui.notice == nil && !ui.noticeIsSticky)
+
+        // Dismissed by hand.
+        ui.showNotice("Codex 연결을 해제했어요", sticky: true)
+        ui.dismissNotice()
+        #expect(ui.notice == nil)
+
+        // A passing confirmation still goes away when the surface closes.
+        ui.showNotice("바꿀 설정이 없어요.")
+        #expect(!ui.noticeIsSticky)
+        ui.surfaceClosed()
+        #expect(ui.notice == nil)
+    }
+
+    @Test("Only a real change asks for a restart")
+    func appliedNoticeWording() {
+        #expect(DashboardModel.appliedNotice(agent: "Codex", action: "connect", hasChanges: false)
+                == .init(text: "바꿀 설정이 없어요.", sticky: false, awaitsCall: false))
+        let disconnect = DashboardModel.appliedNotice(agent: "Claude Code", action: "disconnect", hasChanges: true)
+        #expect(disconnect.sticky && !disconnect.awaitsCall)
+    }
+
+    @Test("The popover explains itself only when there is something to do")
+    func popoverGuidance() {
+        let fine = PopoverHome.guidance(health: .active, configured: true, runtime: .matched(version: "1"),
+                                        collecting: true)
+        #expect(fine == PopoverHome.Guidance())
+
+        let fresh = PopoverHome.guidance(health: .attention, configured: false, runtime: .matched(version: "1"),
+                                         collecting: false)
+        #expect(fresh.startGuide && fresh.collectionOff)
+        #expect(fresh.reason == nil, "the start guide already says nothing is connected")
+
+        let mismatch = PopoverHome.guidance(health: .attention, configured: true, runtime: .mismatched,
+                                            collecting: true)
+        #expect(!mismatch.startGuide && mismatch.reason == "CLI·MCP 버전 확인 필요")
+
+        let both = PopoverHome.guidance(health: .attention, configured: false, runtime: .mismatched,
+                                        collecting: true)
+        #expect(both.startGuide && both.reason == "CLI·MCP 버전 확인 필요")
+
+        // Waiting for the first call is not a reason to warn.
+        let waiting = PopoverHome.guidance(health: .awaitingFirstCall, configured: true,
+                                           runtime: .matched(version: "1"), collecting: true)
+        #expect(waiting == PopoverHome.Guidance())
+    }
+}

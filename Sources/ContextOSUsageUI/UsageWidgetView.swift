@@ -3,13 +3,49 @@ import SwiftUI
 import ContextOSUsage
 #endif
 
+/// Token counts in Korean 만/억 units, the way the app shows them. This file is
+/// also compiled into the widget extension, which cannot import the app's
+/// modules, so the rule lives here; a test keeps `korean` identical to the
+/// app's `TokenEstimator.korean`.
+public enum KoreanTokenText {
+    /// "8,500", "3.4만", "3917.2만", "1.2억" — one decimal, dropped when it is zero.
+    public static func korean(_ tokens: Int64) -> String {
+        func unit(_ v: Double, _ suffix: String) -> String {
+            let r = (v * 10).rounded() / 10
+            let s = r.truncatingRemainder(dividingBy: 1) == 0
+                ? String(format: "%.0f", r) : String(format: "%.1f", r)
+            return s + suffix
+        }
+        let n = Double(tokens)
+        if n >= 100_000_000 { return unit(n / 100_000_000, "억") }
+        if n >= 10_000 { return unit(n / 10_000, "만") }
+        return tokens.formatted(.number.grouping(.automatic))
+    }
+
+    /// For narrow places (chart bars, widget figures, table cells): at most
+    /// four digits before the unit, so "3917.2만" becomes "3917만" and
+    /// "123.4억" becomes "123억". nil is "—" (no record), never 0.
+    public static func short(_ tokens: Int64?) -> String {
+        guard let tokens else { return "—" }
+        if tokens >= 10_000_000 && tokens < 100_000_000 {
+            let man = (tokens + 5_000) / 10_000
+            return man >= 10_000 ? "1억" : "\(man)만"
+        }
+        if tokens >= 10_000_000_000 {
+            let eok = tokens / 100_000_000 + (tokens % 100_000_000 >= 50_000_000 ? 1 : 0)
+            return "\(eok)억"
+        }
+        return korean(tokens)
+    }
+}
+
 public struct UsageWidgetBackground: View {
     @Environment(\.colorScheme) private var scheme
     public init() {}
     public var body: some View { scheme == .dark ? Color(white: 0.11) : Color.white }
 }
 
-/// Shared by WidgetKit and synthetic review. M means one million observed tokens.
+/// Shared by WidgetKit and synthetic review. Figures use the app's 만/억 units.
 public struct UsageWidgetView: View {
     public enum Size: String, CaseIterable { case small, medium, large }
     @Environment(\.colorScheme) private var scheme
@@ -51,13 +87,8 @@ public struct UsageWidgetView: View {
         else { value = snapshot.today == nil ? "기록 없음" : "정상" }
         return snapshot.isSample ? (value == "정상" ? "샘플 · 실제값 아님" : "샘플 · " + value) : value
     }
-    private func millions(_ value: Int64?) -> String {
-        guard let value else { return "—" }
-        if value > 0 && value < 10_000 { return "<0.01M" }
-        let scaled = Double(value) / 1_000_000
-        if scaled >= 1_000_000 { return String(format: "%.1eM", scaled).replacingOccurrences(of: "e+", with: "e") }
-        return String(format: "%.2fM", scaled)
-    }
+    /// The app's 만/억 figures, shortened to fit a widget line.
+    private func tokenText(_ value: Int64?) -> String { KoreanTokenText.short(value) }
     public var body: some View {
         VStack(alignment: .leading, spacing: contentSpacing) {
             switch size {
@@ -136,7 +167,7 @@ public struct UsageWidgetView: View {
             }
     }
     private func number(_ value: Int64?, points: CGFloat) -> some View {
-        Text(millions(value)).font(.system(size: points, weight: .semibold))
+        Text(tokenText(value)).font(.system(size: points, weight: .semibold))
             .contentTransition(.identity)
             .tracking(-0.8).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
             .accessibilityLabel(value.map { "\($0) 토큰" } ?? "확인 가능한 집계 없음")
@@ -151,7 +182,7 @@ public struct UsageWidgetView: View {
     }
     private func headline(_ tokens: Int64?, tokenPoints: CGFloat, timePoints: CGFloat) -> some View {
         let duration = WidgetTimeSnapshot.duration(selectedNanoseconds)
-        return Text(showsTime ? duration : millions(tokens))
+        return Text(showsTime ? duration : tokenText(tokens))
             .font(.system(size: showsTime ? timePoints : tokenPoints, weight: .semibold))
             .tracking(showsTime ? 0 : -0.8).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(showsTime ? 0.7 : 0.65)
@@ -233,7 +264,7 @@ public struct UsageWidgetView: View {
         if showsTime {
             return "\(selectedMetric.label). \(footerLabel). 표시 기준 \(footerStamp.formatted(date: .abbreviated, time: .shortened))."
         }
-        return "\(status). 마지막 집계 \(snapshot.generatedAt.formatted(date: .abbreviated, time: .shortened)). M은 백만 토큰입니다."
+        return "\(status). 마지막 집계 \(snapshot.generatedAt.formatted(date: .abbreviated, time: .shortened))."
     }
     private var footer: some View {
         // Widget size is fixed by its family. Metric changes update these same
@@ -256,7 +287,7 @@ public struct UsageWidgetView: View {
                 }
             }
         }
-        .font(.system(size: size == .small ? 10 : 9)).foregroundStyle(muted)
+        .font(.system(size: 10)).foregroundStyle(muted)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(footerAccessibilityLabel)
     }

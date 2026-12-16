@@ -16,7 +16,7 @@ struct UsageOverviewCard: View {
         return data.health == "로컬 기록 집계" ? nil : data.health
     }
     private var scopeHelp: String {
-        "이 Mac의 Codex·Claude Code 기록에 남은 오늘의 토큰 사용량이에요. dot·클라우드의 전체 사용량은 포함하지 않아요. 모델별 사용량은 실제 토큰 이벤트 기준이며, 세션별 합계에는 모델을 바꾼 뒤의 사용량도 포함해요. —는 기록 없음, 0은 사용량 0을 뜻해요.\n사용량 반영 \(data.generatedAt.formatted(date: .omitted, time: .shortened)) · \(data.timeZoneID)"
+        "이 Mac의 Codex·Claude Code 기록에 남은 오늘의 토큰 사용량이에요. 웹(claude.ai·chatgpt.com)이나 클라우드 작업에서 쓴 사용량은 포함하지 않아요. 모델별 사용량은 실제 토큰 이벤트 기준이며, 세션별 합계에는 모델을 바꾼 뒤의 사용량도 포함해요. —는 기록 없음, 0은 사용량 0을 뜻해요.\n사용량 반영 \(data.generatedAt.formatted(date: .omitted, time: .shortened)) · \(data.timeZoneID)"
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -27,7 +27,7 @@ struct UsageOverviewCard: View {
                 Spacer()
                 if let collectionNotice {
                     Text(collectionNotice)
-                        .font(.system(size: 9)).foregroundStyle(data.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
+                        .font(.system(size: DashboardFont.footnote)).foregroundStyle(data.providers.contains(where: \.hasCollectionFailure) ? Brand.caution : Color.secondary)
                         .help(data.providers.filter { $0.hasCollectionFailure || $0.isCollecting == true || !($0.issues ?? []).isEmpty }
                             .map { $0.name + ": " + $0.statusLabel }.joined(separator: "\n"))
                 }
@@ -41,17 +41,17 @@ struct UsageOverviewCard: View {
                     .accessibilityLabel("오늘 AI 사용량, 토큰")
                     .accessibilityValue(data.today.map(String.init) ?? "확인 가능한 집계 없음")
                 Text("토큰")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
                     .fixedSize().accessibilityHidden(true)
                 Spacer(minLength: 8)
                 Text(hasSource ? "작업 \(working) · 대기 \(waiting)" : "작업 — · 대기 —")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .help("관측된 로컬 세션의 상태입니다. 전체 클라우드 작업 수가 아닙니다.")
+                    .help("이 Mac에서 관측된 로컬 세션의 상태예요. 클라우드 작업 수는 포함하지 않아요.")
             }
             Divider().opacity(0.5)
             TodayModelsList(models: snapshot.todayModels, expanded: $expanded)
-            if data.isSample { Text("검증용 예시 · 실제 사용량이 아닙니다").font(.system(size: 9)).foregroundStyle(Brand.caution) }
+            if data.isSample { Text("검증용 예시 · 실제 사용량이 아니에요").font(.system(size: DashboardFont.footnote)).foregroundStyle(Brand.caution) }
         }
         .dashboardCard(radius: 22, padding: 16)
     }
@@ -65,12 +65,12 @@ struct TodayModelsList: View {
         let preview = ModelUsagePreview(models, expanded: expanded)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("오늘 모델별").font(.system(size: 10, weight: .medium))
+                Text("오늘 모델별").font(.system(size: DashboardFont.footnote, weight: .medium))
                 Spacer()
-                Text("\(models.count)항목").font(.system(size: 9)).foregroundStyle(.secondary)
+                Text("\(models.count)항목").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
             }
             if models.isEmpty {
-                Text("확인 가능한 오늘 모델 기록이 없어요").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("확인 가능한 오늘 모델 기록이 없어요").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
             } else if expanded && models.count > 3 {
                 ScrollView { LazyVStack(spacing: 8) { ForEach(preview.visible) { row($0) } } }
                     .frame(height: min(160, CGFloat(models.count) * 23))
@@ -85,7 +85,7 @@ struct TodayModelsList: View {
                         Text(expanded ? "접기" : "추가 \(preview.hiddenCount)항목 · \(TodayDashboardData.tokens(preview.hiddenTokens)) 토큰")
                         Spacer()
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    }.font(.system(size: 9.5)).foregroundStyle(.secondary).contentShape(Rectangle())
+                    }.font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary).contentShape(Rectangle())
                 }.buttonStyle(PanelPressStyle()).accessibilityValue(expanded ? "전체 표시" : "3항목 표시")
             }
         }
@@ -119,23 +119,23 @@ struct ProviderSessionsCard: View {
                     Circle().fill(provider.state == .ready ? Brand.positive : Color.secondary).frame(width: 4, height: 4)
                     Text(provider.name).font(.system(size: 11, weight: .semibold))
                     Spacer()
-                    Text("세션 \(count)개").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text("세션 \(count)개").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
                     Image(systemName: "chevron.down").font(.system(size: 8)).rotationEffect(.degrees(expanded ? 180 : 0))
                 }.contentShape(Rectangle())
             }.buttonStyle(PanelPressStyle()).accessibilityValue(expanded ? "펼쳐짐" : "접힘")
             if expanded {
                 if provider.isCollecting == true || provider.state != .ready {
                     Text(provider.isCollecting == true ? "기록 집계 중" : provider.state.label)
-                        .font(.system(size: 9)).foregroundStyle(.secondary)
+                        .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
                 }
                 ForEach(provider.issues ?? [], id: \.rawValue) { issue in
-                    Text(issue.label).font(.system(size: 9)).foregroundStyle(issue.isFailure ? Brand.caution : Color.secondary)
+                    Text(issue.label).font(.system(size: DashboardFont.footnote)).foregroundStyle(issue.isFailure ? Brand.caution : Color.secondary)
                 }
-                if groups.isEmpty { Text("아직 세션 기록이 없어요").font(.system(size: 10)).foregroundStyle(.secondary) }
+                if groups.isEmpty { Text("아직 세션 기록이 없어요").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary) }
                 ForEach(showAll ? groups : Array(groups.prefix(3))) { ModelSessionsDisclosure(group: $0) }
                 if groups.count > 3 {
                     Button(showAll ? "모델 접기" : "추가 \(groups.count - 3)개 모델 상태 보기") { showAll.toggle() }
-                        .font(.system(size: 9.5)).buttonStyle(PanelPressStyle())
+                        .font(.system(size: DashboardFont.footnote)).buttonStyle(PanelPressStyle())
                 }
             }
         }.dashboardCard(radius: 13, padding: 11)
@@ -148,7 +148,7 @@ struct ModelSessionsDisclosure: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("세션별 오늘 토큰 · 모델 전환분 포함").font(.system(size: 9)).foregroundStyle(.secondary)
+                Text("세션별 오늘 토큰 · 모델 전환분 포함").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
                 ScrollView {
                     LazyVStack(spacing: 7) {
                         ForEach(Array(group.sessions.enumerated()), id: \.element.id) { index, session in
@@ -156,7 +156,7 @@ struct ModelSessionsDisclosure: View {
                                 Text("세션 \(index + 1) · " + session.state.label).lineLimit(1)
                                 Spacer()
                                 Text(TodayDashboardData.tokens(session.todayTokens)).monospacedDigit()
-                            }.font(.system(size: 9.5))
+                            }.font(.system(size: DashboardFont.footnote))
                         }
                     }
                 }.frame(height: min(120, CGFloat(group.sessions.count) * 21))
@@ -205,20 +205,20 @@ struct ConcurrentUsageView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("AI 사용 현황").font(.system(size: 25, weight: .semibold))
-                    Text(data.isSample ? "검증용 예시 · 실제 사용량이 아닙니다" : "Codex · Claude Code의 관측 가능한 로컬 기록")
-                        .font(.system(size: 12)).foregroundStyle(data.isSample ? .orange : .secondary)
+                    Text(data.isSample ? "검증용 예시 · 실제 사용량이 아니에요" : "Codex · Claude Code의 관측 가능한 로컬 기록")
+                        .font(.system(size: 12)).foregroundStyle(data.isSample ? Brand.caution : .secondary)
                 }
                 Spacer()
                 Button(action: refresh) { Label("새로고침", systemImage: "arrow.clockwise") }
             }
             if data.providers.isEmpty {
-                Label("로컬 집계를 준비하고 있습니다. 잠시 후 새로고침해 주세요.", systemImage: "hourglass")
+                Label("로컬 집계를 준비하고 있어요. 잠시 후 새로고침해 주세요.", systemImage: "hourglass")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Text("수집 범위: 로컬 세션 기록만 포함합니다. dot·클라우드의 전체 사용량이 아니며, 제공되지 않은 사용량은 확인할 수 없습니다.")
+            Text("수집 범위: 이 Mac의 로컬 세션 기록만 세요. 웹(claude.ai·chatgpt.com)이나 클라우드 작업에서 쓴 사용량은 포함하지 않아요.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(UsageNumbers.compact(data.today)).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit()
+                Text(KoreanTokenText.short(data.today)).font(.system(size: 40, weight: .semibold, design: .rounded)).monospacedDigit()
                 VStack(alignment: .leading) {
                     Text("오늘 관측 토큰 합계").font(.headline)
                     Text(data.comparison).font(.caption).foregroundStyle(.secondary)
@@ -242,10 +242,10 @@ struct ConcurrentUsageView: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text("사용량 반영 \(data.generatedAt.formatted(date: .abbreviated, time: .standard)) · \(data.health)")
-                Text("— 확인 가능한 집계 없음 · 0은 명시된 사용량 0 · 앱 실행 여부는 작업·사용량의 증거가 아닙니다.")
-                Text("요청별 기록이 있는 하위 작업은 중복 없이 포함합니다. 구형 상속 기록은 사용량을 분리할 수 없어 제외될 수 있습니다.")
-                Text("위젯: \(bridgeStatus) · macOS가 갱신 시점을 결정합니다.")
-            }.font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("— 확인 가능한 집계 없음 · 0은 기록된 사용량 0 · 앱이 켜져 있다고 작업하거나 사용한 것은 아니에요.")
+                Text("요청별 기록이 있는 하위 작업은 중복 없이 포함해요. 예전 형식의 하위 작업 기록은 사용량을 나눌 수 없어 빠질 수 있어요.")
+                Text("위젯: \(bridgeStatus) · 갱신 시점은 macOS가 정해요.")
+            }.font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
         }.padding(24).frame(minWidth: 720, idealWidth: 780, minHeight: 640, idealHeight: 760)
             .background(Color(nsColor: .windowBackgroundColor))
     }
@@ -254,30 +254,30 @@ struct ConcurrentUsageView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(provider.name == "Codex" ? "Codex · 로컬 기록" : provider.name).font(.system(size: 15, weight: .semibold))
-                Text(provider.statusLabel).font(.caption).foregroundStyle(provider.state == .ready ? .green : .secondary)
+                Text(provider.statusLabel).font(.caption).foregroundStyle(provider.state == .ready ? Brand.positive : .secondary)
                 Spacer()
                 Text(appPresence[provider.name].map { $0 ? "데스크톱 앱 실행 중" : "데스크톱 앱 미실행" } ?? "앱/CLI 실행 여부 미확인")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                Text(UsageNumbers.compact(data.agents.first { $0.name == provider.name }?.tokens)).monospacedDigit()
+                    .font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary)
+                Text(KoreanTokenText.short(data.agents.first { $0.name == provider.name }?.tokens)).monospacedDigit()
             }
             if sessions.isEmpty { Text("관측된 세션 없음").font(.caption).foregroundStyle(.secondary) }
             ForEach(sessions) { session in
                 HStack(alignment: .top, spacing: 12) {
-                    Circle().fill(session.state == .working ? Color.green : session.state == .waiting ? .orange : .secondary)
+                    Circle().fill(session.state == .working ? Brand.positiveDot : session.state == .waiting ? Brand.caution : .secondary)
                         .frame(width: 6, height: 6).padding(.top, 5)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(session.project).lineLimit(1)
-                        Text("\(session.model) · 세션 \(session.id.prefix(8))").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                        if session.agent == "Codex" { Text(session.origin.label).font(.system(size: 10)).foregroundStyle(.secondary) }
+                        Text("\(session.model) · 세션 \(session.id.prefix(8))").font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary).lineLimit(1)
+                        if session.agent == "Codex" { Text(session.origin.label).font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(session.state.label).font(.system(size: 11))
-                        if let last = session.lastEvent { Text(last, style: .relative).font(.system(size: 10)).foregroundStyle(.secondary) }
+                        if let last = session.lastEvent { Text(last, style: .relative).font(.system(size: DashboardFont.footnote)).foregroundStyle(.secondary) }
                     }.frame(width: 100, alignment: .trailing)
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("오늘 \(UsageNumbers.compact(session.todayTokens))")
-                        Text("기록 합계 \(UsageNumbers.compact(session.totalTokens))").foregroundStyle(.secondary)
-                    }.font(.system(size: 10)).monospacedDigit().frame(width: 100, alignment: .trailing)
+                        Text("오늘 \(KoreanTokenText.short(session.todayTokens))")
+                        Text("기록 합계 \(KoreanTokenText.short(session.totalTokens))").foregroundStyle(.secondary)
+                    }.font(.system(size: DashboardFont.footnote)).monospacedDigit().frame(width: 100, alignment: .trailing)
                 }.padding(.vertical, 3)
             }
         }.padding(14).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
@@ -287,7 +287,7 @@ struct ConcurrentUsageView: View {
             Text(title).font(.headline)
             if values.isEmpty { Text("기록 없음").foregroundStyle(.secondary) }
             ForEach(values) { rank in
-                HStack { Text(rank.name).lineLimit(1); Spacer(); Text(UsageNumbers.compact(rank.tokens)).monospacedDigit() }
+                HStack { Text(rank.name).lineLimit(1); Spacer(); Text(KoreanTokenText.short(rank.tokens)).monospacedDigit() }
             }
         }.font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
     }

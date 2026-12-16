@@ -15,7 +15,7 @@ struct ConnectionPreviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(preview.agent.rawValue + " · " + title).font(.headline)
-            Text("아래 설정의 ContextOS 항목을 변경합니다. 다른 도구의 설정은 보존합니다.")
+            Text("아래 설정 파일에서 ContextOS 항목만 바꿔요. 다른 도구의 설정은 그대로 둬요. 적용한 뒤에는 그 도구를 다시 시작해야 반영돼요.")
                 .font(.subheadline).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
@@ -29,7 +29,7 @@ struct ConnectionPreviewSheet: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 180)
-            Text("변경 전 백업은 이 Mac에만 저장됩니다. 설정에 개인정보가 있을 수 있으니 백업을 공유하지 마세요.")
+            Text("바꾸기 전 백업은 이 Mac에만 저장돼요. 설정에 개인 정보가 있을 수 있으니 백업을 공유하지 마세요.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("취소") { if ui.connectionPreview?.id == preview.id { ui.connectionPreview = nil } }

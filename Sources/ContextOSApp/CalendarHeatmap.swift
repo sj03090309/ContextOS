@@ -27,7 +27,7 @@ struct MonthCalendarView: View {
             HStack(spacing: spacing) {
                 ForEach(Self.weekdays, id: \.self) { day in
                     Text(day)
-                        .font(.system(size: 8))
+                        .font(.system(size: DashboardFont.footnote))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
@@ -78,7 +78,7 @@ struct MonthCalendarView: View {
             )
             .overlay(
                 Text("\(day.number)")
-                    .font(.system(size: 8, weight: day.isToday ? .bold : .regular))
+                    .font(.system(size: DashboardFont.footnote, weight: day.isToday ? .bold : .regular))
                     .foregroundStyle(tokens > 0 ? Brand.ink.opacity(0.75) : Color.secondary.opacity(0.7))
             )
             // The drawn shape leaves gaps between cells; without this the button
