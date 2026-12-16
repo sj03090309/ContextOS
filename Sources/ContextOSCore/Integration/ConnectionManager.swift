@@ -82,10 +82,10 @@ public struct ConnectionManager: Sendable {
             }
             changes.append(try snapshot.change(file, after: editor.data))
             if editor.hooksDisabled {
-                warnings.append("config.toml의 [features]에서 Codex 훅이 꺼져 있습니다(hooks = false). ContextOS는 이 값을 바꾸지 않으니, 프롬프트 안내를 받으려면 직접 켜 주세요.")
+                warnings.append("Codex 설정(config.toml의 [features])에서 훅이 꺼져 있어요(hooks = false). ContextOS는 이 값을 바꾸지 않으니, 요청마다 붙는 안내를 받으려면 직접 켜 주세요.")
             }
             if editor.hasInlineHookEvents {
-                warnings.append("config.toml에도 [hooks] 항목이 있습니다. Codex는 hooks.json과 함께 읽지만 한쪽만 쓰라는 경고를 띄울 수 있습니다.")
+                warnings.append("Codex 설정(config.toml)에도 [hooks] 항목이 있어요. Codex는 hooks.json과 함께 읽지만, 한쪽만 쓰라는 경고를 띄울 수 있어요.")
             }
             // Codex reads the same hook JSON layout as Claude Code's settings.
             // No Read tool there, so no PreToolUse outline entry.
@@ -99,7 +99,7 @@ public struct ConnectionManager: Sendable {
             }
             let hooksChange = try snapshot.change(hooksFile, after: hooks.data)
             if hooksChange.before != hooksChange.after {
-                warnings.append("Codex는 새 훅을 승인한 뒤에만 실행합니다. 적용 후 Codex에서 /hooks를 열어 ContextOS 훅(UserPromptSubmit·Stop)을 승인해 주세요. 승인 전에는 MCP 도구만 작동합니다.")
+                warnings.append("Codex는 새 훅을 승인해야 실행해요. 적용한 뒤 Codex에서 /hooks를 열어 ContextOS 훅 두 개(요청 시작·응답 끝)를 승인해 주세요. 승인 전에는 ContextOS 도구만 쓸 수 있어요.")
             }
             changes.append(hooksChange)
         } else {

@@ -199,8 +199,9 @@ final class WorktreeMemoryTests: XCTestCase {
     func testPromptNoteReadsOnlyTheTypedPrefixAndFirstLine() {
         XCTAssertEqual(ProjectMemory.promptNote("기억해: pnpm만 씁니다"), "pnpm만 씁니다")
         XCTAssertEqual(ProjectMemory.promptNote("  \n기억: 커밋은 영어로"), "커밋은 영어로")
-        XCTAssertEqual(ProjectMemory.promptNote("REMEMBER: use pnpm"), "use pnpm")
-        XCTAssertEqual(ProjectMemory.promptNote("Remember：tabs, not spaces"), "tabs, not spaces")
+        XCTAssertEqual(ProjectMemory.promptNote("REMEMBER THIS: use pnpm"), "use pnpm")
+        XCTAssertEqual(ProjectMemory.promptNote("Remember this：tabs, not spaces"), "tabs, not spaces")
+        XCTAssertNil(ProjectMemory.promptNote("Remember: tests must pass. Now refactor it"))
         XCTAssertEqual(ProjectMemory.promptNote("기억해:\n  첫 줄만\n그리고 login.py를 고쳐줘"), "첫 줄만")
         XCTAssertEqual(ProjectMemory.promptNote("기억해:"), "")
         XCTAssertNil(ProjectMemory.promptNote("기억해 주세요: 이건 아님"))
@@ -218,7 +219,7 @@ final class WorktreeMemoryTests: XCTestCase {
         XCTAssertEqual(saved.text, "[ContextOS] 사용자가 요청한 대로 ContextOS 기억에 저장했어요: 패키지 관리자는 pnpm만 씁니다. (\(id)). remember를 다시 부르지 말고, 저장했다고 사용자에게 짧게 알려 주세요.\n")
         XCTAssertFalse(try XCTUnwrap(memory(root)).contains("빌드해줘"))
 
-        let duplicate = try XCTUnwrap(ProjectMemory.rememberFromPrompt("remember: 패키지 관리자는 pnpm만 씁니다", projectRoot: root))
+        let duplicate = try XCTUnwrap(ProjectMemory.rememberFromPrompt("remember this: 패키지 관리자는 pnpm만 씁니다", projectRoot: root))
         XCTAssertNil(duplicate.reply.savedID)
         XCTAssertTrue(duplicate.text.contains("이미 있어") && duplicate.text.contains(id), duplicate.text)
 

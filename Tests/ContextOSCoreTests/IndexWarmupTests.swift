@@ -34,10 +34,16 @@ final class IndexWarmupTests: XCTestCase {
     func testStateFollowsTheIndexAndItsLock() throws {
         let root = try makeProject()
         XCTAssertEqual(IndexWarmup.state(projectRoot: root), .missing)
+        // A lock with no index yet is a first build.
+        let first = try holdLock(root)
+        XCTAssertEqual(IndexWarmup.state(projectRoot: root), .building)
+        close(first)
         try ContextService().ensureIndexed(projectRoot: root)
         XCTAssertEqual(IndexWarmup.state(projectRoot: root), .ready)
+        // A lock on an existing index is a refresh: still ready, so the query
+        // waits on the indexer's own lock instead of skipping the hint.
         let lock = try holdLock(root)
-        XCTAssertEqual(IndexWarmup.state(projectRoot: root), .building)
+        XCTAssertEqual(IndexWarmup.state(projectRoot: root), .ready)
         close(lock)
         XCTAssertEqual(IndexWarmup.state(projectRoot: root), .ready)
     }
@@ -58,8 +64,14 @@ final class IndexWarmupTests: XCTestCase {
 
     func testAPromptWaitsForARunningBuildOnlyUpToItsDeadline() throws {
         let root = try makeProject()
+        // A first build in progress: the lock is held and no index exists yet.
+        // The index is made here and set aside, to appear when the "build" ends.
         try ContextService().ensureIndexed(projectRoot: root)
+        let index = root.appendingPathComponent(".contextos/index.sqlite")
+        let aside = root.appendingPathComponent(".contextos/index.sqlite.aside")
+        try FileManager.default.moveItem(at: index, to: aside)
         let lock = try holdLock(root)
+        XCTAssertEqual(IndexWarmup.state(projectRoot: root), .building)
 
         var start = Date()
         XCTAssertFalse(IndexWarmup.ensureForPrompt(projectRoot: root, executable: nil, wantsIndex: true, waitSeconds: 0.3))
@@ -70,7 +82,10 @@ final class IndexWarmupTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
 
         // The build finishing within the wait lets the prompt use the index.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { close(lock) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+            try? FileManager.default.moveItem(at: aside, to: index)
+            close(lock)
+        }
         start = Date()
         XCTAssertTrue(IndexWarmup.ensureForPrompt(projectRoot: root, executable: nil, wantsIndex: true, waitSeconds: 5))
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)

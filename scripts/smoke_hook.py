@@ -207,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert said.startswith('[ContextOS] 사용자가 요청한 대로 ContextOS 기억에 저장했어요: 패키지 관리자는 pnpm만 씁니다. ('), said
     memory = (noted / '.contextos/memory.md').read_text()
     assert '패키지 관리자는 pnpm만 씁니다.' in memory and '빌드를 고쳐줘' not in memory, memory
-    assert '이미 있어' in context(prompt(noted, 'm2', 'Remember: 패키지 관리자는 pnpm만 씁니다'))
+    assert '이미 있어' in context(prompt(noted, 'm2', 'Remember this: 패키지 관리자는 pnpm만 씁니다'))
     refused = context(prompt(noted, 'm3', '기억: ab'))
     assert '저장하지 못했어요' in refused and '너무 짧습니다' in refused, refused
     secret = context(prompt(noted, 'm4', '기억해: 배포 키는 AKIAIOSFODNN7EXAMPLE 입니다'))

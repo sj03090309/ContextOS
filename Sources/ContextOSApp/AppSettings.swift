@@ -104,7 +104,8 @@ final class AppSettings: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         agentLogsEnabled = AgentLogCollectionPolicy.permits(defaults: defaults, applicationBundleIdentifier: "com.contextos.app")
-        // A choice already saved (on or off) is kept; only a fresh install starts off.
+        // A choice already saved (on or off) is kept. With none saved, including an
+        // earlier install that never touched the switch, the unproven estimate starts off.
         showMenuBarSavings = defaults.object(forKey: Keys.menuBarSavings) as? Bool ?? false
         mascotMotion = defaults.string(forKey: Keys.mascotMotion)
             .flatMap(MascotMotion.init(rawValue:)) ?? .whileWorking

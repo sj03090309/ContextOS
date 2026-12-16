@@ -230,13 +230,15 @@ public enum ProjectMemory {
         }
     }
 
-    /// What follows `기억해:`, `기억:` or `remember:` (any case, after leading
+    /// What follows `기억해:`, `기억:` or `remember this:` (any case, after leading
     /// blanks, `：` too) at the very start of a prompt: its first non-empty
     /// line, so a request written on the next lines is not stored with it.
     /// Nil when the prompt does not start that way.
     public static func promptNote(_ prompt: String) -> String? {
         let text = prompt.drop { $0.isWhitespace }
-        for word in ["기억해", "기억", "remember"] {
+        // Plain `remember:` is left out: English prompts use it as an instruction
+        // to the agent ("Remember: tests must pass. Now …"), not a note to keep.
+        for word in ["기억해", "기억", "remember this"] {
             guard text.prefix(word.count + 1).count > word.count, text.prefix(word.count).lowercased() == word else { continue }
             let rest = text.dropFirst(word.count)
             guard let colon = rest.first, colon == ":" || colon == "：" else { continue }

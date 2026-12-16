@@ -15,7 +15,7 @@ public enum IndexWarmup {
     public enum State: Equatable, Sendable {
         /// An index exists and nothing is writing it.
         case ready
-        /// Another process holds the index lock (building or refreshing).
+        /// Another process holds the index lock and no index exists yet (first build).
         case building
         /// No index yet.
         case missing
@@ -30,9 +30,12 @@ public enum IndexWarmup {
         guard let access = try? ProjectFileAccess(root: projectRoot), let database = try? access.indexURL() else {
             return .unusable
         }
-        if isLocked(database.deletingLastPathComponent()) { return .building }
+        // An index that exists is ready even while its lock is held: that is a
+        // refresh (app watcher, MCP), and the query waits on the indexer's own
+        // lock as before. Only a lock with no index yet is a first build.
         var info = stat()
-        return lstat(database.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG ? .ready : .missing
+        if lstat(database.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG { return .ready }
+        return isLocked(database.deletingLastPathComponent()) ? .building : .missing
     }
 
     /// Whether a ContextOS process holds the index lock now. Never creates it.
