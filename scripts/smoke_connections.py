@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     (home/'.claude.json').write_text('{"user_key":"DUMMY_PRIVATE_VALUE","mcpServers":{"other":{"command":"keep"}}}')
     (home/'.codex').mkdir()
     (home/'.codex/config.toml').write_text('# keep my comments\nmodel="fixture"\n[mcp_servers.other]\ncommand="keep"\n')
+    (home/'.codex/hooks.json').write_text('{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/keep/other-hook","timeout":5}]}]}}')
     before=snapshot()
     run('connect','--agent','Claude Code'); run('connect','--agent','Codex')
     assert snapshot()==before
@@ -33,6 +34,9 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     for agent in ['Claude Code','Codex']:
         run('connect','--agent',agent,'--apply')
         connected=snapshot()
+        if agent=='Codex':
+            stop=json.loads((home/'.codex/hooks.json').read_text())['hooks']['Stop']
+            assert [h['command'] for g in stop for h in g['hooks']]==['/keep/other-hook',f'{binary} hook'],stop
         run('connect','--agent',agent,'--apply')
         assert snapshot()==connected
         run('disconnect','--agent',agent,'--apply')
@@ -45,8 +49,9 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
         assert snapshot()==connected
     assert json.loads((home/'.claude.json').read_text())['user_key']=='DUMMY_PRIVATE_VALUE'
     assert '# keep my comments' in (home/'.codex/config.toml').read_text()
+    assert '/keep/other-hook' in (home/'.codex/hooks.json').read_text()
     (home/'.claude/settings.json').write_text('{"secret":"DUMMY_PRIVATE_VALUE",')
     before=snapshot()
     run('connect','--agent','Claude Code','--apply',success=False)
     assert snapshot()==before
-print('CLI smoke passed: preview/cancel, connect repetition, disconnect, restore, malformed settings; temporary home only.')
+print('CLI smoke passed: preview/cancel, connect repetition, disconnect, restore, Codex hooks.json, malformed settings; temporary home only.')

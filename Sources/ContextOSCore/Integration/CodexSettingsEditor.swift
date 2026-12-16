@@ -64,6 +64,42 @@ struct CodexSettingsEditor {
         _ = try self.section()
     }
 
+    /// `[features] hooks = false` (or its older name `codex_hooks`): Codex
+    /// then runs no hook. Read only, for a preview warning; never changed.
+    var hooksDisabled: Bool {
+        var table: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            let code = Self.withoutComment(line).trimmingCharacters(in: .whitespaces)
+            if code.hasPrefix("[") {
+                let inner = code.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                table = (try? Self.headerPath(inner)) ?? []
+            } else if let keys = try? Self.assignmentPath(code),
+                      [["features", "hooks"], ["features", "codex_hooks"]].contains(table + keys),
+                      code.split(separator: "=", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) == "false" {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Hook events written inline (`[hooks.Stop]`, `[[hooks.Stop]]`), as
+    /// opposed to `[hooks.state.…]`, where Codex keeps hook approvals.
+    var hasInlineHookEvents: Bool {
+        var table: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            let code = Self.withoutComment(line).trimmingCharacters(in: .whitespaces)
+            let path: [String]
+            if code.hasPrefix("[") {
+                table = (try? Self.headerPath(code.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))) ?? []
+                path = table
+            } else if let keys = try? Self.assignmentPath(code) {
+                path = table + keys
+            } else { continue }
+            if path.count >= 2, path[0] == "hooks", path[1] != "state" { return true }
+        }
+        return false
+    }
+
     mutating func addSection(command: String) throws {
         guard try section() == nil else { throw SettingsSafetyError.invalid(file) }
         let encoded = String(data: try JSONSettingsEditor.encode(command), encoding: .utf8)!

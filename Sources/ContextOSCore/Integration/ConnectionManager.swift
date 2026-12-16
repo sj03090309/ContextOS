@@ -5,7 +5,7 @@ public enum ManagedAgent: String, Codable, CaseIterable, Sendable {
     case codex = "Codex"
     var key: String { self == .codex ? "codex" : "claude" }
     var files: [String] {
-        self == .codex ? [".codex/config.toml", ".codex/AGENTS.md"]
+        self == .codex ? [".codex/config.toml", ".codex/hooks.json", ".codex/AGENTS.md"]
             : [".claude.json", ".claude/settings.json", ".claude/CLAUDE.md"]
     }
 }
@@ -81,6 +81,27 @@ public struct ConnectionManager: Sendable {
                 }
             }
             changes.append(try snapshot.change(file, after: editor.data))
+            if editor.hooksDisabled {
+                warnings.append("config.toml의 [features]에서 Codex 훅이 꺼져 있습니다(hooks = false). ContextOS는 이 값을 바꾸지 않으니, 프롬프트 안내를 받으려면 직접 켜 주세요.")
+            }
+            if editor.hasInlineHookEvents {
+                warnings.append("config.toml에도 [hooks] 항목이 있습니다. Codex는 hooks.json과 함께 읽지만 한쪽만 쓰라는 경고를 띄울 수 있습니다.")
+            }
+            // Codex reads the same hook JSON layout as Claude Code's settings.
+            // No Read tool there, so no PreToolUse outline entry.
+            let hooksFile = agent.files[1]
+            var hooks = try JSONSettingsEditor(snapshot.read(hooksFile), file: "hooks.json")
+            let hook = try Self.hookEntry(binary: cliBinaryPath)
+            for event in Self.codexHookEvents {
+                // In place: Codex keeps each hook's approval under its position.
+                try Self.updateHooks(&hooks, event: event, insert: hook, expected: nil, file: "hooks.json", inPlace: true)
+                mutations.append(OwnedMutation(kind: .hook, file: hooksFile, path: ["hooks", event], after: hook))
+            }
+            let hooksChange = try snapshot.change(hooksFile, after: hooks.data)
+            if hooksChange.before != hooksChange.after {
+                warnings.append("Codex는 새 훅을 승인한 뒤에만 실행합니다. 적용 후 Codex에서 /hooks를 열어 ContextOS 훅(UserPromptSubmit·Stop)을 승인해 주세요. 승인 전에는 MCP 도구만 작동합니다.")
+            }
+            changes.append(hooksChange)
         } else {
             let file = agent.files[0]
             var editor = try JSONSettingsEditor(snapshot.read(file), file: ".claude.json")
@@ -153,8 +174,9 @@ public struct ConnectionManager: Sendable {
                 }
                 data = editor.data
             case .hook:
-                var editor = try JSONSettingsEditor(data, file: "settings.json")
-                try Self.updateHooks(&editor, event: mutation.path.last!, insert: nil, expected: mutation.after)
+                let name = (mutation.file as NSString).lastPathComponent
+                var editor = try JSONSettingsEditor(data, file: name)
+                try Self.updateHooks(&editor, event: mutation.path.last!, insert: nil, expected: mutation.after, file: name)
                 data = editor.data
             case .instruction:
                 let text = try SettingsTransaction.text(data, file: (mutation.file as NSString).lastPathComponent)
@@ -232,8 +254,9 @@ public struct ConnectionManager: Sendable {
                           && [["mcpServers", "contextos"], ["mcpServers", "contextos", "command"], ["mcpServers", "contextos", "args"]].contains(mutation.path)
                           && (try? JSONSerialization.jsonObject(with: after, options: .fragmentsAllowed)) != nil
                   case .hook:
-                      return agent == .claudeCode && mutation.file == ".claude/settings.json"
-                          && [["hooks", "UserPromptSubmit"], ["hooks", "Stop"], ["hooks", "PreToolUse"]].contains(mutation.path)
+                      let events = agent == .codex ? Self.codexHookEvents : ["UserPromptSubmit", "Stop", "PreToolUse"]
+                      return mutation.file == agent.files[1]
+                          && events.map({ ["hooks", $0] }).contains(mutation.path)
                           && (try? JSONSerialization.jsonObject(with: after)) is [String: Any]
                   case .instruction:
                       guard mutation.file == agent.files.last, mutation.path.isEmpty,
@@ -272,8 +295,9 @@ public struct ConnectionManager: Sendable {
             let current = try Self.instructionRange(text).map { Data(text[$0].utf8) }
             guard current == nil || current == mutation.after else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
         case .hook:
-            var editor = try JSONSettingsEditor(data, file: "settings.json")
-            try Self.updateHooks(&editor, event: mutation.path.last!, insert: mutation.after, expected: mutation.after)
+            let name = (mutation.file as NSString).lastPathComponent
+            var editor = try JSONSettingsEditor(data, file: name)
+            try Self.updateHooks(&editor, event: mutation.path.last!, insert: mutation.after, expected: mutation.after, file: name)
         }
     }
 
@@ -388,8 +412,16 @@ public struct ConnectionManager: Sendable {
         return try? JSONSettingsEditor.encode(normalized)
     }
 
+    /// Events Codex runs the hook for. It has no `Read` tool (files are read
+    /// through the shell), so the outline's `PreToolUse` entry is left out.
+    static let codexHookEvents = ["UserPromptSubmit", "Stop"]
+
+    /// `inPlace` puts the new entry where an earlier ContextOS entry stood
+    /// instead of at the end: Codex records each hook's approval under its
+    /// position in the file, so moving ours would undo approvals of the
+    /// user's hooks after it and of ours.
     static func updateHooks(_ editor: inout JSONSettingsEditor, event: String, insert: Data?, expected: Data?,
-                            matcher: String? = nil) throws {
+                            matcher: String? = nil, file: String = "settings.json", inPlace: Bool = false) throws {
         let path = ["hooks", event]
         let current = try editor.value(path)
         var expectedSignature: Data?
@@ -400,22 +432,25 @@ public struct ConnectionManager: Sendable {
         }
         var groups: [[String: Any]] = []
         if let current {
-            guard let decoded = try JSONSerialization.jsonObject(with: current) as? [[String: Any]] else { throw SettingsSafetyError.invalid("settings.json") }
+            guard let decoded = try JSONSerialization.jsonObject(with: current) as? [[String: Any]] else { throw SettingsSafetyError.invalid(file) }
             groups = decoded
         }
+        let inserted = try insert.map { try JSONSerialization.jsonObject(with: $0) }
+        var placed = false
         var output: [[String: Any]] = []
         var foundExpected = false
         for var group in groups {
-            guard let entries = group["hooks"] as? [[String: Any]] else { throw SettingsSafetyError.invalid("settings.json") }
-            var kept: [[String: Any]] = []
+            guard let entries = group["hooks"] as? [[String: Any]] else { throw SettingsSafetyError.invalid(file) }
+            var kept: [Any] = []
             for entry in entries {
                 if let signature = hookSignature(entry) {
                     if let expectedSignature {
-                        guard JSONSettingsEditor.equal(signature, expectedSignature) else { throw SettingsSafetyError.conflict("settings.json") }
+                        guard JSONSettingsEditor.equal(signature, expectedSignature) else { throw SettingsSafetyError.conflict(file) }
                         foundExpected = true
                     } else {
-                        guard Set(entry.keys).isSubset(of: ["type", "command", "args", "timeout"]) else { throw SettingsSafetyError.conflict("settings.json") }
+                        guard Set(entry.keys).isSubset(of: ["type", "command", "args", "timeout"]) else { throw SettingsSafetyError.conflict(file) }
                     }
+                    if inPlace, !placed, let inserted { kept.append(inserted); placed = true }
                 } else { kept.append(entry) }
             }
             group["hooks"] = kept
@@ -423,11 +458,13 @@ public struct ConnectionManager: Sendable {
             let emptied = kept.isEmpty && !entries.isEmpty && Set(group.keys).isSubset(of: ["hooks", "matcher"])
             if !emptied && (!kept.isEmpty || Set(group.keys) != ["hooks"]) { output.append(group) }
         }
-        if let insert {
-            if expected != nil && !foundExpected { throw SettingsSafetyError.conflict("settings.json") }
-            var group: [String: Any] = ["hooks": [try JSONSerialization.jsonObject(with: insert)]]
-            if let matcher { group["matcher"] = matcher }
-            output.append(group)
+        if let inserted {
+            if expected != nil && !foundExpected { throw SettingsSafetyError.conflict(file) }
+            if !placed {
+                var group: [String: Any] = ["hooks": [inserted]]
+                if let matcher { group["matcher"] = matcher }
+                output.append(group)
+            }
         }
         if current == nil && output.isEmpty { return }
         try editor.set(path, to: output.isEmpty ? nil : JSONSettingsEditor.encode(output))

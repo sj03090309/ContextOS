@@ -166,7 +166,9 @@ struct Hook: ParsableCommand {
 
         // Tool and stop events name the session's model; the MCP server, which
         // is told nothing, reads it from here. Before the returns below.
-        SessionModel.record(hookInput: obj)
+        // Codex sends the same fields (and reads the same answer), but its
+        // model must not become a Claude Code session's in this project.
+        if HookClient(hookInput: obj).recordsSessionModel { SessionModel.record(hookInput: obj) }
 
         // A tool is about to run, not a turn starting: only the outline applies.
         if event == "PreToolUse" {
