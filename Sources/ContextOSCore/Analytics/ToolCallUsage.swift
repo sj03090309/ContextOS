@@ -12,8 +12,10 @@ public struct ToolCallCount: Sendable, Equatable {
     public static let memoryNote = "memory_note"
     /// Row for a large whole-file read answered with an outline; not a tool call.
     public static let readOutline = "read_outline"
+    /// Row for a definition the hook appended after a search; not a tool call.
+    public static let searchFollowUp = "search_followup"
     /// Rows that count deliveries ContextOS made on its own, not agent calls.
-    public static let passiveRows: Set<String> = [promptHook, memoryNote, readOutline]
+    public static let passiveRows: Set<String> = [promptHook, memoryNote, readOutline, searchFollowUp]
 
     public var tool: String
     public var project: String
@@ -142,6 +144,7 @@ public enum ToolCallReport {
         lines.append("  프롬프트 힌트 주입(\(ToolCallCount.promptHook)): \(hints)회")
         lines.append("  기억 자동 전달(\(ToolCallCount.memoryNote)): \(notes)회")
         lines.append("  큰 파일 목차 먼저(\(ToolCallCount.readOutline)): \(totals[ToolCallCount.readOutline]?.calls ?? 0)회")
+        lines.append("  검색 뒤 정의 안내(\(ToolCallCount.searchFollowUp)): \(totals[ToolCallCount.searchFollowUp]?.calls ?? 0)회")
 
         if reads.calls > 0 {
             lines += ["", "read_optimized receipt",

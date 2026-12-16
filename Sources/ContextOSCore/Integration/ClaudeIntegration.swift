@@ -20,8 +20,8 @@ public enum ClaudeIntegration {
     }
 
     /// Install (idempotently) the ContextOS hooks that run `<contextos> hook`:
-    /// `UserPromptSubmit` (inject context + start the mascot eating) and `Stop`
-    /// (stop the mascot). Existing settings and other hooks are preserved;
+    /// `UserPromptSubmit` (inject context + start the mascot eating), `Stop`
+    /// (stop the mascot) and the tool events in `RuntimeContract.claudeHookEvents`. Existing settings and other hooks are preserved;
     /// re-running replaces ContextOS's own entries rather than duplicating them.
     @discardableResult
     public static func installPromptHook(at url: URL, contextosBinaryPath: String) throws -> Bool {
@@ -31,10 +31,10 @@ public enum ClaudeIntegration {
         var editor = try JSONSettingsEditor(snapshot.read(name), file: name)
         let hook = try ConnectionManager.hookEntry(binary: contextosBinaryPath)
         let hadPrior = editor.data.range(of: Data("contextos".utf8)) != nil
-        for event in ["UserPromptSubmit", "Stop"] {
-            try ConnectionManager.updateHooks(&editor, event: event, insert: hook, expected: nil)
+        for registration in RuntimeContract.claudeHookEvents {
+            try ConnectionManager.updateHooks(&editor, event: registration.event, insert: hook, expected: nil,
+                                              matcher: registration.matcher)
         }
-        try ConnectionManager.updateHooks(&editor, event: "PreToolUse", insert: hook, expected: nil, matcher: "Read")
         try transaction.apply([snapshot.change(name, after: editor.data)], agent: "Claude Code", action: "connect")
         return hadPrior
     }

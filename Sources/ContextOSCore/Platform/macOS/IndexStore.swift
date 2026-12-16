@@ -167,6 +167,23 @@ public final class IndexStore {
         return result
     }
 
+    /// Where each of a few names is declared, spelled exactly (SQLite's
+    /// default comparison is case-sensitive), by path and line.
+    func definitionSites(named names: Set<String>) throws -> [(path: String, name: String, kind: SymbolKind, line: Int)] {
+        guard !names.isEmpty, names.count <= 400 else { return [] }
+        let ordered = names.sorted()
+        let placeholders = Array(repeating: "?", count: ordered.count).joined(separator: ",")
+        let stmt = try prepare("SELECT f.path, s.name, s.kind, s.line FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.name IN (\(placeholders)) ORDER BY f.path, s.line;")
+        defer { sqlite3_finalize(stmt) }
+        for (index, name) in ordered.enumerated() { bindText(stmt, Int32(index + 1), name) }
+        var result: [(path: String, name: String, kind: SymbolKind, line: Int)] = []
+        while try nextRow(stmt) {
+            result.append((columnText(stmt, 0), columnText(stmt, 1),
+                           SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable, Int(sqlite3_column_int64(stmt, 3))))
+        }
+        return result
+    }
+
     /// Wipe all indexed data (used before a full re-index).
     public func reset() throws {
         try exec("DELETE FROM imports;")

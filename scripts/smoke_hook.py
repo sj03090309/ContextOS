@@ -217,6 +217,62 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     usage = subprocess.run([str(cli), 'usage', '--days', '1'], env=env, capture_output=True, timeout=60).stdout.decode()
     assert '  remember: 4회' in usage, usage
 
+    # (j) After a search for a name written as code, the one definition the
+    # index holds follows the output (PostToolUse), once per conversation; a
+    # subagent starts without it. Other tool calls, a project with no index
+    # and events this version does not know get nothing at all.
+    follow = base / 'follow'
+    (follow / 'src').mkdir(parents=True)
+    (follow / 'package.json').write_text('{"name": "follow"}\n')
+    (follow / 'src/orders.py').write_text('def build_order(items, discount):\n    total = sum(items)\n'
+                                          '    if discount:\n        total = total - discount\n    return total\n\n\n'
+                                          'def ship_order(order):\n    return order\n')
+    (follow / 'src/caller.py').write_text('from src.orders import build_order\n\nresult = build_order([1, 2], 0)\n')
+
+    def post(cwd, session, command=None, grep=None, response=None, **more):
+        if grep is not None:
+            return hook('PostToolUse', cwd, session, tool_name='Grep', tool_input=grep, tool_response=response, **more)
+        ran = subprocess.run(command, shell=True, cwd=str(cwd), capture_output=True, text=True)
+        return hook('PostToolUse', cwd, session, tool_name='Bash', tool_input=dict(command=command),
+                    tool_response=dict(stdout=ran.stdout, stderr=ran.stderr, interrupted=False, isImage=False), **more)
+
+    def followed(out):
+        output = json.loads(out)['hookSpecificOutput']
+        assert output['hookEventName'] == 'PostToolUse', output
+        return output['additionalContext']
+
+    search = 'grep -rn "build_order" src | head -20'
+    assert post(follow, 'f1', search) == b''                     # no index yet: nothing, and none is built
+    assert not (follow / '.contextos').exists()
+    prompt(follow, 'f0', 'orders.py 를 봐줘')
+    built(follow)
+    started = time.monotonic()
+    body = followed(post(follow, 'f1', search))
+    took_follow = time.monotonic() - started
+    assert body == ('[ContextOS] 정의: src/orders.py:1 `build_order`\n1: def build_order(items, discount):\n'
+                    '2:     total = sum(items)\n3:     if discount:\n4:         total = total - discount\n'
+                    '5:     return total\n'), body
+    assert post(follow, 's-other', 'ls src') == b''
+    assert post(follow, 'f1', search) == b''                     # once per conversation
+    assert followed(post(follow, 'f1', search, agent_id='agent-9')) == body   # a subagent has not seen it
+    assert post(follow, 'f1', 'grep -rn "build.*order" src') == b''           # a regex, not a name
+    # The Grep tool: found nowhere under its glob, so where the index defines it.
+    where = followed(post(follow, 'f3', grep=dict(pattern='ship_order', glob='*.ts'),
+                          response=dict(mode='files_with_matches', filenames=[], numFiles=0)))
+    assert where.endswith('  src/orders.py:8 function `ship_order`\n'), where
+    # The prompt hook already gave this function's body: the search adds nothing.
+    shown = context(prompt(follow, 'f4', '`ship_order()` 가 주문을 그대로 돌려줘요'))
+    assert 'src/orders.py L8-9 `ship_order`' in shown, shown
+    assert post(follow, 'f4', 'grep -rn "ship_order(" src') == b''
+    assert followed(post(follow, 'f5', 'grep -rn "ship_order(" src')).startswith('[ContextOS] 정의: src/orders.py:8 `ship_order`')
+    # Events this version does not answer pass through without a word.
+    for event in ('SessionStart', 'PostToolUseFailure', 'SubagentStop'):
+        assert hook(event, follow, 'f6', prompt='`build_order` 를 고쳐줘', tool_name='Bash',
+                    tool_input=dict(command=search)) == b'', event
+    usage = subprocess.run([str(cli), 'usage', '--days', '1'], env=env, capture_output=True, timeout=60).stdout.decode()
+    assert '검색 뒤 정의 안내(search_followup): 4회' in usage, usage
+    print(f'note: a PostToolUse hook that followed a search took {took_follow * 1000:.0f} ms')
+
     # (i) No index yet in a larger project: the first prompt does not build it
     # inside the hook. It is built in a separate process, which the hook waits
     # for only briefly, and the next prompt uses it.
@@ -247,5 +303,5 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 
 print('Hook smoke passed: named hint, silent prompt, third file next, code name search once, model record, outline on/off, '
-      'stale state cleanup, test command once, typed memory note, first index built apart; '
+      'stale state cleanup, test command once, typed memory note, definition after a search, first index built apart; '
       'temporary home and projects only.')

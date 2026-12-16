@@ -92,10 +92,11 @@ public struct ConnectionManager: Sendable {
             let hooksFile = agent.files[1]
             var hooks = try JSONSettingsEditor(snapshot.read(hooksFile), file: "hooks.json")
             let hook = try Self.hookEntry(binary: cliBinaryPath)
-            for event in Self.codexHookEvents {
+            for registration in RuntimeContract.codexHookEvents {
                 // In place: Codex keeps each hook's approval under its position.
-                try Self.updateHooks(&hooks, event: event, insert: hook, expected: nil, file: "hooks.json", inPlace: true)
-                mutations.append(OwnedMutation(kind: .hook, file: hooksFile, path: ["hooks", event], after: hook))
+                try Self.updateHooks(&hooks, event: registration.event, insert: hook, expected: nil,
+                                     matcher: registration.matcher, file: "hooks.json", inPlace: true)
+                mutations.append(OwnedMutation(kind: .hook, file: hooksFile, path: ["hooks", registration.event], after: hook))
             }
             let hooksChange = try snapshot.change(hooksFile, after: hooks.data)
             if hooksChange.before != hooksChange.after {
@@ -125,13 +126,12 @@ public struct ConnectionManager: Sendable {
             let settingsFile = agent.files[1]
             var settings = try JSONSettingsEditor(snapshot.read(settingsFile), file: "settings.json")
             let hook = try Self.hookEntry(binary: cliBinaryPath)
-            for event in ["UserPromptSubmit", "Stop"] {
-                try Self.updateHooks(&settings, event: event, insert: hook, expected: nil)
-                mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", event], after: hook))
+            // PreToolUse (Read) is silent unless the outline is turned on in
+            // the app; PostToolUse (Bash|Grep) adds a definition after a search.
+            for registration in RuntimeContract.claudeHookEvents {
+                try Self.updateHooks(&settings, event: registration.event, insert: hook, expected: nil, matcher: registration.matcher)
+                mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", registration.event], after: hook))
             }
-            // Silent unless the outline is turned on in the app.
-            try Self.updateHooks(&settings, event: "PreToolUse", insert: hook, expected: nil, matcher: "Read")
-            mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", "PreToolUse"], after: hook))
             changes.append(try snapshot.change(settingsFile, after: settings.data))
         }
         let instructionFile = agent.files.last!
@@ -254,7 +254,7 @@ public struct ConnectionManager: Sendable {
                           && [["mcpServers", "contextos"], ["mcpServers", "contextos", "command"], ["mcpServers", "contextos", "args"]].contains(mutation.path)
                           && (try? JSONSerialization.jsonObject(with: after, options: .fragmentsAllowed)) != nil
                   case .hook:
-                      let events = agent == .codex ? Self.codexHookEvents : ["UserPromptSubmit", "Stop", "PreToolUse"]
+                      let events = (agent == .codex ? RuntimeContract.codexHookEvents : RuntimeContract.claudeHookEvents).map(\.event)
                       return mutation.file == agent.files[1]
                           && events.map({ ["hooks", $0] }).contains(mutation.path)
                           && (try? JSONSerialization.jsonObject(with: after)) is [String: Any]
@@ -376,10 +376,21 @@ public struct ConnectionManager: Sendable {
     /// Whether Claude Code's settings register a ContextOS prompt hook whose
     /// program still exists. Read-only; a file that does not parse counts as no.
     static func registersPromptHook(settings data: Data) -> Bool {
+        registersHook(settings: data, event: "UserPromptSubmit", matcher: nil)
+    }
+
+    /// The events of `registrations` whose ContextOS entry is missing (or
+    /// under another matcher): what applying the connection again would add.
+    /// A connection made before an event was added lacks it.
+    static func missingHookEvents(settings data: Data, registrations: [RuntimeContract.HookRegistration]) -> [String] {
+        registrations.filter { !registersHook(settings: data, event: $0.event, matcher: $0.matcher) }.map(\.event)
+    }
+
+    private static func registersHook(settings data: Data, event: String, matcher: String?) -> Bool {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let hooks = root["hooks"] as? [String: Any],
-              let groups = hooks["UserPromptSubmit"] as? [[String: Any]] else { return false }
-        for group in groups {
+              let groups = hooks[event] as? [[String: Any]] else { return false }
+        for group in groups where matcher == nil || group["matcher"] as? String == matcher {
             for entry in group["hooks"] as? [[String: Any]] ?? [] where hookSignature(entry) != nil {
                 guard let command = entry["command"] as? String else { continue }
                 let binary = entry["args"] != nil || !command.hasSuffix(" hook")
@@ -411,10 +422,6 @@ public struct ConnectionManager: Sendable {
         normalized["command"] = binary
         return try? JSONSettingsEditor.encode(normalized)
     }
-
-    /// Events Codex runs the hook for. It has no `Read` tool (files are read
-    /// through the shell), so the outline's `PreToolUse` entry is left out.
-    static let codexHookEvents = ["UserPromptSubmit", "Stop"]
 
     /// `inPlace` puts the new entry where an earlier ContextOS entry stood
     /// instead of at the end: Codex records each hook's approval under its

@@ -27,3 +27,22 @@ public enum HookClient: String, Sendable {
     /// session in the same project would otherwise read as its own.
     public var recordsSessionModel: Bool { self == .claudeCode }
 }
+
+/// The hook events `contextos hook` answers. Any other event — one a later
+/// agent version adds, or one a user registered the line under by hand —
+/// passes through with no output and no side effect; before 2026-12-16 it
+/// was taken for a prompt and started the mascot.
+public enum HookEvent: String, Sendable, CaseIterable {
+    case userPromptSubmit = "UserPromptSubmit"
+    case stop = "Stop"
+    case preToolUse = "PreToolUse"
+    case postToolUse = "PostToolUse"
+
+    /// The event a hook input names; an input naming none is a prompt, as
+    /// the earliest hook inputs were. Nil for an event not listed above.
+    public init?(hookInput: [String: Any]) {
+        guard let name = hookInput["hook_event_name"] else { self = .userPromptSubmit; return }
+        guard let name = name as? String, let event = HookEvent(rawValue: name) else { return nil }
+        self = event
+    }
+}

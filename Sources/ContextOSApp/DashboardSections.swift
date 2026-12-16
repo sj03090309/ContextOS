@@ -823,11 +823,18 @@ struct PromptHookFact: Equatable {
 
     /// `hintsToday` counts hints from every tool's hook together: the hook
     /// does not record which tool ran it, so a shared figure says so.
+    /// `missing` lists hook events an older connection lacks (`PostToolUse`
+    /// before 2026-12-16): the hint works, and applying again adds the rest.
     static func of(agent: String, registered: Bool?, configured: Bool,
-                   hintsToday: Int, toolsWithHook: Int) -> PromptHookFact {
+                   hintsToday: Int, toolsWithHook: Int, missing: [String] = []) -> PromptHookFact {
         let codex = agent == "Codex"
         let settingsFile = codex ? "Codex hooks.json" : "Claude Code 설정"
         switch registered {
+        case .some(true) where !missing.isEmpty:
+            return PromptHookFact(
+                value: "✓ 켜짐 · 연결을 다시 적용해 주세요", tone: .warn,
+                help: "\(settingsFile)에 새 ContextOS 훅(\(missing.joined(separator: "·")))이 없어요. "
+                    + "'연결'에서 다시 적용하면 grep 검색 뒤에 찾은 이름의 정의 본문을 붙여 줘요.")
         case .some(true):
             // A hint goes out only when a request names a file or function,
             // so a day without one is normal: say nothing rather than "0회".
@@ -969,7 +976,8 @@ private struct AgentCard: View {
         let hookFact = PromptHookFact.of(agent: agent.name, registered: agent.promptHook,
                                          configured: agent.connection.isConfigured,
                                          hintsToday: model.contextUse.today.hints,
-                                         toolsWithHook: model.agents.filter { $0.promptHook == true }.count)
+                                         toolsWithHook: model.agents.filter { $0.promptHook == true }.count,
+                                         missing: agent.missingHookEvents)
         return fact("요청 때 파일 안내", hookFact.value, tone: hookFact.tone)
             .help(hookFact.help)
     }
