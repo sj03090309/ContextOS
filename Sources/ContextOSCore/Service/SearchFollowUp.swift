@@ -22,8 +22,12 @@ public enum SearchFollowUp {
         public var output: String
         /// Non-empty output lines (hit lines, or files for `-l`).
         public var hitLines: Int
-        /// The search printed nothing and reported no error.
-        public var isEmpty: Bool { hitLines == 0 }
+        /// The command also ran something other than the search (`git status
+        /// && grep …`), so its output is not only hits.
+        public var compound: Bool = false
+        /// The search printed nothing and reported no error. Never for a
+        /// compound command, whose silence may be another command's.
+        public var isEmpty: Bool { hitLines == 0 && !compound }
     }
 
     enum Syntax { case basic, extended, fixed }
@@ -49,7 +53,8 @@ public enum SearchFollowUp {
                               projectRoot: URL) -> Search? {
         guard let toolName, let toolInput else { return nil }
         let roots = rootPaths(projectRoot)
-        var patterns: [String] = [], syntax = Syntax.extended
+        var patterns: [(String, Syntax)] = []
+        var compound = false
         var output = ""
         var hits = 0
         switch toolName {
@@ -57,7 +62,7 @@ public enum SearchFollowUp {
             guard let command = toolInput["command"] as? String, command.count <= 2_000,
                   let parsed = shellSearch(command), parsed.locations.allSatisfy({ inside($0, roots: roots) }) else { return nil }
             patterns = parsed.patterns
-            syntax = parsed.syntax
+            compound = parsed.compound
             if let text = toolResponse as? String {
                 output = text
             } else if let response = toolResponse as? [String: Any] {
@@ -74,7 +79,7 @@ public enum SearchFollowUp {
                   (toolInput["output_mode"] as? String) != "count",
                   let response = toolResponse as? [String: Any] else { return nil }
             if let path = toolInput["path"] as? String, !inside(path, roots: roots) { return nil }
-            patterns = [pattern]
+            patterns = [(pattern, .extended)]
             let content = (response["content"] as? String) ?? ""
             let files = (response["filenames"] as? [String]) ?? []
             output = content.isEmpty ? files.joined(separator: "\n") : content
@@ -85,12 +90,12 @@ public enum SearchFollowUp {
         }
         guard hits <= maxHitLines else { return nil }
         var names: [String] = []
-        for pattern in patterns {
-            guard let found = self.names(inPattern: pattern, syntax: syntax) else { return nil }
+        for (pattern, syntax) in patterns {
+            guard let found = self.names(inPattern: pattern, syntax: syntax) else { continue }
             for name in found where !names.contains(name) { names.append(name) }
         }
         guard !names.isEmpty else { return nil }
-        return Search(names: names, output: output, hitLines: hits)
+        return Search(names: names, output: output, hitLines: hits, compound: compound)
     }
 
     // MARK: Command
@@ -159,9 +164,14 @@ public enum SearchFollowUp {
     /// Commands a search's output may pass through and still be its hits.
     static let filters: Set<String> = ["head", "tail", "sort", "uniq", "cut", "grep", "egrep", "rg"]
 
-    /// The patterns, regex syntax and searched locations of a shell command
-    /// whose first command (after any `cd dir &&`) is `grep`, `rg` or `git grep`.
-    static func shellSearch(_ command: String) -> (patterns: [String], syntax: Syntax, locations: [String])? {
+    /// The patterns (with their regex syntax) and searched locations of a
+    /// shell command that runs at least one `grep`, `rg` or `git grep`.
+    /// Agents chain commands (`git status && grep -rn fooBar src; sed -n …`),
+    /// so every pipeline joined by `&&`, `||` or `;` is read: a search may
+    /// pass its output only through filters, any other pipeline is allowed
+    /// and makes the command `compound`. A leading `cd dir &&` sets where
+    /// relative paths are read from; a `cd` later on is not followed.
+    static func shellSearch(_ command: String) -> (patterns: [(String, Syntax)], locations: [String], compound: Bool)? {
         guard let tokens = tokens(command) else { return nil }
         var segments: [[String]] = [[]], ops: [String] = []
         for token in tokens {
@@ -180,24 +190,38 @@ public enum SearchFollowUp {
             directories.append(segments[index][1])
             index += 1
         }
-        guard index < segments.count, var parsed = searchCommand(segments[index]) else { return nil }
-        // What follows may only narrow the output, or stand in on failure with nothing.
-        for next in (index + 1)..<max(index + 1, segments.count) {
-            let op = ops[next - 1], words = segments[next]
-            guard let name = words.first else { return nil }
-            if op == "|", filters.contains(name) { continue }
-            if op == "||", words == ["true"] || words == [":"] { continue }
-            return nil
+        var patterns: [(String, Syntax)] = [], locations: [String] = []
+        var searched = false, others = false
+        while index < segments.count {
+            // One pipeline: segments joined by `|`.
+            var end = index
+            while end < ops.count, end + 1 < segments.count, ops[end] == "|" { end += 1 }
+            let head = segments[index]
+            guard let program = head.first else { return nil }
+            if program == "cd" { return nil }
+            if let parsed = searchCommand(head) {
+                for next in index + 1 ..< max(index + 1, end + 1) {
+                    guard let name = segments[next].first, filters.contains(name) else { return nil }
+                }
+                patterns += parsed.patterns.map { ($0, parsed.syntax) }
+                locations += parsed.locations
+                searched = true
+            } else if !(head == ["true"] || head == [":"]) {
+                others = true
+            }
+            if end < ops.count, !["&&", "||", ";"].contains(ops[end]) { return nil }
+            index = end + 1
         }
+        guard searched else { return nil }
         // A directory changed to is where relative paths are read from.
         var base = ""
         for directory in directories {
             base = directory.hasPrefix("/") || directory.hasPrefix("~") ? directory : (base.isEmpty ? directory : base + "/" + directory)
         }
-        parsed.locations = (directories.isEmpty ? [] : [base]) + parsed.locations.map { path in
+        locations = (directories.isEmpty ? [] : [base]) + locations.map { path in
             path.hasPrefix("/") || path.hasPrefix("~") || base.isEmpty ? path : base + "/" + path
         }
-        return parsed
+        return (patterns, locations, others)
     }
 
     private static let grepArgumentShort: Set<Character> = ["e", "f", "A", "B", "C", "m", "d", "D"]
@@ -302,8 +326,9 @@ public enum SearchFollowUp {
 
     // MARK: Pattern
 
-    /// The code-style names a pattern wrote, one per alternative; nil when
-    /// any alternative is more than a name with simple anchors around it.
+    /// The code-style names a pattern wrote, one per alternative. An
+    /// alternative that is more than a name with simple anchors around it is
+    /// skipped (`fooBar|session.*file` gives `fooBar`); nil when none is left.
     static func names(inPattern pattern: String, syntax: Syntax) -> [String]? {
         let alternatives: [String]
         switch syntax {
@@ -315,10 +340,10 @@ public enum SearchFollowUp {
         }
         var names: [String] = []
         for alternative in alternatives {
-            guard let name = name(inAlternative: alternative, syntax: syntax) else { return nil }
-            if let name, !names.contains(name) { names.append(name) }
+            guard let found = name(inAlternative: alternative, syntax: syntax) else { continue }
+            if let found, !names.contains(found) { names.append(found) }
         }
-        return names
+        return names.isEmpty ? nil : names
     }
 
     /// `.some(nil)` for a plain word that is not code-style (searched, but

@@ -45,6 +45,21 @@ final class SearchFollowUpTests: XCTestCase {
         XCTAssertEqual(names(#"grep -rnA3 --include=*.py fooBar src || true"#), ["fooBar"])
         XCTAssertEqual(names(#"rg -t py -C 2 fooBar src"#), ["fooBar"])
         XCTAssertEqual(names("grep -rn fooBar src\n"), ["fooBar"])
+        // Chained commands, as agents write them: every search is read.
+        XCTAssertEqual(names(#"ls src; grep fooBar src"#), ["fooBar"])
+        XCTAssertEqual(names(#"git status --short && grep -rn "fooBar" src | head -20"#), ["fooBar"])
+        XCTAssertEqual(names(#"grep -n "def fooBar" -A8 src/a.py; grep -rn "_calc_total\|avg_loss" --include=*.py . ;"#),
+                       ["fooBar", "_calc_total", "avg_loss"])
+        // An alternative with more regex is skipped, the plain names kept.
+        XCTAssertEqual(names(#"grep -rniE "sanitiz|safeSession|session.*file" src"#), ["safeSession"])
+    }
+
+    func testAChainedCommandIsNeverReadAsAnEmptySearch() {
+        let chained = bash(#"git status --short && grep -rn fooBar src"#, output: "")
+        XCTAssertEqual(chained?.compound, true)
+        XCTAssertEqual(chained?.isEmpty, false)
+        XCTAssertEqual(bash(#"grep -rn fooBar src || true"#, output: "")?.isEmpty, true)
+        XCTAssertEqual(bash(#"grep -rn fooBar src"#, output: "")?.compound, false)
     }
 
     func testCommandsThatAreNotASimpleSearchOfTheProjectAreLeftAlone() {
@@ -55,8 +70,8 @@ final class SearchFollowUpTests: XCTestCase {
             #"grep -c fooBar src"#,                   // counts, not hits
             #"grep -rv fooBar src"#,                  // inverted
             #"grep -rl -f names.txt src"#,            // patterns from a file
-            #"ls src; grep fooBar src"#,              // not the first command
-            #"grep fooBar src && rm -rf build"#,      // another command's output follows
+            #"ls src; cd lib && grep fooBar ."#,      // a later cd is not followed
+            #"grep -rn "foo.*Bar\|.*Baz" ."#,        // no alternative is a plain name
             #"grep fooBar src | wc -l"#,              // not hits any more
             #"grep fooBar $(ls)"#,                    // an expansion
             #"grep -rn fooBar /etc"#,                 // outside the project
