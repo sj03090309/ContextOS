@@ -34,6 +34,9 @@ WATCH_IGNORED = IGNORED | {'.build-portable', '.swiftpm', '.audit', 'graphify-ou
 SAFETY_SCAN = 30.0  # seconds between scans when the watcher is silent, in case an event was lost
 IDLE_WAIT = 1.0     # longest sleep, so a stop request is noticed within a second
 OWNED_BACKUP = re.compile(r'ContextOS\.previous-[0-9TZ]+-[a-f0-9]{8}\.app')
+CHECK_TIMEOUT = 60  # seconds for each pre-install check of the built CLI/MCP
+NOTIFY_TITLE = 'ContextOS 개발 업데이트'
+INSTALL_STAGE = '설치·재실행 실패'
 STOP = False
 
 
@@ -135,28 +138,88 @@ def info(app):
     return data
 
 
-def command(args, output=None, cancellable=True):
+def stop_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    # A shell can exit before its compiler descendants. Reap the
+    # entire isolated build group, including any surviving children.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def command(args, output=None, cancellable=True, timeout=None, env=None):
+    deadline = None if timeout is None else time.monotonic() + timeout
     with subprocess.Popen([str(a) for a in args], cwd=ROOT, stdout=output,
                           stderr=subprocess.STDOUT if output else None,
-                          start_new_session=True) as process:
+                          start_new_session=True, env=env) as process:
         while process.poll() is None:
             if STOP and cancellable:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                # A shell can exit before its compiler descendants. Reap the
-                # entire isolated build group, including any surviving children.
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait()
+                stop_group(process)
                 raise InterruptedError('Service stopped before installation')
+            if deadline is not None and time.monotonic() >= deadline:
+                stop_group(process)
+                raise subprocess.TimeoutExpired([str(a) for a in args], timeout)
             time.sleep(0.2)
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, args)
+
+
+def preinstall_checks(candidate, output, progress):
+    """Run the CI contract and hook checks on the binaries about to be installed.
+
+    Both scripts get a throwaway HOME (CFFIXED_USER_HOME too), so the bundled
+    CLI/MCP never read or write the user's agent settings or ContextOS data.
+    Their own fixtures live in temporary folders they remove. The full
+    `swift test` suite stays in CI: it takes minutes, too slow for every save.
+    """
+    resources = candidate / 'Contents/Resources'
+    cli, mcp = resources / 'contextos', resources / 'contextos-mcp'
+    checks = (('계약 검사 실패', ['verify_contract.py', '--cli', cli, '--mcp', mcp]),
+              ('훅 검사 실패', ['smoke_hook.py', '--cli', cli]))
+    with tempfile.TemporaryDirectory(prefix='contextos-dev-check-home-') as home:
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('CLAUDE_CONFIG_DIR', 'CONTEXTOS_MODEL')}
+        env.update(HOME=home, CFFIXED_USER_HOME=home)
+        for stage, (script, *args) in checks:
+            progress['stage'] = stage
+            started = time.monotonic()
+            command([sys.executable, ROOT / 'scripts' / script, *args], output,
+                    timeout=CHECK_TIMEOUT, env=env)
+            log('Pre-install check ' + script + ' passed in %.1fs.' % (time.monotonic() - started))
+
+
+def notify(message):
+    """Show a macOS notification; never let a notification problem stop the service."""
+    try:
+        subprocess.run(['/usr/bin/osascript', '-e', 'on run argv',
+                        '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
+                        '-e', 'end run', message, NOTIFY_TITLE],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        log('Could not show a notification: ' + str(error))
+
+
+def report_failure(folder, state, fingerprint, error):
+    """Notify once per source state and failing step; a repeat stays in the log only."""
+    reason = getattr(error, 'update_stage', None) or '업데이트 실패'
+    if isinstance(error, subprocess.TimeoutExpired):
+        reason += '(시간 초과)'
+    key = str(fingerprint) + '|' + reason
+    if state.get('notified_failure') == key:
+        return
+    state['notified_failure'] = key
+    write_state(folder, state)
+    kept = '이전 앱으로 복구 시도' if reason == INSTALL_STAGE else '기존 앱 유지'
+    notify('실패: ' + reason + ' · ' + kept + ' · build.log·watcher.log 확인')
 
 
 def signing_identity(app, directory):
@@ -361,31 +424,48 @@ def build_watcher(folder):
 
 
 def update(app, folder, state, files, fingerprint):
+    """Run one update; a failure carries `update_stage`, the step it stopped at, for the notification."""
+    progress = {'stage': '업데이트 준비 실패'}
+    try:
+        return prepare_and_install(app, folder, state, files, fingerprint, progress)
+    except Exception as error:
+        error.update_stage = progress['stage']
+        raise
+
+
+def prepare_and_install(app, folder, state, files, fingerprint, progress):
     """Prepare everything while the old app runs; quit only after verification."""
     with tempfile.TemporaryDirectory(prefix='dev-update-', dir=ROOT / 'dist') as temporary:
         work = Path(temporary)
         installed = info(app)
         if installed.get('ContextOSAppGroup') != 'Y56BH9PULD.com.contextos.usage':
             raise ValueError('This development updater requires the existing signed widget installation')
+        progress['stage'] = '서명 인증서 확인 실패'
         identity = signing_identity(app, work)
         number = build_number(app, state)
         with (folder / 'build.log').open('w', buffering=1) as output:
             log('Building source changes (installed app stays running).')
+            progress['stage'] = '빌드 실패'
             command(['/usr/bin/xcrun', 'swiftc', ROOT / 'scripts/dev_app_control.swift',
                      '-o', folder / 'app-control'], output)
             command(['/usr/bin/xcrun', 'swift', 'build', '-c', 'release'], output)
             binary_dir = subprocess.run(['/usr/bin/xcrun', 'swift', 'build', '-c', 'release',
                                           '--show-bin-path'], cwd=ROOT, check=True,
                                          capture_output=True, text=True).stdout.strip()
+            progress['stage'] = '패키징·서명 실패'
             command(['/bin/bash', ROOT / 'scripts/sign_production_widgets.sh', identity,
                      work / 'package', binary_dir, number], output)
             candidate = work / 'package/ContextOS.app'
+            progress['stage'] = '번들 검증 실패'
             command([sys.executable, ROOT / 'scripts/verify_bundle.py', candidate], output)
+            # The bundled, signed binaries are exactly what will be installed.
+            preinstall_checks(candidate, output, progress)
             if STOP:
                 raise InterruptedError('Service stopped before installation')
             if snapshot() != files:
                 log('Sources changed during build; waiting for the latest save before installing.')
                 return False
+            progress['stage'] = INSTALL_STAGE
             # Normal application termination flushes the app's activity accounting.
             control(folder, 'quit', app)
             backup = None
@@ -468,12 +548,18 @@ def run(app, folder, once=False, debounce=2.0, watcher=None):
                             else:
                                 scan_due = True  # the build took a while; look again afterwards
                                 deployed = update(app, folder, state, current, fingerprint)
+                                if deployed and state.get('notified_failure'):
+                                    state['notified_failure'] = None
+                                    write_state(folder, state)
+                                    if not once:
+                                        notify('다시 정상: 빌드 ' + str(state.get('build')) + ' 설치됨')
                                 if once and not deployed:
                                     raise RuntimeError('Sources changed during the build; retry once or use run')
                         elif not needs_update and state.get('error') is not None:
                             # Reverting a failed edit can restore the already installed
                             # source without a rebuild. Its old error is no longer active.
                             state['error'] = None
+                            state['notified_failure'] = None
                             write_state(folder, state)
                             log('Sources match the installed build; cleared the previous update error.')
                         if once:
@@ -489,7 +575,8 @@ def run(app, folder, once=False, debounce=2.0, watcher=None):
                     write_state(folder, state)
                     log('Update failed; see build.log. ' + str(error))
                 if once:
-                    raise
+                    raise  # a one-shot run reports to its terminal, not a notification
+                report_failure(folder, state, fingerprint, error)
                 # Retry on the next edit, avoiding an endless build/failure loop.
             if watcher is None:
                 time.sleep(0.5)

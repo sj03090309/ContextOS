@@ -254,6 +254,130 @@ class DevAutoUpdateTests(unittest.TestCase):
         installs.assert_not_called()
         launches.assert_not_called()
 
+    def check_calls(self, commands):
+        return [call for call in commands.call_args_list
+                if any(str(arg).endswith(('verify_contract.py', 'smoke_hook.py')) for arg in call.args[0])]
+
+    def test_checks_run_on_the_bundled_binaries_in_a_throwaway_home(self):
+        commands, controls, installs, launches = self.prepare_update()
+        homes = []
+        commands.side_effect = lambda args, *rest, **kwargs: homes.append(
+            (kwargs.get('env') or {}).get('HOME') and Path(kwargs['env']['HOME']).is_dir())
+        self.assertTrue(updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new'))
+        checks = self.check_calls(commands)
+        self.assertEqual([Path(str(call.args[0][1])).name for call in checks],
+                         ['verify_contract.py', 'smoke_hook.py'])
+        resources = [str(arg) for call in checks for arg in call.args[0]
+                     if str(arg).endswith(('/contextos', '/contextos-mcp'))]
+        self.assertEqual(len(resources), 3)
+        self.assertTrue(all('/package/ContextOS.app/Contents/Resources/' in path for path in resources))
+        for call in checks:
+            env = call.kwargs['env']
+            self.assertEqual(call.kwargs['timeout'], updater.CHECK_TIMEOUT)
+            self.assertEqual(env['HOME'], env['CFFIXED_USER_HOME'])
+            self.assertNotEqual(env['HOME'], os.environ.get('HOME'))
+            self.assertFalse(Path(env['HOME']).exists(), 'the throwaway home is removed afterwards')
+        self.assertIn(True, homes)  # it existed while the checks ran
+        installs.assert_called_once()
+
+    def test_failed_check_never_quits_or_replaces_installed_app(self):
+        for script, stage in (('verify_contract.py', '계약 검사 실패'), ('smoke_hook.py', '훅 검사 실패')):
+            with self.subTest(script=script):
+                before = (self.app / 'Contents/Info.plist').read_bytes()
+                commands, controls, installs, launches = self.prepare_update()
+
+                def fail(args, *rest, script=script, **kwargs):
+                    if str(args[1]).endswith(script):
+                        raise subprocess.CalledProcessError(1, args)
+                commands.side_effect = fail
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'next')
+                self.assertEqual(raised.exception.update_stage, stage)
+                controls.assert_not_called()
+                installs.assert_not_called()
+                launches.assert_not_called()
+                self.assertEqual((self.app / 'Contents/Info.plist').read_bytes(), before)
+
+    def test_slow_check_is_stopped_at_its_time_limit(self):
+        started = __import__('time').monotonic()
+        with mock.patch.object(updater, 'ROOT', self.root):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                updater.command(['/bin/sh', '-c', 'sleep 30 & sleep 30'], timeout=0.5)
+        self.assertLess(__import__('time').monotonic() - started, 10)
+
+    def test_notification_goes_through_osascript_arguments_not_script_text(self):
+        with mock.patch.object(updater.subprocess, 'run') as run:
+            updater.notify('실패: "훅" 검사')
+        args = run.call_args.args[0]
+        self.assertEqual(args[0], '/usr/bin/osascript')
+        self.assertEqual(args[-2:], ['실패: "훅" 검사', updater.NOTIFY_TITLE])
+        self.assertNotIn('훅', ' '.join(args[:-2]))
+        with mock.patch.object(updater.subprocess, 'run', side_effect=OSError('no osascript')):
+            updater.notify('ignored')  # never raises
+
+    def failing_service(self, error, fingerprint='broken'):
+        """One pass of the service loop whose build fails with `error`; returns notify calls."""
+        def fail(*args):
+            updater.STOP = True
+            raise error
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'digest', return_value=fingerprint), \
+                mock.patch.object(updater, 'update', side_effect=fail), \
+                mock.patch.object(updater.time, 'sleep'), \
+                mock.patch.object(updater, 'notify') as notify:
+            updater.run(self.app, self.folder, debounce=0)
+        updater.STOP = False
+        return [call.args[0] for call in notify.call_args_list]
+
+    def staged(self, stage):
+        error = subprocess.CalledProcessError(1, ['smoke_hook.py', '/tmp/dev-update-%s' % os.urandom(4).hex()])
+        error.update_stage = stage
+        return error
+
+    def test_failure_notifies_once_per_source_and_step(self):
+        updater.write_state(self.folder, {'fingerprint': 'old', 'build': '10', 'target': str(self.app)})
+        first = self.failing_service(self.staged('훅 검사 실패'))
+        self.assertEqual(len(first), 1)
+        self.assertIn('훅 검사 실패', first[0])
+        self.assertIn('기존 앱 유지', first[0])
+        # A restarted service retries the same source and fails the same way: no second alert.
+        self.assertEqual(self.failing_service(self.staged('훅 검사 실패')), [])
+        # The same source failing at another step, or a new source, is news.
+        self.assertEqual(len(self.failing_service(self.staged('계약 검사 실패'))), 1)
+        self.assertEqual(len(self.failing_service(self.staged('계약 검사 실패'), 'edited')), 1)
+        self.assertEqual(updater.read_state(self.folder)['notified_failure'], 'edited|계약 검사 실패')
+
+    def test_success_after_a_notified_failure_says_so_once(self):
+        updater.write_state(self.folder, {'fingerprint': 'old', 'build': '10', 'target': str(self.app),
+                                         'error': 'x', 'notified_failure': 'broken|훅 검사 실패'})
+
+        def installed(app, folder, state, files, fingerprint):
+            state.update(fingerprint=fingerprint, build='11', error=None)
+            updater.write_state(folder, state)
+            updater.STOP = True
+            return True
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'digest', return_value='fixed'), \
+                mock.patch.object(updater, 'update', side_effect=installed), \
+                mock.patch.object(updater.time, 'sleep'), \
+                mock.patch.object(updater, 'notify') as notify:
+            updater.run(self.app, self.folder, debounce=0)
+        self.assertEqual([call.args[0] for call in notify.call_args_list], ['다시 정상: 빌드 11 설치됨'])
+        self.assertIsNone(updater.read_state(self.folder)['notified_failure'])
+
+    def test_one_shot_failure_is_not_a_notification(self):
+        error = self.staged('빌드 실패')
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'digest', return_value='broken'), \
+                mock.patch.object(updater, 'update', side_effect=error), \
+                mock.patch.object(updater, 'notify') as notify:
+            with self.assertRaises(subprocess.CalledProcessError):
+                updater.run(self.app, self.folder, once=True)
+        notify.assert_not_called()
+
     def test_success_retains_baseline_and_latest_owned_backup_only(self):
         baseline = self.bundle('Applications/ContextOS.previous-20260101T000000Z-00000001.app')
         middle = self.bundle('Applications/ContextOS.previous-20260101T000001Z-00000002.app')
