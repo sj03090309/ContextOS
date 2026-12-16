@@ -15,12 +15,17 @@ final class WorktreeMemoryTests: XCTestCase {
         super.tearDown()
     }
 
+    /// The temporary folder with links resolved (`/var` → `/private/var`).
+    private static func resolvedTemporaryDirectory() throws -> URL {
+        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+    }
+
     /// `<base>/main` with a `.git` folder and `<base>/wt`, a linked worktree
     /// of it, laid out as `git worktree add` lays them out.
     private func makeWorktree(name: String = "feature") throws -> (main: URL, worktree: URL) {
-        let base = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map {
-            defer { free($0) }; return String(cString: $0)
-        }!).appendingPathComponent("contextos-wt-\(UUID().uuidString)")
+        let base = try Self.resolvedTemporaryDirectory().appendingPathComponent("contextos-wt-\(UUID().uuidString)")
         roots.append(base)
         let main = base.appendingPathComponent("main"), worktree = base.appendingPathComponent("wt")
         let gitdir = main.appendingPathComponent(".git/worktrees/\(name)")
@@ -62,9 +67,7 @@ final class WorktreeMemoryTests: XCTestCase {
     }
 
     func testARealGitWorktreeSharesMemoryWithItsMainWorktree() throws {
-        let base = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map {
-            defer { free($0) }; return String(cString: $0)
-        }!).appendingPathComponent("contextos-gitwt-\(UUID().uuidString)")
+        let base = try Self.resolvedTemporaryDirectory().appendingPathComponent("contextos-gitwt-\(UUID().uuidString)")
         roots.append(base)
         let main = base.appendingPathComponent("main"), worktree = base.appendingPathComponent("linked")
         try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
@@ -135,9 +138,7 @@ final class WorktreeMemoryTests: XCTestCase {
         assertOwn(worktree, "gitdir is the main .git")
 
         // A bare repository has no main worktree to share with.
-        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
-        defer { free(resolved) }
-        let base = URL(fileURLWithPath: String(cString: resolved))
+        let base = try Self.resolvedTemporaryDirectory()
             .appendingPathComponent("contextos-bare-\(UUID().uuidString)")
         roots.append(base)
         let bare = base.appendingPathComponent("repo.git"), linked = base.appendingPathComponent("wt")
