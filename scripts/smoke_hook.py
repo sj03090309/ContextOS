@@ -173,6 +173,15 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
         (nested / 'worker/venv/bin' / tool).write_text('#!/bin/sh\n')
     assert prompt(nested, 'n2', '합계가 틀리게 나오는 이유를 찾아줘') == b''
 
+    # (g) Codex runs the same hook with its own event JSON (turn_id, model on
+    # every event): the same hint answer, and its model is not left for a
+    # Claude Code session in the project to read.
+    codex = dict(turn_id='turn-1', model='gpt-6.2-sol', permission_mode='default',
+                 transcript_path=str(home / '.codex/sessions/rollout-2026-12-16T00-00-00-c1.jsonl'))
+    assert context(hook('UserPromptSubmit', project, 'c1', prompt='login.py 를 봐줘', **codex)).startswith(HEADER + '- src/login.py')
+    assert hook('Stop', project, 'c1', stop_hook_active=False, last_assistant_message='done', **codex) == b''
+    assert not (state / '.hook-c1.model.json').exists()
+
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 

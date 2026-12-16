@@ -13,8 +13,8 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
     /// What this computer can read from the agent's durable local records.
     /// A missing local record is deliberately not displayed as zero tokens.
     public var usage: LocalUsageStatus
-    /// Whether the agent's prompt hook runs ContextOS. Nil where the agent has
-    /// no such hook (Codex reads its instructions file instead).
+    /// Whether the agent's prompt hook runs ContextOS (Claude Code's
+    /// settings.json, Codex's hooks.json). Nil where the agent has no such hook.
     public var promptHook: Bool?
     public var id: String { name }
 
@@ -132,7 +132,14 @@ public enum AgentDetector {
         ]
         for (name, paths, connection, agentUsage) in checks
         where paths.contains(where: { exists($0, home: home) }) {
-            agents.append(DetectedAgent(name: name, present: true, connection: connection, usage: agentUsage))
+            // Codex's hooks.json has Claude Code's hook layout. Registered is
+            // not yet running: Codex asks the user to approve it in /hooks.
+            let hook: Bool? = name == "Codex"
+                ? (try? Data(contentsOf: home.appendingPathComponent(".codex/hooks.json")))
+                    .map(ConnectionManager.registersPromptHook(settings:)) ?? false
+                : nil
+            agents.append(DetectedAgent(name: name, present: true, connection: connection, usage: agentUsage,
+                                        promptHook: hook))
         }
 
         return agents.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
