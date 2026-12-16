@@ -185,6 +185,10 @@ struct PopoverUsageDetail: View {
                         .dashboardCard(radius: 13)
                 } else {
                     UsageOverviewCard(snapshot: model.concurrentUsage, expanded: $ui.usageExpanded)
+                    let notices = model.usageNotices()
+                    if !notices.isEmpty {
+                        UsageNoticeLines(notices: notices, size: DashboardFont.caption).dashboardCard(radius: 13)
+                    }
                     ForEach(data.providers.filter { $0.state != .unsupported }) { provider in
                         ProviderSessionsCard(provider: provider, groups: model.usageSessionGroups[provider.name] ?? [])
                     }
@@ -215,6 +219,9 @@ struct ConcurrentUsageView: View {
                 Label("로컬 집계를 준비하고 있어요. 잠시 후 새로고침해 주세요.", systemImage: "hourglass")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            UsageNoticeLines(notices: UsageNotices.lines(warningAgents: snapshot.formatWarningAgents,
+                                                         rateLimits: snapshot.codexRateLimits),
+                             size: DashboardFont.caption)
             Text("수집 범위: 이 Mac의 로컬 세션 기록만 세요. 웹(claude.ai·chatgpt.com)이나 클라우드 작업에서 쓴 사용량은 포함하지 않아요.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 12) {

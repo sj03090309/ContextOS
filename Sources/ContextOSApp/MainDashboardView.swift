@@ -105,6 +105,9 @@ private struct MainHistoryPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("기록").font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
                 Text("팝오버와 같은 달력·프로젝트·전달 기록").font(.subheadline).foregroundStyle(.secondary)
+                if let warning = UsageNotices.formatWarning(agents: model.usageFormatWarningAgents) {
+                    UsageNoticeLines(notices: [UsageNotice(text: warning, caution: true)], size: DashboardFont.caption)
+                }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 10) {

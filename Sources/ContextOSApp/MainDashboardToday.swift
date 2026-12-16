@@ -205,6 +205,7 @@ struct TodayDashboard: View {
     private var funnelTiles: some View {
                 FunnelTile(title: "① 파일 안내", value: "\(figures.hints.formatted())회",
                            caption: "요청에 파일·함수 이름이 나왔을 때 위치를 알려 준 횟수")
+                    .help(ContextTerms.hintsScope)
                 FunnelTile(title: "② AI의 요청", value: "\(figures.calls.formatted())회",
                            caption: "AI가 코드·규칙 등을 받아 간 횟수")
                 FunnelTile(title: "③ " + ContextTerms.receipt, value: "\(figures.receiptSent.formatted())",
@@ -298,6 +299,7 @@ struct TodayDashboard: View {
                     note(reading ? "집계 중 · 더 늘 수 있어요"
                          : TodayDashboardData.comparisonSentence(today: usage.today, yesterday: usage.yesterday))
                 }
+                UsageNoticeLines(notices: model.usageNotices(), size: DashboardFont.caption)
                 TodayWeekChart(days: TodayDashboardData.week(model.concurrentUsage), reading: reading)
                 if usage.health != "로컬 기록 집계" {
                     Button { showCollection = true } label: {
