@@ -120,6 +120,9 @@ enum ContextTerms {
     /// The estimate of tokens not sent compared with whole files.
     static let saved = "덜 전달한 토큰"
     static let savedEstimate = saved + " · 추정"
+    /// What the "파일 안내" count covers: the prompt hook of every tool that
+    /// has one, together, since a hint is recorded without its tool.
+    static let hintsScope = "Claude Code와 Codex의 프롬프트 훅이 보낸 파일 안내를 합친 횟수예요. 도구별로는 나누지 않아요."
 
     /// What "n/m" under `receipt` counts.
     static func receiptExplanation(sent: Int, reads: Int) -> String {

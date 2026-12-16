@@ -813,6 +813,52 @@ struct AgentsList: View {
     }
 }
 
+/// The card's "요청 때 파일 안내" fact: whether the agent's prompt hook runs
+/// ContextOS. Both Claude Code (settings.json) and Codex (hooks.json) have one.
+struct PromptHookFact: Equatable {
+    enum Tone: Equatable { case plain, good, warn }
+    var value: String
+    var tone: Tone
+    var help: String
+
+    /// `hintsToday` counts hints from every tool's hook together: the hook
+    /// does not record which tool ran it, so a shared figure says so.
+    static func of(agent: String, registered: Bool?, configured: Bool,
+                   hintsToday: Int, toolsWithHook: Int) -> PromptHookFact {
+        let codex = agent == "Codex"
+        let settingsFile = codex ? "Codex hooks.json" : "Claude Code 설정"
+        switch registered {
+        case .some(true):
+            // A hint goes out only when a request names a file or function,
+            // so a day without one is normal: say nothing rather than "0회".
+            let shared = toolsWithHook > 1
+            let count = hintsToday > 0
+                ? " · 오늘 \(hintsToday.formatted())회" + (shared ? " · 두 도구 합계" : "") : ""
+            return PromptHookFact(
+                value: (codex ? "✓ 훅 등록됨" : "✓ 켜짐") + count, tone: .good,
+                help: "요청에 파일·함수 이름이 나오면 그 위치를 AI에게 자동으로 알려 줘요 (\(agent) 프롬프트 훅)."
+                    + (shared ? " 횟수는 Claude Code와 Codex를 합친 값이에요. 훅 기록에는 어느 도구였는지 남지 않아요." : ""))
+        case .some(false):
+            return PromptHookFact(
+                value: "꺼짐 · " + (configured ? "연결을 다시 적용하면 " : "연결하면 ")
+                    + (codex ? "훅이 추가돼요" : "켜져요"),
+                tone: configured ? .warn : .plain,
+                help: "\(settingsFile)에 ContextOS 프롬프트 훅이 없어요.")
+        case .none:
+            return PromptHookFact(value: "지원 안 함", tone: .plain,
+                                  help: "\(agent)에는 ContextOS가 등록하는 프롬프트 훅이 없어요.")
+        }
+    }
+
+    /// Codex runs a newly registered hook only after the user approves it in
+    /// /hooks. The app cannot see that approval — hook hints are recorded
+    /// without the tool that ran them — so the reminder stays while registered.
+    static func note(agent: String, registered: Bool?, configured: Bool) -> String? {
+        guard agent == "Codex", configured, registered == true else { return nil }
+        return "Codex에서 /hooks를 열어 ContextOS 훅을 승인해야 실행돼요."
+    }
+}
+
 /// What a managed agent's card says, decided without a view so it can be tested.
 enum AgentCardStatus: Equatable {
     case notConnected
@@ -883,6 +929,13 @@ private struct AgentCard: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let note = PromptHookFact.note(agent: agent.name, registered: agent.promptHook,
+                                              configured: agent.connection.isConfigured) {
+                Label(note, systemImage: "hand.raised")
+                    .font(.system(size: DashboardFont.footnote))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             actions
         }
         .padding(compact ? 12 : 16)
@@ -912,25 +965,13 @@ private struct AgentCard: View {
         return (path as NSString).abbreviatingWithTildeInPath
     }
 
-    @ViewBuilder
     private var hookFact: some View {
-        // Claude Code gets file hints from a prompt hook ContextOS registers;
-        // Codex has no such hook and reads its instructions from AGENTS.md.
-        switch agent.promptHook {
-        case .some(true):
-            // A hint goes out only when a request names a file or function,
-            // so a day without one is normal: say nothing rather than "0회".
-            let hints = model.contextUse.today.hints
-            fact("요청 때 파일 안내", hints > 0 ? "✓ 켜짐 · 오늘 \(hints)회" : "✓ 켜짐", tone: .good)
-                .help("요청에 파일·함수 이름이 나오면 그 위치를 AI에게 자동으로 알려 줘요 (Claude Code 프롬프트 훅).")
-        case .some(false):
-            fact("요청 때 파일 안내", "꺼짐 · 연결을 다시 적용하면 켜져요",
-                 tone: agent.connection.isConfigured ? .warn : .plain)
-                .help("Claude Code 설정에 ContextOS 프롬프트 훅이 없어요.")
-        case .none:
-            fact("요청 때 파일 안내", "AGENTS.md 지침으로 대신해요")
-                .help("Codex에는 요청마다 끼어드는 훅이 없어서, AGENTS.md에 ContextOS 사용법을 적어 둬요.")
-        }
+        let hookFact = PromptHookFact.of(agent: agent.name, registered: agent.promptHook,
+                                         configured: agent.connection.isConfigured,
+                                         hintsToday: model.contextUse.today.hints,
+                                         toolsWithHook: model.agents.filter { $0.promptHook == true }.count)
+        return fact("요청 때 파일 안내", hookFact.value, tone: hookFact.tone)
+            .help(hookFact.help)
     }
 
     private func lastCallText(_ client: ContextUse.Client?, status: AgentCardStatus) -> String {
@@ -941,7 +982,7 @@ private struct AgentCard: View {
         return LiveHeader.ago(last) + (today > 0 ? " · 오늘 \(today)회" : "")
     }
 
-    private enum Tone { case plain, good, warn }
+    private typealias Tone = PromptHookFact.Tone
 
     private func fact(_ title: String, _ value: String, tone: Tone = .plain) -> some View {
         VStack(alignment: .leading, spacing: 3) {

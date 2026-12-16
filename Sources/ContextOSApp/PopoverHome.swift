@@ -162,6 +162,7 @@ struct PopoverHome: View {
                 }
                 HStack(spacing: 6) {
                     tile("\(today.hints)", nil, "파일 안내")
+                        .help(ContextTerms.hintsScope)
                     tile("\(today.calls)", nil, "AI의 요청")
                     tile("\(today.receiptSent)", "/\(today.reads)", ContextTerms.receipt)
                         .help(ContextTerms.receiptExplanation(sent: today.receiptSent, reads: today.reads))
@@ -211,7 +212,7 @@ struct PopoverHome: View {
             : today.map { TodayDashboardData.tokens($0) + " 토큰" } ?? (reading ? "기록 읽는 중" : "기록 없음")
         return VStack(spacing: 0) {
             PopoverRow(symbol: "chart.bar", tint: Brand.accent, title: "AI 사용량 · 오늘 · 한도 아님",
-                       value: usageValue, compact: compact) {
+                       value: usageValue, notices: model.usageNotices(), compact: compact) {
                 if collecting { ui.navigate(to: .usage) } else { ui.openSettings(at: .privacy) }
             }
             .help("Codex·Claude Code의 로컬 기록에 남은 토큰이에요. 전체 계정 사용량이나 남은 한도가 아니에요.")
@@ -327,6 +328,8 @@ private struct PopoverRow: View {
     let title: String
     let value: String
     var warn = false
+    /// Extra lines under the value; none in the ordinary case.
+    var notices: [UsageNotice] = []
     var action: String? = nil
     let compact: Bool
     let open: () -> Void
@@ -350,6 +353,7 @@ private struct PopoverRow: View {
                     }
                     .font(.system(size: 13, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(warn ? Brand.caution : Color.primary)
+                    UsageNoticeLines(notices: notices).lineLimit(nil).padding(.top, 2)
                 }
                 .lineLimit(1)
                 Spacer(minLength: 4)
@@ -368,7 +372,7 @@ private struct PopoverRow: View {
         }
         .buttonStyle(PanelPressStyle())
         .accessibilityLabel(title)
-        .accessibilityValue(value)
+        .accessibilityValue(([value] + notices.map(\.text)).joined(separator: ", "))
     }
 }
 

@@ -66,6 +66,19 @@ final class DashboardModel: ObservableObject {
         return widget
     }
 
+    /// Agents whose usage records, recent or all-time, look like a changed format.
+    var usageFormatWarningAgents: [String] {
+        Array(Set(concurrentUsage.formatWarningAgents).union(historyFormatWarnings)).sorted()
+    }
+
+    /// Lines under a usage figure: a format warning, Codex's plan limits.
+    /// Empty while log reading is off or the figures are not current.
+    func usageNotices(now: Date = Date()) -> [UsageNotice] {
+        guard agentLogCollectionEnabled, hasFreshConcurrentUsage(at: now) else { return [] }
+        return UsageNotices.lines(warningAgents: usageFormatWarningAgents,
+                                  rateLimits: concurrentUsage.codexRateLimits, now: now)
+    }
+
     func hasFreshConcurrentUsage(at now: Date = Date()) -> Bool {
         let widget = latestWidgetUsage
         return widget.isSample || !widget.stale(at: now)
@@ -133,6 +146,8 @@ final class DashboardModel: ObservableObject {
     /// Tokens saved per local day over the last two weeks, for the trend line.
     /// agent → local day → tokens, for the calendar's per-agent split.
     @Published var agentDayTokens: [String: [String: Int]] = [:]
+    /// Agents whose all-time records look like a changed log format.
+    @Published var historyFormatWarnings: [String] = []
     /// Commits and lines for days picked on the calendar, loaded on demand.
     @Published var dayDetails: [String: DayDetail] = [:]
     /// When the panel's numbers were last brought up to date.
@@ -276,7 +291,7 @@ final class DashboardModel: ObservableObject {
             pendingWorkingEvaluation = false; pendingWorkingRescan = false
             mascot.setWorking(false)
             live.update(.empty)
-            aiTokens = 0; projectUsage = []
+            aiTokens = 0; projectUsage = []; historyFormatWarnings = []
             // Stop observing new logs without hiding the already saved calendar.
             agents = agents.map { agent in
                 var agent = agent
@@ -715,6 +730,7 @@ final class DashboardModel: ObservableObject {
             update(\.projectUsage, a.projectUsage)
             update(\.tokensByDay, a.tokensByDay)
             update(\.agentDayTokens, a.agentDayTokens)
+            update(\.historyFormatWarnings, a.formatWarnings)
             if let week = a.week { update(\.week, week) }
             markStatsChecked(force: force)
             if usage.widget.providers.contains(where: { $0.isCollecting == true }) {
@@ -888,6 +904,7 @@ final class DashboardModel: ObservableObject {
         var projectUsage: [ProjectAIUsage] = []
         var tokensByDay: [String: Int] = [:]
         var agentDayTokens: [String: [String: Int]] = [:]
+        var formatWarnings: [String] = []
         /// Nil when this refresh skipped git.
         var week: BuildSummary?
     }
@@ -943,6 +960,7 @@ final class DashboardModel: ObservableObject {
                            projectUsage: ProjectAITokenReader.topProjects(snapshot: usage),
                            tokensByDay: usage.byDay,
                            agentDayTokens: usage.byAgentDay,
+                           formatWarnings: usage.formatWarningAgents,
                            week: week)
     }
 }
