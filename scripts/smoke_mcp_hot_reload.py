@@ -199,9 +199,11 @@ class Client:
                 self.process.wait(timeout=1)
         # Also clean a failed test's probe descendants. Each fixture owns a
         # separate process group; no real MCP/app process is targeted.
+        # macOS answers EPERM instead of ESRCH for a group whose members are
+        # all exiting; the updater's regression hit it once on CI.
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         self.selector.close()
         self.process.stdout.close()
