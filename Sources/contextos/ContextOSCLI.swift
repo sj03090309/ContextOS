@@ -9,7 +9,8 @@ struct ContextOS: ParsableCommand {
         commandName: "contextos",
         abstract: "Local context manager for Claude Code and Codex.",
         version: ContextOSVersion.current,
-        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, Context.self, Watch.self, Hook.self, Usage.self, Doctor.self, Contract.self],
+        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, Context.self, Watch.self, Hook.self, Usage.self, Doctor.self, Contract.self,
+                      IndexBuild.self],
         defaultSubcommand: Connect.self
     )
 }
@@ -188,14 +189,19 @@ struct Hook: ParsableCommand {
         // A notification or a message from another session starts a turn (the
         // mascot above) but asks for no code: do not rank files on its text.
         guard !ContextService.isHostGeneratedPrompt(prompt) else { return }
+        let root = URL(fileURLWithPath: cwd).standardizedFileURL
+        // "기억해: …" typed by the user is saved here, before the length
+        // guard, so a note too short to keep still gets its reason.
+        let typedNote = Self.rememberTypedNote(prompt, root: root)
         // Skip trivial prompts (confirmations, one-word replies) for *injection*
         // (the mascot already started above).
-        guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6 else { return }
-
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL
         // Only index real project roots — never a home dir or huge folder the
         // agent happens to run in (this fires on *every* prompt).
-        guard ContextService.looksLikeProjectRoot(root) else { return }
+        guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6,
+              ContextService.looksLikeProjectRoot(root) else {
+            if let typedNote, Self.emit(typedNote.text) { Self.recordTypedNote(root: root) }
+            return
+        }
 
         // Skip files this session was already shown, so a long session doesn't
         // keep re-injecting the same context every turn.
@@ -204,7 +210,10 @@ struct Hook: ParsableCommand {
         let previous = Self.loadPreviousPaths(stateURL)
 
         let service = ContextService()
-        let files = try? service.promptContext(query: prompt, projectRoot: root, excluding: previous)
+        // No index yet: built in its own process, waited for at most two
+        // seconds; past that this prompt goes without file hints.
+        let indexReady = Self.indexReady(root: root, prompt: prompt)
+        let files = indexReady ? try? service.promptContext(query: prompt, projectRoot: root, excluding: previous) : nil
         // Only what was shown: a named file left out by the two-file cap is
         // still new on the next prompt.
         if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
@@ -212,7 +221,7 @@ struct Hook: ParsableCommand {
         // the prompt wrote appear. Each literal once per session, kept as a hash.
         let termsURL = Self.stateURL(root: root, sessionID: sessionID, kind: "terms")
         let searchedTerms = Self.loadPreviousPaths(termsURL)
-        let search = try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms)
+        let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms) : nil
         if let search { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
         // The search already lists the files the name gate found; keep only
         // what it adds (the named function's body), or the list when it
@@ -222,24 +231,19 @@ struct Hook: ParsableCommand {
         // Saved notes the prompt touches, each at most once per session: a
         // note does not change between turns the way relevant files do.
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
-        let shownNotes = Self.loadPreviousPaths(notesURL)
+        // A note just saved from this prompt is not handed back as a match.
+        let shownNotes = Self.loadPreviousPaths(notesURL).union([typedNote?.savedID].compactMap { $0 })
         let notes = ProjectMemory.promptHint(prompt: prompt, projectRoot: root, excluding: shownNotes)
         // How this project runs its tests, once per session, whether or not
         // the prompt named a file.
         let runner = TestRunnerHint.lineOnce(
             projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"))
-        guard search != nil || fileText != nil || notes != nil || runner != nil else { return }
-        let text = [search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
+        guard typedNote != nil || search != nil || fileText != nil || notes != nil || runner != nil else { return }
+        let text = [typedNote?.text, search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
                     runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
-        let payload: [String: Any] = [
-            "hookSpecificOutput": [
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": text
-            ]
-        ]
-        if let out = try? JSONSerialization.data(withJSONObject: payload) {
-            FileHandle.standardOutput.write(out)
+        if Self.emit(text) {
+            if typedNote != nil { Self.recordTypedNote(root: root) }
             // Counted only when a file hint really went out, after it is written,
             // so injected hints can be compared with read_optimized calls: a
             // prompt that got only the test command or a note is not one. One
@@ -248,8 +252,10 @@ struct Hook: ParsableCommand {
                 UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.promptHook, project: root.path),
                                           maxWaitMilliseconds: 100)
             }
-            if let notes {
-                Self.savePreviousPaths(notesURL, Array((Array(shownNotes) + notes.ids).suffix(Self.notesPerSession)))
+            if notes != nil || typedNote?.savedID != nil {
+                Self.savePreviousPaths(notesURL, Array((Array(shownNotes) + (notes?.ids ?? [])).suffix(Self.notesPerSession)))
+            }
+            if notes != nil {
                 UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.memoryNote, project: root.path),
                                           maxWaitMilliseconds: 100)
             }

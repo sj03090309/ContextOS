@@ -337,6 +337,18 @@ public enum MemoryNotes {
         }
     }
 
+    /// The shared notes, then a linked worktree's own earlier notes that no
+    /// shared note replaced, repeats by id or by text left out. Neither file
+    /// is changed: this is only what is read.
+    public static func merged(_ shared: [MemoryNote], own: [MemoryNote]) -> [MemoryNote] {
+        guard !own.isEmpty else { return shared }
+        let ids = Set(shared.map(\.id)), replaced = Set(shared.compactMap(\.replaced))
+        var keys = Set(shared.map { duplicateKey($0.text) })
+        return shared + own.filter { note in
+            !ids.contains(note.id) && !replaced.contains(note.id) && keys.insert(duplicateKey(note.text)).inserted
+        }
+    }
+
     // MARK: - Matching
 
     /// The same fact told twice, whatever its spacing, case or punctuation.

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Run the built `contextos hook` on stdin JSON, in a disposable home and projects only."""
 import argparse
+import fcntl
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
@@ -49,6 +51,20 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
 
     def prompt(cwd, session, text):
         return hook('UserPromptSubmit', cwd, session, prompt=text)
+
+    def built(root, seconds=60):
+        """Wait until a background index build of `root` has finished."""
+        lock = root / '.contextos/index.lock'
+        for _ in range(seconds * 10):
+            if (root / '.contextos/index.sqlite').exists() and lock.exists():
+                with open(lock) as handle:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        return
+                    except BlockingIOError:
+                        pass
+            time.sleep(0.1)
+        raise AssertionError(f'no index for {root}')
 
     # A small project with no test environment.
     project = base / 'demo'
@@ -173,8 +189,54 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
         (nested / 'worker/venv/bin' / tool).write_text('#!/bin/sh\n')
     assert prompt(nested, 'n2', '합계가 틀리게 나오는 이유를 찾아줘') == b''
 
+    # (g) "기억해:" at the start of a prompt is saved as `remember` would save
+    # it, and the agent is told; not from a notification, not a secret.
+    noted = base / 'noted'
+    noted.mkdir()
+    (noted / 'package.json').write_text('{"name": "noted"}\n')
+    said = context(prompt(noted, 'm1', '기억해: 패키지 관리자는 pnpm만 씁니다.\n그리고 빌드를 고쳐줘'))
+    assert said.startswith('[ContextOS] 사용자가 요청한 대로 ContextOS 기억에 저장했어요: 패키지 관리자는 pnpm만 씁니다. ('), said
+    memory = (noted / '.contextos/memory.md').read_text()
+    assert '패키지 관리자는 pnpm만 씁니다.' in memory and '빌드를 고쳐줘' not in memory, memory
+    assert '이미 있어' in context(prompt(noted, 'm2', 'Remember: 패키지 관리자는 pnpm만 씁니다'))
+    refused = context(prompt(noted, 'm3', '기억: ab'))
+    assert '저장하지 못했어요' in refused and '너무 짧습니다' in refused, refused
+    secret = context(prompt(noted, 'm4', '기억해: 배포 키는 AKIAIOSFODNN7EXAMPLE 입니다'))
+    assert '비밀값' in secret and 'AKIAIOSFODNN7EXAMPLE' not in secret, secret
+    assert prompt(noted, 'm5', '<task-notification>기억해: 알림에 붙은 문장</task-notification>') == b''
+    assert (noted / '.contextos/memory.md').read_text() == memory
+    usage = subprocess.run([str(cli), 'usage', '--days', '1'], env=env, capture_output=True, timeout=60).stdout.decode()
+    assert '  remember: 4회' in usage, usage
+
+    # (h) No index yet in a larger project: the first prompt does not build it
+    # inside the hook. It is built in a separate process, which the hook waits
+    # for only briefly, and the next prompt uses it.
+    large = base / 'large'
+    (large / 'src').mkdir(parents=True)
+    (large / 'package.json').write_text('{"name": "large"}\n')
+    for i in range(3000):
+        (large / f'src/mod{i}.ts').write_text(''.join(
+            f'export function step_{i}_{k}(value: number): number {{\n  return value * {k + 2} + {i};\n}}\n' for k in range(30)))
+    started = time.monotonic()
+    prompt(large, 'l1', '`step_42_7` 이 틀린 값을 돌려줘요')
+    took = time.monotonic() - started
+    assert took < 6, took
+    built(large)
+    found = context(prompt(large, 'l2', '`step_42_7` 이 틀린 값을 돌려줘요'))
+    assert 'src/mod42.ts:22: export function step_42_7' in found, found
+    # A plain sentence in a project with no index never waits for one.
+    plain = base / 'plain'
+    shutil.copytree(large / 'src', plain / 'src')
+    (plain / 'package.json').write_text('{"name": "plain"}\n')
+    started = time.monotonic()
+    assert prompt(plain, 'p1', '로그인이 왜 느린지 알려줘') == b''
+    assert time.monotonic() - started < 1.5, time.monotonic() - started
+    built(plain)   # the build it started, before the folder is removed
+    print(f'note: first prompt in a 3,000-file project without an index took {took:.2f}s')
+
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 
 print('Hook smoke passed: named hint, silent prompt, third file next, code name search once, model record, outline on/off, '
-      'stale state cleanup, test command once; temporary home and projects only.')
+      'stale state cleanup, test command once, typed memory note, first index built apart; '
+      'temporary home and projects only.')
