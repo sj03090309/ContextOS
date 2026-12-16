@@ -264,6 +264,22 @@ def launch(folder, app):
     raise RuntimeError('Updated app did not stay running')
 
 
+def restart_widgets(app):
+    """Stop the widget extension still running from the replaced bundle.
+
+    WidgetKit keeps an extension process alive across app updates (one ran
+    from 7 to 17 December through four installs), drawing with the old code.
+    Only that app's own extension is matched; WidgetKit starts the new one the
+    next time a widget asks for a timeline.
+    """
+    binary = Path(app) / 'Contents/PlugIns/ContextOSWidgets.appex/Contents/MacOS/ContextOSWidgets'
+    try:
+        subprocess.run(['/usr/bin/pkill', '-f', '^' + re.escape(str(binary)) + '( |$)'],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        log('Could not restart the widget extension; it updates after the next login.')
+
+
 def install(candidate, app, output):
     result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_app.py'),
                              str(candidate), '--to', str(app)], cwd=ROOT,
@@ -474,6 +490,7 @@ def prepare_and_install(app, folder, state, files, fingerprint, progress):
             try:
                 backup = install(candidate, app, output)
                 launch(folder, app)
+                restart_widgets(app)
             except Exception:
                 if backup:
                     control(folder, 'quit', app)

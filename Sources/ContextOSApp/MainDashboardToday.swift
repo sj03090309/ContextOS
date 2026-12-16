@@ -239,7 +239,9 @@ struct TodayDashboard: View {
                 }
                 .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
             }
-            if events.isEmpty { note(ui.period == .today ? "오늘 전달한 기록이 아직 없어요." : "최근 7일 동안 전달한 기록이 없어요.") }
+            // Only reads that sent less than the whole files are kept here, so say
+            // that: "AI의 요청 14회" beside "no record" read as a broken count.
+            if events.isEmpty { note((ui.period == .today ? "오늘은" : "최근 7일 동안") + " 코드를 줄여서 보낸 기록이 없어요. 파일을 통째로 보낸 요청은 여기에 나오지 않아요.") }
             ForEach(Array(events.prefix(5).enumerated()), id: \.offset) { _, event in
                 Divider().opacity(0.6)
                 DeliveryRow(event: event, hidden: ui.hidePrivateDetails)

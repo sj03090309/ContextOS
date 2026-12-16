@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import stat
 import tempfile
@@ -377,6 +378,22 @@ class DevAutoUpdateTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 updater.run(self.app, self.folder, once=True)
         notify.assert_not_called()
+
+    def test_widget_restart_matches_only_this_apps_extension(self):
+        app = Path('/Applications/ContextOS.app')
+        with mock.patch.object(updater.subprocess, 'run') as run:
+            updater.restart_widgets(app)
+        args = run.call_args.args[0]
+        self.assertEqual(args[:2], ['/usr/bin/pkill', '-f'])
+        pattern = re.compile(args[2])
+        binary = str(app / 'Contents/PlugIns/ContextOSWidgets.appex/Contents/MacOS/ContextOSWidgets')
+        self.assertTrue(pattern.search(binary + ' -BSServiceDomains {}'))
+        self.assertTrue(pattern.search(binary))
+        self.assertFalse(pattern.search('/Applications/Other.app' + binary[len(str(app)):]))
+        self.assertFalse(pattern.search('/bin/sh -c ' + binary))
+        self.assertFalse(pattern.search(binary + 'Helper'))
+        with mock.patch.object(updater.subprocess, 'run', side_effect=OSError('no pkill')):
+            updater.restart_widgets(app)   # never raises
 
     def test_success_retains_baseline_and_latest_owned_backup_only(self):
         baseline = self.bundle('Applications/ContextOS.previous-20260101T000000Z-00000001.app')
