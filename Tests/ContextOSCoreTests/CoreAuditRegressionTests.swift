@@ -122,7 +122,7 @@ struct CoreAuditRegressionTests {
         let first = root.appendingPathComponent("a.jsonl")
         let copy = root.appendingPathComponent("b.jsonl")
         func line(_ tokens: Int) -> String {
-            "{\"timestamp\":\"2026-07-01T10:00:00Z\",\"message\":{\"id\":\"shared-message\",\"usage\":{\"input_tokens\":\(tokens)}}}\n"
+            "{\"timestamp\":\"2026-07-01T10:00:00Z\",\"message\":{\"id\":\"shared-message\",\"usage\":{\"input_tokens\":\(tokens),\"output_tokens\":0}}}\n"
         }
         try ("{\"cwd\":\"/correct-project\"}\n" + line(100)).write(to: first, atomically: true, encoding: .utf8)
         try ("{\"cwd\":\"/correct-project\"}\n" + line(120)).write(to: copy, atomically: true, encoding: .utf8)

@@ -85,7 +85,7 @@ struct SavedUsageHistoryTests {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         func line(_ id: String, _ tokens: Int, _ timestamp: String, _ project: String) -> String {
-            "{\"type\":\"assistant\",\"timestamp\":\"\(timestamp)\",\"cwd\":\"\(project)\",\"message\":{\"id\":\"\(id)\",\"usage\":{\"input_tokens\":\(tokens)}}}\n"
+            "{\"type\":\"assistant\",\"timestamp\":\"\(timestamp)\",\"cwd\":\"\(project)\",\"message\":{\"id\":\"\(id)\",\"usage\":{\"input_tokens\":\(tokens),\"output_tokens\":0}}}\n"
         }
         let first = root.appendingPathComponent("a.jsonl")
         let second = root.appendingPathComponent("b.jsonl")

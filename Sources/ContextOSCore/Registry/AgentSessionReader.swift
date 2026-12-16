@@ -44,8 +44,17 @@ public struct AgentUsageSnapshot: Sendable {
     /// agent → why its figures are limited, e.g. a skipped over-long record.
     /// Empty means every supported record was read.
     public var issues: [String: Set<CollectionIssue>] = [:]
+    /// agent → how well its usage records were understood, by the same rule
+    /// as the seven-day view. Show a "log format may have changed" notice when
+    /// `formatWarning` is set.
+    public var formatHealth: [String: UsageFormatHealth] = [:]
 
     public init() {}
+
+    /// Agents whose records look like a changed log format.
+    public var formatWarningAgents: [String] {
+        formatHealth.filter(\.value.formatWarning).keys.sorted()
+    }
 }
 
 /// Reads every local AI coding agent's own token accounting in one pass.
@@ -307,7 +316,6 @@ public enum AgentSessionReader {
                                          maximumKeys: Int, into row: inout SessionCacheRow) -> Int? {
         var acc = row
         var accounting = row.claudeAccounting ?? ClaudeSessionAccounting()
-        var ordinal = 0
         // A transcript is not pinned to one directory: the user can `cd`, or
         // resume the session elsewhere, and later lines carry a different cwd.
         // Attribute each message to the directory it was actually sent from.
@@ -316,9 +324,15 @@ public enum AgentSessionReader {
             : row.lastProject
 
         // Keep usage and cwd metadata; reject unrelated turns on the raw bytes.
+        var tally = UsageFormatHealth()
         let read = lines(of: file, from: offset, matching: ["\"usage\"", "\"cwd\""], agent: "Claude Code",
                          maximumLineBytes: maximumLineBytes, skipping: row.skippingLongLine) { line in
-            guard let obj = jsonObject(line) else { return }
+            guard let obj = jsonObject(line) else {
+                if UsageRecordRules.claudeUsageMarkers.contains(where: { LineReader.contains(line, $0) }) {
+                    tally.failedLines += 1
+                }
+                return
+            }
             guard obj["isSidechain"] as? Bool != true else { return }
             let message = obj["message"] as? [String: Any]
             guard message?["model"] as? String != "<synthetic>" else { return }
@@ -328,20 +342,14 @@ public enum AgentSessionReader {
             // own name contains a "-".
             if let recorded = obj["cwd"] as? String, !recorded.isEmpty { cwd = recorded }
 
-            guard let usage = message?["usage"] as? [String: Any]
-                    ?? obj["usage"] as? [String: Any] else { return }
-            let fields = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
-                .map { nonnegativeCounter(usage[$0]) }
-            guard fields.allSatisfy({ $0 != nil }) else { return }
-            let tokens = fields.compactMap { $0 }.reduce(0) { Int(UsageNumbers.add(Int64($0), Int64($1))) }
+            guard let usage = UsageCounters(json: message?["usage"] ?? obj["usage"]) else { return }
+            guard case .counted(let key, let counted, let epoch) = UsageRecordRules.claude(
+                messageID: message?["id"] as? String, usage: usage, timestamp: obj["timestamp"] as? String)
+            else { tally.failedLines += 1; return }
+            tally.recognizedLines += 1
+            let tokens = Int(clamping: counted)
             guard tokens > 0 else { return }
 
-            let stamp = obj["timestamp"] as? String
-            let id = message?["id"] as? String ?? obj["uuid"] as? String
-            // Legacy records with no stable ID remain distinct observations;
-            // they must not collapse merely because their counters are equal.
-            let key = id.map { "message:" + $0 } ?? "legacy:\(file.path):\(offset):\(ordinal)"
-            ordinal += 1
             let previous = accounting.messages[key]
             guard previous == nil || tokens > previous!.tokens else { return }
             // One transcript must not grow memory and the cache without bound.
@@ -352,12 +360,14 @@ public enum AgentSessionReader {
                 return
             }
             let event = ClaudeSessionAccounting.Message(tokens: tokens,
-                timestamp: previous?.timestamp ?? stamp.flatMap { TimeKeys.epoch(fromISO8601: $0) },
+                timestamp: previous?.timestamp ?? epoch,
                 project: previous?.project ?? cwd)
             accounting.messages[key] = event
             acc.add(tokens: tokens - (previous?.tokens ?? 0), at: event.timestamp, project: event.project)
         }
         guard let read else { return nil }
+        tally.bytesRead = read.consumed
+        acc.formatTally.add(tally)
         acc.lastProject = cwd
         acc.claudeAccounting = accounting
         acc.record(read)
@@ -385,16 +395,33 @@ public enum AgentSessionReader {
         var accounting = row.codexAccounting ?? CodexSessionAccounting()
         var previous = max(0, accounting.legacyCounter ?? Int(exactly: row.cursor) ?? 0)
 
-        let read = lines(of: file, from: offset, matching: ["\"cwd\"", "token_count", "token_usage_record"],
+        var tally = UsageFormatHealth()
+        // `session_meta` too: a header without a cwd still names the session and
+        // marks a fork, and missing it would credit a fork's own requests to the
+        // parent it replays.
+        let read = lines(of: file, from: offset, matching: ["\"cwd\"", "session_meta", "token_count", "token_usage_record"],
                          agent: "Codex", maximumLineBytes: maximumLineBytes, skipping: row.skippingLongLine) { line in
-            guard let obj = jsonObject(line),
-                  let payload = obj["payload"] as? [String: Any]
-            else { return }
+            guard let obj = jsonObject(line) else {
+                if UsageRecordRules.codexUsageMarkers.contains(where: { LineReader.contains(line, $0) }) {
+                    tally.failedLines += 1
+                }
+                return
+            }
+            guard let payload = obj["payload"] as? [String: Any] else {
+                if obj["type"] as? String == "token_usage_record" { tally.failedLines += 1 }
+                return
+            }
 
             switch obj["type"] as? String {
             case "session_meta":
                 if let id = payload["id"] as? String {
-                    guard accounting.session.isEmpty || accounting.session == id else { return }
+                    guard accounting.session.isEmpty || accounting.session == id else {
+                        // A fork replays its parent's header. Its directory is still
+                        // the best one known when the fork's own header had none;
+                        // without one its requests would be dropped, not counted.
+                        if cwd.isEmpty, let recorded = payload["cwd"] as? String, !recorded.isEmpty { cwd = recorded }
+                        return
+                    }
                     accounting.session = id
                 }
                 let source = payload["source"]
@@ -403,11 +430,15 @@ public enum AgentSessionReader {
                 }
                 if let recorded = payload["cwd"] as? String, !recorded.isEmpty { cwd = recorded }
             case "token_usage_record":
-                guard let thread = payload["thread_id"] as? String, !thread.isEmpty, thread.utf8.count <= 128,
-                      let id = payload["response_id"] as? String, !id.isEmpty, id.utf8.count <= 128,
-                      let usage = payload["usage"] as? [String: Any],
-                      usage["total_tokens"] != nil, let total = nonnegativeCounter(usage["total_tokens"]),
-                      let stamp = obj["timestamp"] as? String, let epoch = TimeKeys.epoch(fromISO8601: stamp) else { return }
+                let thread = payload["thread_id"] as? String
+                let verdict = UsageRecordRules.codexRequest(
+                    responseID: payload["response_id"] as? String, threadID: thread,
+                    usage: UsageCounters(json: payload["usage"]), timestamp: obj["timestamp"] as? String)
+                guard case .counted(let key, let total, let epoch) = verdict, let thread else {
+                    tally.failedLines += 1; return
+                }
+                tally.recognizedLines += 1
+                let id = String(key.dropFirst("response:".count))
                 if accounting.session.isEmpty { accounting.session = thread }
                 guard thread == accounting.session else { return }
                 if !accounting.usesRequests {
@@ -419,15 +450,18 @@ public enum AgentSessionReader {
                     acc.issues.insert(.recordLimit)
                     return
                 }
-                accounting.requests[id] = .init(tokens: total, timestamp: epoch, project: cwd)
-                acc.add(tokens: total, at: epoch, project: cwd)
+                let tokens = Int(clamping: total)
+                accounting.requests[id] = .init(tokens: tokens, timestamp: epoch, project: cwd)
+                acc.add(tokens: tokens, at: epoch, project: cwd)
             case "event_msg":
                 guard !accounting.usesRequests, !accounting.inherited else { return }
                 guard payload["type"] as? String == "token_count",
                       let info = payload["info"] as? [String: Any],
-                      let usage = info["total_token_usage"] as? [String: Any],
-                      usage["total_tokens"] != nil, let total = nonnegativeCounter(usage["total_tokens"])
-                else { return }
+                      let usage = UsageCounters(json: info["total_token_usage"]) else { return }
+                guard let (counted, epoch) = UsageRecordRules.codexCumulative(
+                    usage: usage, timestamp: obj["timestamp"] as? String) else { tally.failedLines += 1; return }
+                tally.recognizedLines += 1
+                let total = Int(clamping: counted)
 
                 // `total_token_usage` is cumulative for the session, so the work
                 // done since the last event is the difference. A decrease means
@@ -436,16 +470,14 @@ public enum AgentSessionReader {
                 let delta = total < previous ? total : total - previous
                 previous = total
                 guard delta > 0 else { return }
-
-                let stamp = obj["timestamp"] as? String
-                acc.add(tokens: delta,
-                        at: stamp.flatMap { TimeKeys.epoch(fromISO8601: $0) },
-                        project: cwd)
+                acc.add(tokens: delta, at: epoch, project: cwd)
             default:
                 return
             }
         }
         guard let read else { return nil }
+        tally.bytesRead = read.consumed
+        acc.formatTally.add(tally)
         acc.cursor = Double(previous)
         accounting.legacyCounter = previous
         acc.lastProject = cwd
@@ -460,13 +492,6 @@ public enum AgentSessionReader {
         guard let base = line.baseAddress, !line.isEmpty else { return nil }
         return try? JSONSerialization.jsonObject(with: Data(bytes: base, count: line.count))
             as? [String: Any]
-    }
-
-    private static func nonnegativeCounter(_ raw: Any?) -> Int? {
-        guard let raw else { return 0 }
-        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              let value = Int(number.stringValue), value >= 0 else { return nil }
-        return value
     }
 }
 

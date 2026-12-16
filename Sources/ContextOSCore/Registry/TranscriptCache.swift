@@ -123,10 +123,21 @@ final class TranscriptCache: @unchecked Sendable {
         let modernSessions = Set(ordered.compactMap { row in
             row.codexAccounting?.usesRequests == true ? row.codexAccounting?.session : nil
         })
+        // A legacy (cumulative-counter) Codex session copied into several
+        // rollouts counts once: the copy with the most tokens, which a prefix
+        // copy cannot exceed. The seven-day view merges the same copies.
+        var legacyOwner: [String: (path: String, tokens: Int)] = [:]
+        for row in ordered {
+            guard let accounting = row.codexAccounting, !accounting.usesRequests, !accounting.session.isEmpty
+            else { continue }
+            if let owner = legacyOwner[accounting.session], owner.tokens >= row.tokens { continue }
+            legacyOwner[accounting.session] = (row.path, row.tokens)
+        }
         var seenRequests = Set<String>()
         var claudeMessages: [String: ClaudeSessionAccounting.Message] = [:]
         for row in ordered {
             if !row.issues.isEmpty { snapshot.issues[row.agent, default: []].formUnion(row.issues) }
+            snapshot.formatHealth[row.agent, default: UsageFormatHealth()].add(row.formatTally)
             for (id, message) in row.claudeAccounting?.messages ?? [:] {
                 if let old = claudeMessages[id], old.tokens >= message.tokens { continue }
                 claudeMessages[id] = message
@@ -155,6 +166,8 @@ final class TranscriptCache: @unchecked Sendable {
                     projects = canonical.projects
                 } else if !accounting.session.isEmpty && modernSessions.contains(accounting.session) {
                     continue // a copied legacy stream cannot repeat modern requests
+                } else if !accounting.session.isEmpty && legacyOwner[accounting.session]?.path != row.path {
+                    continue
                 }
             }
 
