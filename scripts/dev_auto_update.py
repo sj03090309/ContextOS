@@ -139,9 +139,11 @@ def info(app):
 
 
 def stop_group(process):
+    # macOS answers EPERM instead of ESRCH for a group whose members are all
+    # exiting (zombies); there is nothing left to signal then either.
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         process.wait(timeout=5)
@@ -151,7 +153,7 @@ def stop_group(process):
     # entire isolated build group, including any surviving children.
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     process.wait()
 
