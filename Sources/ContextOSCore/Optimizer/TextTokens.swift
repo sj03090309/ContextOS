@@ -35,9 +35,50 @@ enum TextTokens {
         fileReferenceRanges(in: text).map { String(text[$0]) }
     }
 
+    /// Longer stretches are not searched: no path written in a prompt is that
+    /// long (`PATH_MAX` is 1024), and the pattern backtracks over a stretch
+    /// with no extension in time that grows with its length squared — a
+    /// 40,000-character paste once held the prompt hook for tens of seconds.
+    static let maximumReferenceStretch = 512
+
+    /// The stretches a reference can lie in: runs of letters, numbers, marks
+    /// and `_./+-` (a superset of the pattern's characters, so no match is
+    /// split) that contain a "." and are not too long. As UTF-16 ranges.
+    private static func referenceStretches(in text: String) -> [NSRange] {
+        var stretches: [NSRange] = []
+        var start = 0, offset = 0, hasDot = false
+        func close() {
+            let length = offset - start
+            if hasDot, length > 0, length <= maximumReferenceStretch { stretches.append(NSRange(location: start, length: length)) }
+        }
+        for scalar in text.unicodeScalars {
+            let inside: Bool
+            switch scalar {
+            case "_", ".", "/", "+", "-": inside = true
+            default:
+                switch scalar.properties.generalCategory {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                     .decimalNumber, .letterNumber, .otherNumber, .nonspacingMark, .spacingMark, .enclosingMark:
+                    inside = true
+                default: inside = false
+                }
+            }
+            if inside {
+                if scalar == "." { hasDot = true }
+            } else {
+                close()
+                start = offset + scalar.utf16.count
+                hasDot = false
+            }
+            offset += scalar.utf16.count
+        }
+        close()
+        return stretches
+    }
+
     private static func fileReferenceRanges(in text: String) -> [Range<String.Index>] {
         guard let regex = fileReferencePattern else { return [] }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+        return referenceStretches(in: text).flatMap { regex.matches(in: text, range: $0) }.compactMap {
             guard let range = Range($0.range, in: text) else { return nil }
             let reference = String(text[range])
             let ext = (reference as NSString).pathExtension.lowercased()

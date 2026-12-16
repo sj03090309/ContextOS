@@ -56,12 +56,15 @@ public enum PromptSearch {
     public static func terms(in prompt: String, productNames: Set<String> = []) -> [Term] {
         let chars = Array(prompt.precomposedStringWithCanonicalMapping)
         var found: [(position: Int, term: Term)] = []
-        var covered: [Range<Int>] = []
-        func isCovered(_ i: Int) -> Bool { covered.contains { $0.contains(i) } }
+        // One flag per character, not a list of spans to search: a pasted
+        // log of many short `names` made that list as long as the prompt.
+        var coveredFlags = [Bool](repeating: false, count: chars.count)
+        func isCovered(_ i: Int) -> Bool { coveredFlags[i] }
+        func cover(_ span: Range<Int>) { for k in span { coveredFlags[k] = true } }
+        var seen = Set<String>()
         func add(_ text: String, code: Bool, at position: Int) {
             let trimmed = text.trimmingCharacters(in: .whitespaces)
-            guard (minLength...maxLength).contains(trimmed.count),
-                  !found.contains(where: { $0.term.text == trimmed }) else { return }
+            guard (minLength...maxLength).contains(trimmed.count), seen.insert(trimmed).inserted else { return }
             found.append((position, Term(text: trimmed, isCode: code)))
         }
 
@@ -70,7 +73,7 @@ public enum PromptSearch {
         while i < chars.count {
             if chars[i] == "`", let end = closing("`", in: chars, after: i) {
                 add(String(chars[(i + 1)..<end]), code: true, at: i)
-                covered.append(i..<(end + 1))
+                cover(i..<(end + 1))
                 i = end + 1
             } else { i += 1 }
         }
@@ -86,7 +89,7 @@ public enum PromptSearch {
                 let nonASCII = text.contains { $0.isLetter && !$0.isASCII }
                 if nonASCII || (text.contains(" ") && text.count >= 8) || (isIdentifier(text) && isMarked(text)) {
                     add(text, code: isIdentifier(text), at: i)
-                    covered.append(i..<(end + 1))
+                    cover(i..<(end + 1))
                 }
                 i = end + 1
             }

@@ -6,17 +6,45 @@ import Darwin
 /// process (Claude Code and Codex can each run an MCP server on one project),
 /// write a temporary file beside it and rename it into place, all through
 /// directory descriptors opened without following links.
+///
+/// In a linked git worktree the file is the main worktree's (`LinkedWorktree`),
+/// so every worktree of a repository shares one memory and removing a worktree
+/// does not remove what was remembered in it. A `memory.md` the worktree kept
+/// itself before that is never changed or deleted: `readOwn` reads it, and its
+/// notes are shown after the shared ones until a shared note replaces them.
 struct ProjectMemoryFile {
+    /// Where `memory.md` is read and written.
     let access: ProjectFileAccess
+    /// The project itself; differs from `access` in a linked worktree.
+    let project: ProjectFileAccess
 
     init(root: URL) throws {
-        access = try ProjectFileAccess(root: root)
+        project = try ProjectFileAccess(root: root)
+        if let main = LinkedWorktree.mainRoot(of: project.root), let shared = try? ProjectFileAccess(root: main) {
+            access = shared
+        } else {
+            access = project
+        }
     }
 
-    var root: URL { access.root }
+    /// The project root, for the files a note names.
+    var root: URL { project.root }
+    /// The main worktree's root when this is a linked worktree sharing its memory.
+    var sharedRoot: URL? { access.root == project.root ? nil : access.root }
 
     /// The file's text, or nil when there is none yet.
     func read() throws -> String? {
+        try Self.read(in: access)
+    }
+
+    /// The worktree's own `memory.md` from before memory was shared, or nil.
+    /// Read only; an unreadable one is left out rather than failing the shared file.
+    func readOwn() -> String? {
+        guard sharedRoot != nil else { return nil }
+        return (try? Self.read(in: project)) ?? nil
+    }
+
+    private static func read(in access: ProjectFileAccess) throws -> String? {
         var info = stat()
         guard lstat(access.root.appendingPathComponent(MemoryNotes.relativePath).path, &info) == 0 else {
             if errno == ENOENT || errno == ENOTDIR { return nil }
@@ -119,6 +147,8 @@ public enum ProjectMemory {
     public struct Reply: Equatable, Sendable {
         public var text: String
         public var isError: Bool
+        /// The id `remember` stored the note under; nil when nothing was stored.
+        public var savedID: String? = nil
     }
 
     /// Passive deliveries are shortened: the full note is one `recall` away.
@@ -144,26 +174,33 @@ public enum ProjectMemory {
 
         do {
             let file = try ProjectMemoryFile(root: projectRoot)
+            let own = file.readOwn().map(MemoryNotes.parse) ?? []
             return try file.update { current -> (text: String?, result: Reply) in
                 let notes = MemoryNotes.parse(current ?? "")
+                // The worktree's own earlier notes count for duplicates and
+                // can be replaced; the new note goes to the shared file and
+                // hides the one it replaces, whose file is left as it is.
+                let earlier = MemoryNotes.merged(notes, own: own)
                 var old: MemoryNote?
                 if let replaces {
-                    guard let found = notes.first(where: { $0.id == replaces }) else {
+                    guard let found = earlier.first(where: { $0.id == replaces }) else {
                         return (nil, Reply(text: "replaces로 준 \(replaces)가 없습니다. recall로 id를 확인하세요.", isError: true))
                     }
                     old = found
                 }
                 let key = MemoryNotes.duplicateKey(text)
-                if let same = notes.first(where: { $0.id != old?.id && MemoryNotes.duplicateKey($0.text) == key }) {
+                if let same = earlier.first(where: { $0.id != old?.id && MemoryNotes.duplicateKey($0.text) == key }) {
                     return (nil, Reply(text: "이미 같은 기억이 있어 저장하지 않았습니다: \(same.id)", isError: false))
                 }
                 guard old != nil || notes.count < MemoryNotes.maximumNotes else {
                     return (nil, Reply(text: "기억이 \(MemoryNotes.maximumNotes)개라 더 저장하지 않았습니다. 겹치는 기억을 replaces로 합치거나 \(MemoryNotes.relativePath)를 정리하세요.", isError: true))
                 }
-                let note = MemoryNote(id: MemoryNotes.newID(text: text, day: day, taken: Set(notes.map(\.id))),
+                let note = MemoryNote(id: MemoryNotes.newID(text: text, day: day, taken: Set(earlier.map(\.id))),
                                       kind: kind, day: day, text: text, files: files, replaced: old?.id)
-                let updated = MemoryNotes.appending(note, to: current, removing: old)
-                let others = notes.filter { $0.id != old?.id }
+                // Lines are removed only from the file the old note came from.
+                let removing = old.flatMap { old in notes.first { $0.id == old.id } }
+                let updated = MemoryNotes.appending(note, to: current, removing: removing)
+                let others = earlier.filter { $0.id != old?.id }
 
                 var lines = ["기억했습니다: \(note.id) · \(kind.label)"]
                 if let old { lines.append("\(old.id)를 대체했습니다. 이전 내용: \(old.text)") }
@@ -177,8 +214,12 @@ public enum ProjectMemory {
                     lines.append("비슷한 기억이 있습니다. 같은 내용을 고친 것이면 replaces로 하나만 남기세요:")
                     lines += similar.map { MemoryNotes.line($0, limit: passiveTextLimit) }
                 }
-                lines.append("이 프로젝트의 기억: \(others.count + 1)개 (\(MemoryNotes.relativePath))")
-                return (updated, Reply(text: lines.joined(separator: "\n"), isError: false))
+                if let shared = file.sharedRoot {
+                    lines.append("이 프로젝트의 기억: \(others.count + 1)개 (git 워크트리가 함께 쓰는 주 워크트리의 \(MemoryNotes.relativePath): \(shared.path))")
+                } else {
+                    lines.append("이 프로젝트의 기억: \(others.count + 1)개 (\(MemoryNotes.relativePath))")
+                }
+                return (updated, Reply(text: lines.joined(separator: "\n"), isError: false, savedID: note.id))
             }
         } catch let error as CocoaError where error.code == .fileLocking {
             return Reply(text: "다른 ContextOS 프로세스가 기억 파일을 쓰는 중입니다. 잠시 뒤 다시 시도하세요.", isError: true)
@@ -187,6 +228,42 @@ public enum ProjectMemory {
         } catch {
             return Reply(text: "기억 파일(\(MemoryNotes.relativePath))을 읽거나 쓸 수 없습니다. 링크·권한·크기(\(MemoryNotes.maximumFileBytes / 1024)KB)를 확인하세요.", isError: true)
         }
+    }
+
+    /// What follows `기억해:`, `기억:` or `remember:` (any case, after leading
+    /// blanks, `：` too) at the very start of a prompt: its first non-empty
+    /// line, so a request written on the next lines is not stored with it.
+    /// Nil when the prompt does not start that way.
+    public static func promptNote(_ prompt: String) -> String? {
+        let text = prompt.drop { $0.isWhitespace }
+        for word in ["기억해", "기억", "remember"] {
+            guard text.prefix(word.count + 1).count > word.count, text.prefix(word.count).lowercased() == word else { continue }
+            let rest = text.dropFirst(word.count)
+            guard let colon = rest.first, colon == ":" || colon == "：" else { continue }
+            let body = rest.dropFirst().drop { $0.isWhitespace }
+            return String(body.prefix { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    /// `remember` for a prompt that starts with `promptNote`'s prefix, with
+    /// the same checks and file, and the line the prompt hook hands the agent
+    /// so it can tell the user. Nil when the prompt does not start that way.
+    /// The rejected text is never repeated back: it may be a secret.
+    public static func rememberFromPrompt(_ prompt: String, projectRoot: URL, now: Date = Date())
+        -> (text: String, reply: Reply)? {
+        guard let note = promptNote(prompt) else { return nil }
+        let reply = remember(text: note, kind: nil, files: nil, replaces: nil, projectRoot: projectRoot, now: now)
+        let text: String
+        if let id = reply.savedID, case .success(let stored) = MemoryNotes.cleanedText(note) {
+            text = "[ContextOS] 사용자가 요청한 대로 ContextOS 기억에 저장했어요: \(stored) (\(id)). remember를 다시 부르지 말고, 저장했다고 사용자에게 짧게 알려 주세요."
+        } else if !reply.isError {
+            let existing = reply.text.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            text = "[ContextOS] ContextOS 기억에 같은 내용이 이미 있어 새로 저장하지 않았어요(\(existing)). 사용자에게 짧게 알려 주세요."
+        } else {
+            text = "[ContextOS] ContextOS 기억에 저장하지 못했어요. 이유: \(reply.text) 사용자에게 이 이유를 알려 주세요."
+        }
+        return (text + "\n", reply)
     }
 
     private static let notUTF8 = "기억 파일(\(MemoryNotes.relativePath))이 UTF-8이 아니어서 읽거나 고치지 않았습니다. UTF-8로 다시 저장하세요."
@@ -265,8 +342,9 @@ public enum ProjectMemory {
     }
 
     static func load(_ projectRoot: URL) throws -> [MemoryNote] {
-        guard let text = try ProjectMemoryFile(root: projectRoot).read() else { return [] }
-        return MemoryNotes.parse(text)
+        let file = try ProjectMemoryFile(root: projectRoot)
+        let shared = MemoryNotes.parse(try file.read() ?? "")
+        return MemoryNotes.merged(shared, own: file.readOwn().map(MemoryNotes.parse) ?? [])
     }
 
     /// Notes safe to hand to an agent, and how many were left out. A note

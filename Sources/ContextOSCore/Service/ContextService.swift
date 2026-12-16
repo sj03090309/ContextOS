@@ -179,12 +179,7 @@ public struct ContextService: Sendable {
         maxFiles: Int = 2,
         excluding: Set<String> = []
     ) throws -> (shownPaths: [String], sentPaths: [String], text: String, snippet: String?)? {
-        let text = TextTokens.withoutFileReferences(query)
-        let names = ContextOptimizer.codeIdentifiers(in: text)
-        let marked = names.single.subtracting(names.weak)
-        // The prompt's ASCII words as written, four characters or more.
-        let written = Set(text.split { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }
-            .map(String.init).filter { $0.count >= 4 && names.all.contains($0.lowercased()) })
+        let (names, marked, written) = Self.promptNames(query)
         let writtenKeys = Set(written.map { $0.lowercased() })
         // Most prompts name nothing. Without a file reference, a word written
         // as code or a capitalised word (a file like `Makefile`), no file can
@@ -285,13 +280,37 @@ public struct ContextService: Sendable {
         return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out, snippet)
     }
 
+    private typealias CodeNames = (all: Set<String>, single: Set<String>, weak: Set<String>, explicit: Set<String>)
+
+    /// The names `promptContext`'s gate reads from a prompt: its code names,
+    /// those marked as code, and its ASCII words as written (four characters
+    /// or more) that are among the names.
+    private static func promptNames(_ query: String) -> (names: CodeNames, marked: Set<String>, written: Set<String>) {
+        let text = TextTokens.withoutFileReferences(query)
+        let names = ContextOptimizer.codeIdentifiers(in: text)
+        let marked = names.single.subtracting(names.weak)
+        let written = Set(text.split { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }
+            .map(String.init).filter { $0.count >= 4 && names.all.contains($0.lowercased()) })
+        return (names, marked, written)
+    }
+
+    /// Whether `promptContext` or `promptSearch` could say anything about this
+    /// prompt once the project is indexed: it names a file, writes a name as
+    /// code or quotes a phrase. The prompt hook waits for a first index only
+    /// then. Reads no file and opens no index.
+    public static func promptMayUseIndex(query: String, projectRoot: URL) -> Bool {
+        if !PromptSearch.terms(in: query).isEmpty { return true }
+        let (names, marked, written) = promptNames(query)
+        return mayNameAFile(query: query, written: written, names: names, marked: marked, projectRoot: projectRoot,
+                            unlessIndexed: false)
+    }
+
     /// False only when `promptContext`'s gate cannot pass any file for this
-    /// prompt, whatever the index holds, and the project already has its
-    /// `.contextos` folder. Reads no file and opens no index.
+    /// prompt, whatever the index holds, and (with `unlessIndexed`) the
+    /// project already has its `.contextos` folder. Reads no file and opens no index.
     private static func mayNameAFile(
-        query: String, written: Set<String>,
-        names: (all: Set<String>, single: Set<String>, weak: Set<String>, explicit: Set<String>),
-        marked: Set<String>, projectRoot: URL
+        query: String, written: Set<String>, names: CodeNames,
+        marked: Set<String>, projectRoot: URL, unlessIndexed: Bool = true
     ) -> Bool {
         // The same three ways a file passes: named as a file (the ranking's
         // references, read from the query as `rankedContext` rewrites it), a
@@ -304,6 +323,7 @@ public struct ContextService: Sendable {
             return names.explicit.contains(key) || marked.contains(key)
                 || TextTokens.subwords(of: word).count > 1 || word.contains(where: \.isUppercase)
         }) { return true }
+        guard unlessIndexed else { return false }
         var isDirectory: ObjCBool = false
         return !(FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent(".contextos").path,
                                                 isDirectory: &isDirectory) && isDirectory.boolValue)
