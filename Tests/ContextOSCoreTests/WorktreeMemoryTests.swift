@@ -135,9 +135,10 @@ final class WorktreeMemoryTests: XCTestCase {
         assertOwn(worktree, "gitdir is the main .git")
 
         // A bare repository has no main worktree to share with.
-        let base = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map {
-            defer { free($0) }; return String(cString: $0)
-        }!).appendingPathComponent("contextos-bare-\(UUID().uuidString)")
+        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(resolved) }
+        let base = URL(fileURLWithPath: String(cString: resolved))
+            .appendingPathComponent("contextos-bare-\(UUID().uuidString)")
         roots.append(base)
         let bare = base.appendingPathComponent("repo.git"), linked = base.appendingPathComponent("wt")
         try FileManager.default.createDirectory(at: bare.appendingPathComponent("worktrees/wt"), withIntermediateDirectories: true)
