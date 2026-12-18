@@ -39,6 +39,50 @@ public enum KoreanTokenText {
     }
 }
 
+/// Today against the whole of yesterday, in one widget line. The snapshot
+/// carries daily totals only, so this is never a same-hour comparison; the
+/// wording says "전체" as the app's sentence does, and a test keeps the two
+/// rules (thresholds and direction) the same.
+public struct WidgetDayComparison: Equatable, Sendable {
+    public let text: String
+    public let spoken: String
+    /// nil when there is nothing honest to show: no record for either day, or
+    /// a yesterday of zero.
+    public init?(today: Int64?, yesterday: Int64?) {
+        guard let today, let yesterday, yesterday > 0 else { return nil }
+        let percent = (Double(today) / Double(yesterday) - 1) * 100
+        if percent > 999 {
+            text = "▲ 어제 전체보다 훨씬 많음"; spoken = "어제 전체보다 훨씬 많아요"
+            return
+        }
+        let rounded = Int(percent.rounded())
+        if rounded == 0 {
+            text = "어제 전체와 비슷"; spoken = "어제 전체와 비슷해요"
+        } else {
+            // The sign keeps "보다 105%" from reading as "105% of yesterday".
+            text = "\(rounded > 0 ? "▲" : "▼") 어제 전체보다 \(rounded > 0 ? "+" : "−")\(abs(rounded))%"
+            spoken = "어제 전체보다 \(abs(rounded))% \(rounded > 0 ? "많아요" : "적어요")"
+        }
+    }
+    /// "Claude Code · claude-x" is too long for half a widget; the model id
+    /// alone still tells the provider. A label without a model part is kept whole.
+    public static func modelOnly(_ label: String) -> String {
+        guard let separator = label.range(of: " · ", options: .backwards) else { return label }
+        let model = String(label[separator.upperBound...])
+        return model.isEmpty || model == "모델 미상" ? label : model
+    }
+    /// Project labels are "basename · short id". The id only matters when two
+    /// of the shown projects share a basename; otherwise the name gets the room.
+    public static func projectNames(_ labels: [String]) -> [String] {
+        let bases = labels.map { label -> String in
+            guard let separator = label.range(of: " · ", options: .backwards) else { return label }
+            let base = String(label[..<separator.lowerBound])
+            return base.isEmpty ? label : base
+        }
+        return zip(labels, bases).map { label, base in bases.filter { $0 == base }.count > 1 ? label : base }
+    }
+}
+
 public struct UsageWidgetBackground: View {
     @Environment(\.colorScheme) private var scheme
     public init() {}
@@ -68,9 +112,12 @@ public struct UsageWidgetView: View {
     private var selectedMetric: SmallWidgetMetric { snapshot.smallMetric ?? .tokens }
     private var showsTime: Bool { selectedMetric != .tokens }
     private var contentSpacing: CGFloat {
-        if showsTime && size == .medium { return 6 }
-        if showsTime && size == .large { return 8 }
-        return size == .medium && presentationRanks.count >= 3 ? 4 : 12
+        if size == .medium { return 6 }
+        return showsTime && size == .large ? 8 : 12
+    }
+    /// Nothing to compare once the snapshot is old: its "today" may be another day.
+    private var dayComparison: WidgetDayComparison? {
+        old ? nil : WidgetDayComparison(today: snapshot.today, yesterday: snapshot.yesterday)
     }
     private var old: Bool { snapshot.stale(at: now) }
     private var status: String {
@@ -94,9 +141,12 @@ public struct UsageWidgetView: View {
             switch size {
             case .small:
                 title(showsTime ? selectedMetric.label : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
-                headline(snapshot.today, tokenPoints: 36, timePoints: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    headline(snapshot.today, tokenPoints: 36, timePoints: 30)
+                    if !showsTime, let dayComparison { comparisonLine(dayComparison).transition(.identity) }
+                }
             case .medium:
-                title(showsTime ? selectedMetric.label : old ? "\(rankName) 토큰 · 이전 집계" : "오늘 \(rankName) 토큰", branded: true)
+                title(showsTime ? selectedMetric.label : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
                 if showsTime {
                     headline(snapshot.today, tokenPoints: 38, timePoints: 38)
                     HStack(alignment: .firstTextBaseline) {
@@ -108,11 +158,19 @@ public struct UsageWidgetView: View {
                     }
                     .transition(.identity)
                 } else {
-                    if presentationRanks.isEmpty { empty.transition(.identity) }
-                    ForEach(Array(presentationRanks.prefix(3).enumerated()), id: \.element.id) { index, rank in
-                        comparison(rank, index: index).transition(.identity)
+                    // One focus (today) with the week's shape beside it; the
+                    // model ranks live in the large widget.
+                    HStack(alignment: .bottom, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            headline(snapshot.today, tokenPoints: 34, timePoints: 34)
+                            if let dayComparison { comparisonLine(dayComparison).transition(.identity) }
+                        }
+                        Spacer(minLength: 8)
+                        if snapshot.days.contains(where: { $0.tokens != nil }) { miniChart.transition(.identity) }
                     }
                     .transition(.identity)
+                    if let top = presentationRanks.first { topRank(top).transition(.identity) }
+                    else { empty.transition(.identity) }
                 }
             case .large:
                 VStack(alignment: .leading, spacing: 4) {
@@ -128,16 +186,10 @@ public struct UsageWidgetView: View {
                         if snapshot.days.contains(where: { $0.tokens != nil }) { chart.transition(.identity) }
                     }
                     .transition(.identity)
-                    title(old ? "\(rankName) 토큰 · 이전 집계" : "오늘 \(rankName) 토큰").padding(.top, 3).transition(.identity)
-                    if presentationRanks.isEmpty { empty.transition(.identity) }
-                    ForEach(presentationRanks.prefix(3)) { rank in rankRow(rank, points: 14).transition(.identity) }
-                        .transition(.identity)
+                    breakdown(today: "오늘 \(rankName) 토큰", top: 3, points: 14)
                 } else {
                     if snapshot.days.contains(where: { $0.tokens != nil }) { chart.padding(.top, 3).transition(.identity) }
-                    title(old ? "\(rankName) 토큰 · 이전 집계" : "오늘 \(rankName)").padding(.top, 9).transition(.identity)
-                    if presentationRanks.isEmpty { empty.transition(.identity) }
-                    ForEach(presentationRanks.prefix(3)) { rank in rankRow(rank, points: 15).transition(.identity) }
-                        .transition(.identity)
+                    breakdown(today: "오늘 \(rankName)", top: 9, points: 15)
                 }
             }
             Spacer(minLength: 0)
@@ -195,9 +247,10 @@ public struct UsageWidgetView: View {
         Text("확인 가능한 집계 없음").font(.system(size: 14)).foregroundStyle(muted)
             .contentTransition(.identity)
     }
-    private func rankRow(_ rank: UsageRank, points: CGFloat) -> some View {
+    /// `shown` is a shorter label for a narrow column; VoiceOver still reads the full name.
+    private func rankRow(_ rank: UsageRank, points: CGFloat, shown: String? = nil) -> some View {
         HStack(spacing: 8) {
-            Text(rank.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+            Text(shown ?? rank.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                 .contentTransition(.identity)
             Spacer(minLength: 4)
             number(rank.tokens, points: points).fixedSize()
@@ -205,18 +258,71 @@ public struct UsageWidgetView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(rank.name), \(rank.tokens) 토큰")
     }
-    private func comparison(_ rank: UsageRank, index: Int) -> some View {
-        let maximum = max(1, presentationRanks.map(\.tokens).max() ?? 1)
-        return VStack(alignment: .leading, spacing: 4) {
-            rankRow(rank, points: 16)
-            GeometryReader { proxy in
-                Capsule().fill(muted.opacity(0.12))
-                Capsule().fill(index == 0 ? accent : muted.opacity(0.55))
-                    .frame(width: proxy.size.width * Double(rank.tokens) / Double(maximum))
-            }.frame(height: 4)
+    private func comparisonLine(_ comparison: WidgetDayComparison) -> some View {
+        Text(comparison.text).font(.system(size: 11)).foregroundStyle(muted)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .contentTransition(.identity)
+            .accessibilityLabel(comparison.spoken)
+    }
+    /// The medium widget's one rank: today's most used model (or AI).
+    private func topRank(_ rank: UsageRank) -> some View {
+        HStack(spacing: 8) {
+            Text("1위").font(.system(size: 11)).foregroundStyle(muted).contentTransition(.identity)
+            rankRow(rank, points: 14)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(rank.name), \(rank.tokens) 토큰")
+        .accessibilityLabel("오늘 가장 많이 쓴 \(rankName) \(rank.name), \(rank.tokens) 토큰")
+    }
+    /// Seven unlabelled bars: the shape of the week beside today's figure.
+    private var miniChart: some View {
+        let maximum = max(1, snapshot.days.compactMap(\.tokens).max() ?? 1)
+        return HStack(alignment: .bottom, spacing: 5) {
+            ForEach(snapshot.days) { day in
+                if let tokens = day.tokens {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(day.id == snapshot.days.last?.id ? accent : muted.opacity(0.25))
+                        .frame(width: 10, height: max(tokens > 0 ? 2 : 1, 44 * Double(tokens) / Double(maximum)))
+                } else {
+                    // No record that day: a dot, never a zero-height bar.
+                    Circle().fill(muted.opacity(0.4)).frame(width: 3, height: 3).frame(width: 10)
+                }
+            }
+        }
+        .frame(height: 44, alignment: .bottom)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("최근 7일 토큰")
+        .accessibilityValue(snapshot.weekTotal.map { "\($0) 토큰" } ?? "기록 없음")
+    }
+    /// The large widget's ranks. With project ranks, today's models sit beside
+    /// the week's projects; without them the models keep the full width.
+    @ViewBuilder private func breakdown(today heading: String, top: CGFloat, points: CGFloat) -> some View {
+        if snapshot.projects.isEmpty {
+            title(old ? "\(rankName) 토큰 · 이전 집계" : heading).padding(.top, top).transition(.identity)
+            if presentationRanks.isEmpty { empty.transition(.identity) }
+            ForEach(presentationRanks.prefix(3)) { rank in rankRow(rank, points: points).transition(.identity) }
+                .transition(.identity)
+        } else {
+            HStack(alignment: .top, spacing: 16) {
+                rankColumn(old ? "\(rankName) · 이전 집계" : "오늘 \(rankName)", presentationRanks, points: points - 2,
+                           shown: snapshot.models.isEmpty ? nil : presentationRanks.map { WidgetDayComparison.modelOnly($0.name) })
+                // Project totals cover the same seven days as the bars above.
+                rankColumn(old ? "프로젝트 · 이전 집계" : "7일 프로젝트", snapshot.projects, points: points - 2,
+                           shown: WidgetDayComparison.projectNames(snapshot.projects.map(\.name)))
+            }
+            .padding(.top, top).transition(.identity)
+        }
+    }
+    /// `shown` holds one shorter label per rank, in order; nil shows the full names.
+    private func rankColumn(_ heading: String, _ ranks: [UsageRank], points: CGFloat, shown: [String]?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            title(heading)
+            if ranks.isEmpty { Text("—").font(.system(size: 12)).foregroundStyle(muted).contentTransition(.identity) }
+            ForEach(Array(ranks.prefix(3).enumerated()), id: \.element.id) { index, rank in
+                rankRow(rank, points: points, shown: shown.flatMap { $0.indices.contains(index) ? $0[index] : nil })
+                    .transition(.identity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
     private var chart: some View {
         let maximum = max(1, snapshot.days.compactMap(\.tokens).max() ?? 1)

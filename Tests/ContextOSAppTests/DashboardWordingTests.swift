@@ -35,6 +35,35 @@ struct DashboardWordingTests {
         }
     }
 
+    @Test("The widget's yesterday line follows the app's sentence and never invents a yesterday")
+    func widgetDayComparison() {
+        // Same thresholds and direction as the dashboard sentence, read aloud identically.
+        for (today, yesterday): (Int64, Int64) in [(126, 100), (50, 100), (100, 100), (1004, 1000), (.max, 1), (0, 80)] {
+            #expect(WidgetDayComparison(today: today, yesterday: yesterday)?.spoken
+                    == TodayDashboardData.comparisonSentence(today: today, yesterday: yesterday), "\(today)/\(yesterday)")
+        }
+        #expect(WidgetDayComparison(today: 126, yesterday: 100)?.text == "▲ 어제 전체보다 +26%")
+        #expect(WidgetDayComparison(today: 50, yesterday: 100)?.text == "▼ 어제 전체보다 −50%")
+        #expect(WidgetDayComparison(today: 100, yesterday: 100)?.text == "어제 전체와 비슷")
+        #expect(WidgetDayComparison(today: .max, yesterday: 1)?.text == "▲ 어제 전체보다 훨씬 많음")
+        // No record or a zero yesterday: no line at all, rather than a made-up percentage.
+        #expect(WidgetDayComparison(today: nil, yesterday: 100) == nil)
+        #expect(WidgetDayComparison(today: 100, yesterday: nil) == nil)
+        #expect(WidgetDayComparison(today: 100, yesterday: 0) == nil)
+    }
+
+    @Test("A half-width column shows the model id; labels without one stay whole")
+    func widgetModelColumnNames() {
+        #expect(WidgetDayComparison.modelOnly("Claude Code · claude-example") == "claude-example")
+        #expect(WidgetDayComparison.modelOnly("Codex · 모델 미상") == "Codex · 모델 미상")
+        #expect(WidgetDayComparison.modelOnly("Codex") == "Codex")
+        #expect(WidgetDayComparison.modelOnly("Codex · ") == "Codex · ")
+        // The short id stays only where two shown projects share a name.
+        #expect(WidgetDayComparison.projectNames(["ContextOS · a1b2", "Demo · c3d4"]) == ["ContextOS", "Demo"])
+        #expect(WidgetDayComparison.projectNames(["api · a1b2", "web · c3d4", "api · e5f6"]) == ["api · a1b2", "web", "api · e5f6"])
+        #expect(WidgetDayComparison.projectNames(["plain", " · x"]) == ["plain", " · x"])
+    }
+
     @Test("Today's estimated saving stays off the menu bar unless the user chose it")
     func menuBarSavingsDefault() throws {
         let suite = "ContextOS.MenuBarSavings." + UUID().uuidString
