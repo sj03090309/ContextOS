@@ -48,6 +48,30 @@ final class SafeConnectionTests: XCTestCase {
         }
     }
 
+    func testKeysDifferingOnlyInUnicodeNormalizationAreNotDuplicates() throws {
+        // Claude Code keeps one Korean project path in both spellings once the
+        // folder was opened from Finder (decomposed) and from a shell (composed).
+        let composed = "/Users/audit/사진".precomposedStringWithCanonicalMapping
+        let decomposed = composed.decomposedStringWithCanonicalMapping
+        XCTAssertNotEqual(Array(composed.utf8), Array(decomposed.utf8))
+        XCTAssertEqual(composed, decomposed, "Swift calls them equal, which is what misled the duplicate check")
+        let first = "\"\(decomposed)\": {\"a\": 1}", second = "\"\(composed)\": {\"a\": 2}"
+        try write(".claude.json", "{\n  \"projects\": {\(first), \(second)},\n  \"user_key\": \"keep\"\n}\n")
+        let preview = try manager.previewConnect(.claudeCode)
+        XCTAssertTrue(preview.hasChanges)
+        try manager.apply(preview)
+        let after = try Data(contentsOf: home.appendingPathComponent(".claude.json"))
+        XCTAssertNotNil(after.range(of: Data(first.utf8)), "the decomposed spelling survives byte for byte")
+        XCTAssertNotNil(after.range(of: Data(second.utf8)), "the composed spelling survives byte for byte")
+        XCTAssertNotNil((try json(".claude.json")["mcpServers"] as? [String: Any])?["contextos"])
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
+        // Each spelling is its own key; the same bytes twice are still a duplicate.
+        let editor = try JSONSettingsEditor(after, file: ".claude.json")
+        XCTAssertEqual(try editor.value(["projects", decomposed]), Data("{\"a\": 1}".utf8))
+        XCTAssertEqual(try editor.value(["projects", composed]), Data("{\"a\": 2}".utf8))
+        XCTAssertThrowsError(try JSONSettingsEditor(Data("{\"projects\": {\"\(composed)\": 1, \"\(composed)\": 2}}".utf8), file: ".claude.json"))
+    }
+
     func testClaudeConnectRepeatDisconnectAndRestoreKeepUserSettings() throws {
         try write(".claude.json", "{\n  \"user_key\"  : \"DUMMY_PRIVATE_VALUE\",\n  \"mcpServers\": {\"other\": {\"command\":\"/audit/other\"}}\n}\n")
         try write(".claude/settings.json", #"{"other":true,"hooks":{"Stop":[{"matcher":"keep","hooks":[{"type":"command","command":"/audit/other"},{"type":"command","command":"/old/contextos","args":["hook"],"timeout":20}]}]}}"#)

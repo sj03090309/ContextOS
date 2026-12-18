@@ -2,9 +2,11 @@
 
 This candidate adds a real WidgetKit app extension, `NativeWidgets/ContextOSWidgets.xcodeproj`, targeting macOS 14 (the existing app minimum). It is embedded under `Contents/PlugIns` by `scripts/package_widgets.sh`. The three families share a single widget kind:
 
-- Small: today's observed tokens by default, or the saved activity/timer/foreground selection; source state and last aggregation time.
-- Medium: today's top-three model counts and relative bars, falling back to AI/tool ranks when model ranks are absent.
-- Large: seven-day bars and observed sum, plus today's model ranks (AI/tool fallback). Project ranks and the previous-day comparison remain in the app detail dashboard.
+- Small: today's observed tokens by default, or the saved activity/timer/foreground selection; one line against the whole of yesterday (`▲ 어제 전체보다 +26%`, `▼ … −50%`, `어제 전체와 비슷`); source state and last aggregation time.
+- Medium: today's observed tokens with the same yesterday line, seven unlabelled day bars (today accented, a dot for a day without a record) and today's top model (AI/tool fallback).
+- Large: seven-day bars and observed sum, then today's top-three models beside the seven-day top-three projects. Without project ranks the model rows keep the full width.
+
+The yesterday line follows the dashboard sentence's rule (`WidgetDayComparison`, kept equal by a test). It is hidden when either day has no record, when yesterday is zero, and when the snapshot is stale. In the two-column layout a model shows its id without the provider prefix, and a project shows its basename; the short id is added back only when two shown projects share a basename. VoiceOver reads the full labels.
 
 Token figures use the app's Korean 만/억 units (for example `3917만`, `1.2억`), shortened the same way as the app's chart bars; a day without a record is `—`. If saving the shared snapshot fails, the app shows "위젯 갱신 실패" in 설정 → 위젯 and retries on the next aggregation.
 

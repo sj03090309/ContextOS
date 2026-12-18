@@ -2,7 +2,14 @@ import Foundation
 
 /// Edits one JSON value without serializing the rest of the document. Strict
 /// JSON and unique keys are required; malformed or JSONC input is left intact.
+///
+/// Keys are compared scalar by scalar, as JSON does. Swift's `==` treats a
+/// composed and a decomposed spelling of one Korean path as equal, and Claude
+/// Code's `.claude.json` holds both for a folder opened from Finder and from a
+/// shell; taking those for a duplicate key refused every connection change.
 struct JSONSettingsEditor {
+    private static func same(_ a: String, _ b: String) -> Bool { a.unicodeScalars.elementsEqual(b.unicodeScalars) }
+
     private(set) var data: Data
     let file: String
 
@@ -16,7 +23,7 @@ struct JSONSettingsEditor {
         var node = try tree()
         for key in path {
             guard let members = node.members else { throw SettingsSafetyError.invalid(file) }
-            guard let member = members.first(where: { $0.key == key }) else { return nil }
+            guard let member = members.first(where: { Self.same($0.key, key) }) else { return nil }
             node = member.value
         }
         return data.subdata(in: node.range)
@@ -31,11 +38,11 @@ struct JSONSettingsEditor {
         }
         var object = try tree()
         for parent in parents {
-            guard let member = object.members?.first(where: { $0.key == parent }) else { throw SettingsSafetyError.invalid(file) }
+            guard let member = object.members?.first(where: { Self.same($0.key, parent) }) else { throw SettingsSafetyError.invalid(file) }
             object = member.value
         }
         guard let members = object.members else { throw SettingsSafetyError.invalid(file) }
-        if let index = members.firstIndex(where: { $0.key == key }) {
+        if let index = members.firstIndex(where: { Self.same($0.key, key) }) {
             let member = members[index]
             if let value { data.replaceSubrange(member.value.range, with: value) }
             else {
@@ -90,12 +97,12 @@ struct JSONSettingsEditor {
             var members: [Member]?
             if bytes[index] == 123 {
                 index += 1; whitespace(); members = []
-                var keys = Set<String>()
+                var keys = Set<[Unicode.Scalar]>()
                 while index < bytes.count, bytes[index] != 125 {
                     whitespace(); let keyStart = index
                     let keyRange = try string()
                     guard let key = try JSONSerialization.jsonObject(with: Data(bytes[keyRange]), options: .fragmentsAllowed) as? String,
-                          keys.insert(key).inserted else { throw SettingsSafetyError.invalid(file) }
+                          keys.insert(Array(key.unicodeScalars)).inserted else { throw SettingsSafetyError.invalid(file) }
                     whitespace(); guard index < bytes.count, bytes[index] == 58 else { throw SettingsSafetyError.invalid(file) }
                     index += 1
                     members?.append(Member(key: key, keyStart: keyStart, value: try node()))
