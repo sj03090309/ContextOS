@@ -269,8 +269,8 @@ def restart_widgets(app):
 
     WidgetKit keeps an extension process alive across app updates (one ran
     from 7 to 17 December through four installs), drawing with the old code.
-    Only that app's own extension is matched; WidgetKit starts the new one the
-    next time a widget asks for a timeline.
+    Only that app's own extension is matched. The app reloads the widget
+    timelines when it starts after an update, which starts the new extension.
     """
     binary = Path(app) / 'Contents/PlugIns/ContextOSWidgets.appex/Contents/MacOS/ContextOSWidgets'
     try:
@@ -489,8 +489,10 @@ def prepare_and_install(app, folder, state, files, fingerprint, progress):
             backup = None
             try:
                 backup = install(candidate, app, output)
-                launch(folder, app)
+                # Before the launch: the new app asks WidgetKit for fresh timelines
+                # as it starts, and that request must reach the new extension.
                 restart_widgets(app)
+                launch(folder, app)
             except Exception:
                 if backup:
                     control(folder, 'quit', app)

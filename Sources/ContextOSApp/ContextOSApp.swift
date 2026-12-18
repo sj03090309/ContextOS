@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import CoreServices
 import Combine
+import WidgetKit
 import ContextOSCore
 import ContextOSUsage
 
@@ -105,7 +106,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, Obs
     private var panelRelease: Timer?
     private static let panelReleaseDelay: TimeInterval = 120
 
+    /// A replaced app leaves each widget showing a timeline that the old code
+    /// archived (45 minutes on 17 December) until something asks for a new one.
+    /// The publisher skips unchanged data and so never asks; do it once per build.
+    private static func reloadWidgetsAfterUpdate() {
+        let key = "widgetReloadedForBuild"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        guard !build.isEmpty, UserDefaults.standard.string(forKey: key) != build else { return }
+        UserDefaults.standard.set(build, forKey: key)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshotStore.kind)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.reloadWidgetsAfterUpdate()
         defer {
             didLaunch = true
             if let page = pendingPage { pendingPage = nil; showPage(page) }

@@ -408,8 +408,10 @@ class DevAutoUpdateTests(unittest.TestCase):
         controls.side_effect = lambda *args: events.append('quit')
         installs.side_effect = lambda *args: events.append('install') or latest
         launches.side_effect = lambda *args: events.append('launch')
-        self.assertTrue(updater.update(self.app, self.folder, state, {'latest': (1,)}, 'new'))
-        self.assertEqual(events[-3:], ['quit', 'install', 'launch'])
+        with mock.patch.object(updater, 'restart_widgets', side_effect=lambda *args: events.append('widgets')):
+            self.assertTrue(updater.update(self.app, self.folder, state, {'latest': (1,)}, 'new'))
+        # The extension stops before the app starts, so the app's reload reaches the new one.
+        self.assertEqual(events[-4:], ['quit', 'install', 'widgets', 'launch'])
         self.assertTrue(baseline.exists())
         self.assertTrue(latest.exists())
         self.assertTrue(unowned.exists())
