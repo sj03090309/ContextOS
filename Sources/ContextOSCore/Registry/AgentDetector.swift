@@ -19,12 +19,16 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
     /// Hook events a connection made by an older ContextOS lacks while its
     /// prompt hook is registered: applying the connection again adds them.
     public var missingHookEvents: [String]
+    /// Whether the agent's instruction file (`CLAUDE.md`, `AGENTS.md`) still
+    /// holds the block an older ContextOS wrote: applying the connection
+    /// again removes it.
+    public var leftoverInstruction: Bool
     public var id: String { name }
 
     public init(name: String, present: Bool, detail: String? = nil,
                 connection: ContextOSConnectionStatus = .unsupported,
                 usage: LocalUsageStatus = .unavailable, promptHook: Bool? = nil,
-                missingHookEvents: [String] = []) {
+                missingHookEvents: [String] = [], leftoverInstruction: Bool = false) {
         self.name = name
         self.present = present
         self.detail = detail
@@ -32,6 +36,7 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
         self.usage = usage
         self.promptHook = promptHook
         self.missingHookEvents = missingHookEvents
+        self.leftoverInstruction = leftoverInstruction
     }
 }
 
@@ -121,7 +126,8 @@ public enum AgentDetector {
                 promptHook: hook,
                 missingHookEvents: hook ? settings.map {
                     ConnectionManager.missingHookEvents(settings: $0, registrations: RuntimeContract.claudeHookEvents)
-                } ?? [] : []
+                } ?? [] : [],
+                leftoverInstruction: ConnectionManager.hasLeftoverInstruction(.claudeCode, home: home)
             ))
         }
 
@@ -148,7 +154,9 @@ public enum AgentDetector {
                     .map(ConnectionManager.registersPromptHook(settings:)) ?? false
                 : nil
             agents.append(DetectedAgent(name: name, present: true, connection: connection, usage: agentUsage,
-                                        promptHook: hook))
+                                        promptHook: hook,
+                                        leftoverInstruction: name == "Codex"
+                                            && ConnectionManager.hasLeftoverInstruction(.codex, home: home)))
         }
 
         return agents.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

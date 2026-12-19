@@ -109,9 +109,12 @@ final class CodexHookConnectionTests: XCTestCase {
     }
 
     /// A connection made before hooks were registered for Codex recorded only
-    /// config.toml and AGENTS.md. Reconnecting adds the hooks and owns them.
+    /// config.toml and the AGENTS.md block. Reconnecting adds the hooks and
+    /// owns them, and removes the block, which is no longer written.
     func testEarlierCodexConnectionGainsHooksOnReconnect() throws {
-        try manager().apply(manager().previewConnect(.codex))
+        try write(".codex/AGENTS.md", "# my Codex rules\n")
+        try RetiredInstruction.connect(.codex, with: manager(), block: RetiredInstruction.block616)
+        XCTAssertTrue(try read(".codex/AGENTS.md").contains("ContextOS:begin"))
         let receiptURL = home.appendingPathComponent(".contextos-backups/owners/codex.json")
         var receipt = try JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL)) as! [String: Any]
         receipt["mutations"] = (receipt["mutations"] as! [[String: Any]]).filter { $0["kind"] as? String != "hook" }
@@ -119,11 +122,15 @@ final class CodexHookConnectionTests: XCTestCase {
         try FileManager.default.removeItem(at: home.appendingPathComponent(".codex/hooks.json"))
 
         let reconnect = try manager().previewConnect(.codex)
-        XCTAssertEqual(reconnect.files.filter { $0.hasPrefix(".codex/") }, [".codex/hooks.json"])
+        XCTAssertEqual(reconnect.files.filter { $0.hasPrefix(".codex/") }, [".codex/hooks.json", ".codex/AGENTS.md"])
+        XCTAssertTrue(reconnect.warnings.contains { $0.contains("AGENTS.md") && $0.contains("지워요") })
         try manager().apply(reconnect)
         XCTAssertEqual(try commands("UserPromptSubmit"), [["/audit/contextos hook"]])
+        XCTAssertEqual(try read(".codex/AGENTS.md"), "# my Codex rules\n")
+        XCTAssertFalse(try manager().previewConnect(.codex).hasChanges)
         try manager().apply(manager().previewDisconnect(.codex))
         XCTAssertTrue(try hooks().isEmpty)
+        XCTAssertEqual(try read(".codex/AGENTS.md"), "# my Codex rules\n")
     }
 
     func testEditedOrForeignHookFilesFailClosed() throws {

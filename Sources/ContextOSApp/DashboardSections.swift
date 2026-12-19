@@ -825,16 +825,26 @@ struct PromptHookFact: Equatable {
     /// does not record which tool ran it, so a shared figure says so.
     /// `missing` lists hook events an older connection lacks (`PostToolUse`
     /// before 2026-12-16): the hint works, and applying again adds the rest.
+    /// `leftoverInstruction` is the block an older connection wrote into the
+    /// agent's instruction file: applying again removes it.
     static func of(agent: String, registered: Bool?, configured: Bool,
-                   hintsToday: Int, toolsWithHook: Int, missing: [String] = []) -> PromptHookFact {
+                   hintsToday: Int, toolsWithHook: Int, missing: [String] = [],
+                   leftoverInstruction: Bool = false) -> PromptHookFact {
         let codex = agent == "Codex"
         let settingsFile = codex ? "Codex hooks.json" : "Claude Code 설정"
+        let leftover = "\(codex ? "AGENTS.md" : "CLAUDE.md")에 예전 연결이 넣은 ContextOS 지침 블록이 남아 있어요. "
+            + "모든 요청에 실리는 글이라, '연결'에서 다시 적용하면 지워요."
         switch registered {
-        case .some(true) where !missing.isEmpty:
-            return PromptHookFact(
-                value: "✓ 켜짐 · 연결을 다시 적용해 주세요", tone: .warn,
-                help: "\(settingsFile)에 새 ContextOS 훅(\(missing.joined(separator: "·")))이 없어요. "
+        case .some(true) where !missing.isEmpty || leftoverInstruction:
+            var reasons: [String] = []
+            if !missing.isEmpty {
+                reasons.append("\(settingsFile)에 새 ContextOS 훅(\(missing.joined(separator: "·")))이 없어요. "
                     + "'연결'에서 다시 적용하면 grep 검색 뒤에 찾은 이름의 정의 본문을 붙여 줘요.")
+            }
+            if leftoverInstruction { reasons.append(leftover) }
+            return PromptHookFact(
+                value: (codex ? "✓ 훅 등록됨" : "✓ 켜짐") + " · 연결을 다시 적용해 주세요", tone: .warn,
+                help: reasons.joined(separator: " "))
         case .some(true):
             // A hint goes out only when a request names a file or function,
             // so a day without one is normal: say nothing rather than "0회".
@@ -850,7 +860,8 @@ struct PromptHookFact: Equatable {
                 value: "꺼짐 · " + (configured ? "연결을 다시 적용하면 " : "연결하면 ")
                     + (codex ? "훅이 추가돼요" : "켜져요"),
                 tone: configured ? .warn : .plain,
-                help: "\(settingsFile)에 ContextOS 프롬프트 훅이 없어요.")
+                help: "\(settingsFile)에 ContextOS 프롬프트 훅이 없어요."
+                    + (configured && leftoverInstruction ? " " + leftover : ""))
         case .none:
             return PromptHookFact(value: "지원 안 함", tone: .plain,
                                   help: "\(agent)에는 ContextOS가 등록하는 프롬프트 훅이 없어요.")
@@ -977,7 +988,8 @@ private struct AgentCard: View {
                                          configured: agent.connection.isConfigured,
                                          hintsToday: model.contextUse.today.hints,
                                          toolsWithHook: model.agents.filter { $0.promptHook == true }.count,
-                                         missing: agent.missingHookEvents)
+                                         missing: agent.missingHookEvents,
+                                         leftoverInstruction: agent.leftoverInstruction)
         return fact("요청 때 파일 안내", hookFact.value, tone: hookFact.tone)
             .help(hookFact.help)
     }

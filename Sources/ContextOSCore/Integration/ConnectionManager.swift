@@ -1,9 +1,13 @@
 import Foundation
+import CryptoKit
 
 public enum ManagedAgent: String, Codable, CaseIterable, Sendable {
     case claudeCode = "Claude Code"
     case codex = "Codex"
     var key: String { self == .codex ? "codex" : "claude" }
+    /// MCP registration, hooks, instruction file. Connect no longer writes the
+    /// last one; it stays listed so an earlier connection's block can be
+    /// removed and a backup that holds the file can be restored.
     var files: [String] {
         self == .codex ? [".codex/config.toml", ".codex/hooks.json", ".codex/AGENTS.md"]
             : [".claude.json", ".claude/settings.json", ".claude/CLAUDE.md"]
@@ -57,7 +61,8 @@ public struct ConnectionManager: Sendable {
         let prior = try receipt(agent, snapshot: &snapshot)
         if let prior {
             // Fail before changing any file when an owned entry was edited.
-            for mutation in prior.mutations { try verify(mutation, snapshot: &snapshot) }
+            // The instruction block is the exception: see `instructionLeftover`.
+            for mutation in prior.mutations where mutation.kind != .instruction { try verify(mutation, snapshot: &snapshot) }
         }
         if agent == .codex {
             let file = agent.files[0]
@@ -134,12 +139,27 @@ public struct ConnectionManager: Sendable {
             }
             changes.append(try snapshot.change(settingsFile, after: settings.data))
         }
+        // No instruction block is written (see `retiredInstructionDigests`).
+        // One an earlier connect left is removed while it is still ours.
         let instructionFile = agent.files.last!
-        let original = try SettingsTransaction.text(snapshot.read(instructionFile), file: (instructionFile as NSString).lastPathComponent)
-        let block = "<!-- ContextOS:begin -->\n" + ClaudeIntegration.instructionBody() + "\n<!-- ContextOS:end -->"
-        let instruction = try Self.settingInstruction(original, to: block)
-        mutations.append(OwnedMutation(kind: .instruction, file: instructionFile, after: Data(block.utf8)))
-        changes.append(try snapshot.change(instructionFile, after: Data(instruction.utf8)))
+        let instructionName = (instructionFile as NSString).lastPathComponent
+        let recorded = prior?.mutations.first { $0.kind == .instruction }
+        switch Self.instructionLeftover(in: instructionFile, recorded: recorded?.after, snapshot: &snapshot) {
+        case .absent:
+            break
+        case .owned(let cleaned):
+            changes.append(try snapshot.change(instructionFile, after: Data(cleaned.utf8)))
+            warnings.append("예전 연결이 \(instructionName)에 넣은 ContextOS 지침 블록을 지워요. 모든 요청에 실리는 글인데, 실험에서는 이런 지시가 토큰을 줄이지 못하고 늘렸어요. 다른 내용은 그대로 둬요.")
+        case .foreign:
+            // Still on record, so disconnect keeps refusing to delete the edit.
+            if let recorded { mutations.append(recorded) }
+            warnings.append("\(instructionName)의 ContextOS 블록은 ContextOS가 넣은 그대로가 아니어서(직접 고친 것으로 보여요) 손대지 않았어요. ContextOS는 이제 이 블록을 쓰지 않으니, 필요 없으면 직접 지워 주세요.")
+        case .unreadable:
+            if let recorded {
+                mutations.append(recorded)
+                warnings.append("\(instructionName)를 안전하게 읽을 수 없어(링크이거나 일반 파일이 아니에요) 예전 연결이 넣은 ContextOS 지침 블록이 남았는지 확인하지 못했어요. 남아 있으면 직접 지워 주세요.")
+            }
+        }
         if let prior {
             for index in mutations.indices {
                 if let old = prior.mutations.first(where: { $0.kind == mutations[index].kind && $0.file == mutations[index].file && $0.path == mutations[index].path }) {
@@ -179,12 +199,12 @@ public struct ConnectionManager: Sendable {
                 try Self.updateHooks(&editor, event: mutation.path.last!, insert: nil, expected: mutation.after, file: name)
                 data = editor.data
             case .instruction:
-                let text = try SettingsTransaction.text(data, file: (mutation.file as NSString).lastPathComponent)
-                let current = try Self.instructionRange(text).map { String(text[$0]) }
-                guard current == nil || current == mutation.after.flatMap({ String(data: $0, encoding: .utf8) }) else {
-                    throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent)
-                }
-                data = Data(try Self.settingInstruction(text, to: nil).utf8)
+                let name = (mutation.file as NSString).lastPathComponent
+                let text = try SettingsTransaction.text(data, file: name)
+                // Already gone: nothing to write, and no empty file to create.
+                guard let range = try Self.instructionRange(text) else { continue }
+                guard Self.ownsInstruction(text[range], recorded: mutation.after) else { throw SettingsSafetyError.conflict(name) }
+                data = Data(try Self.removingInstruction(text).utf8)
             case .tomlValue:
                 var editor = try CodexSettingsEditor(data)
                 let current = try editor.value(mutation.path[0]).map { Data($0.utf8) }
@@ -289,11 +309,8 @@ public struct ConnectionManager: Sendable {
             guard try !editor.hasChildSections,
                   try editor.ownedSection().map({ Data($0.utf8) }) == mutation.after else { throw SettingsSafetyError.conflict("config.toml") }
         case .instruction:
-            // A block the user removed whole is not an edit to keep (disconnect
-            // accepts it too); reconnecting adds it back, shown in the preview.
-            let text = try SettingsTransaction.text(data, file: mutation.file)
-            let current = try Self.instructionRange(text).map { Data(text[$0].utf8) }
-            guard current == nil || current == mutation.after else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
+            // Never rewritten, so an edit is not a conflict: connect leaves it.
+            break
         case .hook:
             let name = (mutation.file as NSString).lastPathComponent
             var editor = try JSONSettingsEditor(data, file: name)
@@ -328,11 +345,85 @@ public struct ConnectionManager: Sendable {
         return a.lowerBound..<b.upperBound
     }
 
-    static func settingInstruction(_ text: String, to block: String?) throws -> String {
+    /// `text` without its marked block and the line break written after it;
+    /// every other byte stays.
+    static func removingInstruction(_ text: String) throws -> String {
+        guard let range = try instructionRange(text) else { return text }
         var text = text
-        if let range = try instructionRange(text) { text.replaceSubrange(range, with: block ?? "") }
-        else if let block { text += (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + block + "\n" }
+        var end = range.upperBound
+        // Scalars, not characters: a "\r\n" after the marker is the user's.
+        if end < text.unicodeScalars.endIndex, text.unicodeScalars[end] == "\n" { end = text.unicodeScalars.index(after: end) }
+        text.unicodeScalars.removeSubrange(range.lowerBound..<end)
         return text
+    }
+
+    /// SHA-256 of each marked block a release wrote (449, 616 and 746
+    /// characters). Connect stopped writing one on 2026-12-19: the text is sent
+    /// with every request, and telling the agent to call the MCP tool first
+    /// raised total input to 1.05x on 12 private tasks and 1.23x on 8 public
+    /// ones (p = 0.035), while the measured 0.87x ran without the block. The
+    /// digests only tell a block that is still ours, with or without a receipt.
+    private static let retiredInstructionDigests: Set<String> = [
+        "a449818ed686d3f05fe85677f586be566c3a269352072e9c3a715f879245699d",
+        "3f552216360763bc9dc0ed0b92ca60c195488663613f9fdda19a98a106abc31f",
+        "acd37e5bcc370e1e67d4eb4cb2fdbad5ca3a469c245b443e6b7c428bfc743fa0"
+    ]
+
+    /// Whether `block` is byte for byte what ContextOS wrote: the bytes its
+    /// receipt recorded, or a block some release shipped.
+    static func ownsInstruction(_ block: Substring, recorded: Data?) -> Bool {
+        let bytes = Data(block.utf8)
+        return bytes == recorded
+            || retiredInstructionDigests.contains(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+    }
+
+    enum InstructionLeftover: Equatable {
+        /// No marked block (or no file).
+        case absent
+        /// A block that is still ours; `cleaned` is the file without it.
+        case owned(cleaned: String)
+        /// Markers around text that is not ours as written, or markers that do
+        /// not pair up. The user's to keep: connect has nothing to write there.
+        case foreign
+        /// Not a file connect may edit (a link, a folder, not UTF-8).
+        case unreadable
+    }
+
+    static func instructionLeftover(_ text: String, recorded: Data?) -> InstructionLeftover {
+        let range: Range<String.Index>?
+        do { range = try instructionRange(text) } catch { return .foreign }
+        guard let range else { return .absent }
+        guard ownsInstruction(text[range], recorded: recorded),
+              let cleaned = try? removingInstruction(text) else { return .foreign }
+        return .owned(cleaned: cleaned)
+    }
+
+    private static func instructionLeftover(in file: String, recorded: Data?,
+                                            snapshot: inout SettingsSnapshot) -> InstructionLeftover {
+        let data: Data?
+        do { data = try snapshot.read(file) } catch { return .unreadable }
+        guard let data else { return .absent }
+        guard let text = String(data: data, encoding: .utf8) else { return .unreadable }
+        return instructionLeftover(text, recorded: recorded)
+    }
+
+    /// Whether applying the connection again would remove a block an earlier
+    /// connect left in `agent`'s instruction file. Read-only; a file or
+    /// management record that cannot be read counts as no.
+    static func hasLeftoverInstruction(_ agent: ManagedAgent, home: URL) -> Bool {
+        // Reading needs no binary paths.
+        let manager = ConnectionManager(home: home, mcpBinaryPath: "", cliBinaryPath: "")
+        var snapshot = SettingsSnapshot(transaction: manager.transaction)
+        let file = agent.files.last!
+        // Most files hold no marker: then the management record is not read.
+        guard let data = try? snapshot.read(file),
+              data.range(of: Data("<!-- ContextOS:begin -->".utf8)) != nil else { return false }
+        // A record connect refuses means applying again would remove nothing.
+        let prior: ConnectionReceipt?
+        do { prior = try manager.receipt(agent, snapshot: &snapshot) } catch { return false }
+        let recorded = prior?.mutations.first { $0.kind == .instruction }?.after
+        if case .owned = instructionLeftover(in: file, recorded: recorded, snapshot: &snapshot) { return true }
+        return false
     }
 
     /// The subcommand lives in the command line itself. A separate `args` array

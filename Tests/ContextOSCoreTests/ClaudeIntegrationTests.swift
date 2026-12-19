@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import ContextOSCore
 
+/// Nothing writes the instruction block any more; what remains removes one
+/// an earlier release left (`RetiredInstruction` holds those bytes).
 @Suite("ClaudeIntegration")
 struct ClaudeIntegrationTests {
 
@@ -11,56 +13,41 @@ struct ClaudeIntegrationTests {
             .appendingPathComponent("CLAUDE.md")
     }
 
-    @Test("adds the instruction block to a new file")
-    func addsBlock() throws {
-        let url = tempFile()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-
-        let wasUpdate = try ClaudeIntegration.installInstruction(at: url)
-        #expect(!wasUpdate) // freshly added
-        let content = try String(contentsOf: url, encoding: .utf8)
-        #expect(content.contains("get_relevant_context"))
-        #expect(content.contains(ClaudeIntegration.beginMarker))
-        #expect(content.contains(ClaudeIntegration.endMarker))
-    }
-
-    @Test("is idempotent — reinstalling doesn't duplicate")
-    func idempotent() throws {
-        let url = tempFile()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-
-        try ClaudeIntegration.installInstruction(at: url)
-        let wasUpdate = try ClaudeIntegration.installInstruction(at: url)
-        #expect(wasUpdate) // updated existing block
-        let content = try String(contentsOf: url, encoding: .utf8)
-        // Exactly one block.
-        #expect(content.components(separatedBy: ClaudeIntegration.beginMarker).count == 2)
-    }
-
-    @Test("preserves the user's existing content")
-    func preservesExisting() throws {
-        let url = tempFile()
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    private func write(_ text: String, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "# 내 규칙\n항상 한국어로 답하기\n".write(to: url, atomically: true, encoding: .utf8)
-
-        try ClaudeIntegration.installInstruction(at: url)
-        let content = try String(contentsOf: url, encoding: .utf8)
-        #expect(content.contains("항상 한국어로 답하기"))
-        #expect(content.contains("get_relevant_context"))
+        try Data(text.utf8).write(to: url)
     }
 
-    @Test("remove strips only the block")
+    @Test("remove strips exactly the block and the line break after it")
     func removeStripsBlock() throws {
         let url = tempFile()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "# 내 규칙\n".write(to: url, atomically: true, encoding: .utf8)
+        try write("# 내 규칙\n항상 한국어로 답하기\n" + RetiredInstruction.block746 + "\n## 뒤에 쓴 규칙\n", to: url)
 
-        try ClaudeIntegration.installInstruction(at: url)
         try ClaudeIntegration.removeInstruction(at: url)
-        let content = try String(contentsOf: url, encoding: .utf8)
-        #expect(content.contains("내 규칙"))
-        #expect(!content.contains("get_relevant_context"))
+        #expect(try Data(contentsOf: url) == Data("# 내 규칙\n항상 한국어로 답하기\n## 뒤에 쓴 규칙\n".utf8))
+    }
+
+    @Test("remove leaves a file without a block as it is, and creates none")
+    func removeWithoutBlock() throws {
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try ClaudeIntegration.removeInstruction(at: url)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        try write("# 내 규칙\n", to: url)
+        try ClaudeIntegration.removeInstruction(at: url)
+        #expect(try Data(contentsOf: url) == Data("# 내 규칙\n".utf8))
+        #expect(!FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent(".contextos-backups").path))
+    }
+
+    @Test("an earlier release's block is recognised by its bytes, in every length shipped")
+    func recognisesShippedBlocks() {
+        for block in [RetiredInstruction.block449, RetiredInstruction.block616, RetiredInstruction.block746] {
+            #expect(block.hasPrefix(ClaudeIntegration.beginMarker) && block.hasSuffix(ClaudeIntegration.endMarker))
+            #expect(ConnectionManager.instructionLeftover("# rules\n" + block + "\n", recorded: nil) == .owned(cleaned: "# rules\n"))
+            #expect(ConnectionManager.instructionLeftover("# rules\n" + block.replacingOccurrences(of: "ContextOS를", with: "ContextOS 를") + "\n",
+                                                          recorded: nil) == .foreign)
+        }
     }
 }

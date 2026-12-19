@@ -11,8 +11,6 @@ public enum AgentIntegration {
         public var agent: String
         /// Config file the MCP server was registered in.
         public var mcpConfigPath: String
-        /// Instruction file installed, when the agent supports one globally.
-        public var instructionPath: String?
     }
 
     /// Connect every detected agent (best-effort; an agent whose config can't
@@ -42,7 +40,8 @@ public enum AgentIntegration {
 
     // MARK: - Per-agent wiring
 
-    /// Codex CLI: `~/.codex/config.toml` ([mcp_servers.contextos]) + `~/.codex/AGENTS.md`.
+    /// Codex CLI: `~/.codex/config.toml` ([mcp_servers.contextos]) and the hooks
+    /// in `~/.codex/hooks.json`. Nothing is written to `~/.codex/AGENTS.md`.
     static func connectCodex(home: URL, mcpBinaryPath: String) throws -> ConnectionResult? {
         let dir = home.appendingPathComponent(".codex")
         guard FileManager.default.fileExists(atPath: dir.path) else { return nil }
@@ -50,8 +49,7 @@ public enum AgentIntegration {
         let manager = ConnectionManager(home: home, mcpBinaryPath: mcpBinaryPath,
                                         cliBinaryPath: (mcpBinaryPath as NSString).deletingLastPathComponent + "/contextos")
         try manager.apply(manager.previewConnect(.codex))
-        return ConnectionResult(agent: "Codex", mcpConfigPath: dir.appendingPathComponent("config.toml").path,
-                                instructionPath: dir.appendingPathComponent("AGENTS.md").path)
+        return ConnectionResult(agent: "Codex", mcpConfigPath: dir.appendingPathComponent("config.toml").path)
     }
 
     // MARK: - Config writers

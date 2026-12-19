@@ -81,7 +81,8 @@ final class SafeConnectionTests: XCTestCase {
         try manager.apply(preview)
         XCTAssertTrue(try read(".claude.json").contains("\"user_key\"  : \"DUMMY_PRIVATE_VALUE\""))
         XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
-        XCTAssertTrue(try read(".claude/CLAUDE.md").hasPrefix("# User rules\nkeep exactly\n"))
+        XCTAssertFalse(preview.files.contains(".claude/CLAUDE.md"))
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), "# User rules\nkeep exactly\n", "connect writes no instruction block")
         try manager.apply(manager.previewDisconnect(.claudeCode))
         let root = try json(".claude.json")
         XCTAssertNil((root["mcpServers"] as? [String: Any])?["contextos"])
@@ -89,10 +90,11 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertTrue(try read(".claude/settings.json").contains("/audit/other"))
         XCTAssertTrue(try read(".claude/settings.json").contains("\"matcher\":\"keep\""))
         XCTAssertFalse(try read(".claude/settings.json").contains("/audit/contextos"))
-        XCTAssertFalse(try read(".claude/CLAUDE.md").contains("ContextOS:begin"))
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), "# User rules\nkeep exactly\n")
         XCTAssertFalse(try manager.previewDisconnect(.claudeCode).hasChanges)
         try manager.apply(manager.previewRestore(.claudeCode))
         XCTAssertNotNil((try json(".claude.json")["mcpServers"] as? [String: Any])?["contextos"])
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), "# User rules\nkeep exactly\n")
         XCTAssertFalse(try manager.previewRestore(.claudeCode).hasChanges)
     }
 
@@ -281,24 +283,33 @@ final class SafeConnectionTests: XCTestCase {
                            leaves: [["matcher": "Read", "hooks": [user]]])
     }
 
-    func testRemovedInstructionBlockAllowsReconnectButEditedBlockStillBlocks() throws {
+    /// The block an earlier connect wrote and the user then removed by hand
+    /// (as on this Mac) is not written back, and an edited one no longer
+    /// stops the reconnect: connect has nothing to write in that file.
+    func testRemovedInstructionBlockStaysRemovedAndEditedBlockNoLongerBlocksReconnect() throws {
         try write(".claude/CLAUDE.md", "# User rules\nkeep exactly\n")
-        try manager.apply(manager.previewConnect(.claudeCode))
+        try RetiredInstruction.connect(.claudeCode, with: manager, block: RetiredInstruction.block616)
         let connected = try read(".claude/CLAUDE.md")
         XCTAssertTrue(connected.contains("ContextOS:begin"))
 
-        try write(".claude/CLAUDE.md", "# User rules\nkeep exactly\n## my own ContextOS rule\n")
+        let removed = "# User rules\nkeep exactly\n## my own ContextOS rule\n"
+        try write(".claude/CLAUDE.md", removed)
         let reconnect = try manager.previewConnect(.claudeCode)
-        XCTAssertTrue(reconnect.files.contains(".claude/CLAUDE.md"))
-        XCTAssertEqual(try read(".claude/CLAUDE.md"), "# User rules\nkeep exactly\n## my own ContextOS rule\n", "preview writes nothing")
+        XCTAssertFalse(reconnect.files.contains(".claude/CLAUDE.md"))
+        XCTAssertTrue(reconnect.warnings.isEmpty)
         try manager.apply(reconnect)
-        XCTAssertTrue(try read(".claude/CLAUDE.md").hasPrefix("# User rules\nkeep exactly\n## my own ContextOS rule\n"))
-        XCTAssertTrue(try read(".claude/CLAUDE.md").contains("ContextOS:begin"))
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), removed)
+        XCTAssertFalse(try manager.previewConnect(.claudeCode).hasChanges)
 
-        try write(".claude/CLAUDE.md", try read(".claude/CLAUDE.md").replacingOccurrences(of: "ContextOS:end", with: "user edit -->\n<!-- ContextOS:end"))
-        XCTAssertThrowsError(try manager.previewConnect(.claudeCode)) { error in
-            XCTAssertEqual(error as? SettingsSafetyError, .conflict("CLAUDE.md"))
-        }
+        try manager.apply(manager.previewDisconnect(.claudeCode))
+        try RetiredInstruction.connect(.claudeCode, with: manager, block: RetiredInstruction.block616)
+        let edited = try read(".claude/CLAUDE.md").replacingOccurrences(of: "ContextOS:end", with: "user edit -->\n<!-- ContextOS:end")
+        try write(".claude/CLAUDE.md", edited)
+        let kept = try manager.previewConnect(.claudeCode)
+        XCTAssertFalse(kept.files.contains(".claude/CLAUDE.md"))
+        XCTAssertTrue(kept.warnings.contains { $0.contains("손대지 않았어요") })
+        try manager.apply(kept)
+        XCTAssertEqual(try read(".claude/CLAUDE.md"), edited)
     }
 
     func testHookCommandQuotesPathAndLeavesLookalikeHooks() throws {

@@ -162,12 +162,11 @@ final class AgentIntegrationTests: XCTestCase {
         let results = AgentIntegration.connectAll(mcpBinaryPath: "/opt/contextos-mcp", home: home)
         XCTAssertEqual(results.map(\.agent), ["Codex"])
 
-        // Codex: TOML block + AGENTS.md instructions.
+        // Codex: TOML block only. No instruction block goes into AGENTS.md.
         let toml = try String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8)
         XCTAssertTrue(toml.contains("[mcp_servers.contextos]"))
         XCTAssertTrue(toml.contains("command = \"/opt/contextos-mcp\""))
-        let agentsMD = try String(contentsOf: home.appendingPathComponent(".codex/AGENTS.md"), encoding: .utf8)
-        XCTAssertTrue(agentsMD.contains("ContextOS"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".codex/AGENTS.md").path))
 
         // The removed legacy writers must not touch other agents' settings.
         for path in [".gemini/settings.json", ".gemini/GEMINI.md", ".cursor/mcp.json", ".codeium/windsurf/mcp_config.json"] {

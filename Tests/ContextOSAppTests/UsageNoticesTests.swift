@@ -111,6 +111,29 @@ struct UsageNoticesTests {
         #expect(older.help.contains("PostToolUse"))
     }
 
+    @Test("A connection whose instruction file still holds the old block asks to apply the connection again")
+    func leftoverInstructionBlock() {
+        let claude = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 3,
+                                       toolsWithHook: 1, leftoverInstruction: true)
+        #expect(claude.value == "✓ 켜짐 · 연결을 다시 적용해 주세요" && claude.tone == .warn)
+        #expect(claude.help.contains("CLAUDE.md") && claude.help.contains("지워요") && !claude.help.contains("훅("))
+        let codex = PromptHookFact.of(agent: "Codex", registered: true, configured: true, hintsToday: 0,
+                                      toolsWithHook: 1, leftoverInstruction: true)
+        #expect(codex.value == "✓ 훅 등록됨 · 연결을 다시 적용해 주세요" && codex.tone == .warn)
+        #expect(codex.help.contains("AGENTS.md"))
+        let both = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 0,
+                                     toolsWithHook: 1, missing: ["PostToolUse"], leftoverInstruction: true)
+        #expect(both.help.contains("PostToolUse") && both.help.contains("CLAUDE.md"))
+        // Without a hook the card already asks to apply again; the reason is added.
+        let off = PromptHookFact.of(agent: "Codex", registered: false, configured: true, hintsToday: 0,
+                                    toolsWithHook: 0, leftoverInstruction: true)
+        #expect(off.value == "꺼짐 · 연결을 다시 적용하면 훅이 추가돼요" && off.help.contains("AGENTS.md"))
+        // Not connected: there is no connection to apply again.
+        let never = PromptHookFact.of(agent: "Codex", registered: false, configured: false, hintsToday: 0,
+                                      toolsWithHook: 0, leftoverInstruction: true)
+        #expect(never.value == "꺼짐 · 연결하면 훅이 추가돼요" && never.tone == .plain && !never.help.contains("AGENTS.md"))
+    }
+
     @Test("A hint count shared by two tools' hooks says so")
     func sharedHintCount() {
         let alone = PromptHookFact.of(agent: "Claude Code", registered: true, configured: true, hintsToday: 4, toolsWithHook: 1)
