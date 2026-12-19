@@ -73,7 +73,7 @@ public enum SearchFollowUp {
                 if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    !stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
             } else { return nil }
-            hits = output.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+            hits = output.sourceLines().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
         case "Grep":
             guard let pattern = toolInput["pattern"] as? String,
                   (toolInput["output_mode"] as? String) != "count",
@@ -84,7 +84,7 @@ public enum SearchFollowUp {
             let files = (response["filenames"] as? [String]) ?? []
             output = content.isEmpty ? files.joined(separator: "\n") : content
             hits = content.isEmpty ? files.count
-                : content.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                : content.sourceLines().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
         default:
             return nil
         }
@@ -476,7 +476,7 @@ extension ContextService {
             let language = Language.detect(fromExtension: (site.path as NSString).pathExtension, source: source)
             let parsed = HeuristicParser().parse(source: source, language: language).symbols.filter { $0.name == name }
             guard let symbol = parsed.first(where: { $0.line == site.line }) ?? (parsed.count == 1 ? parsed.first : nil) else { continue }
-            let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+            let lines = source.sourceLines()
             let start = symbol.line, end = min(max(symbol.endLine, symbol.line), lines.count)
             guard start >= 1, start <= end else { continue }
             let wanted = Array(lines[(start - 1)..<min(end, start + SearchFollowUp.bodyLines - 1)])

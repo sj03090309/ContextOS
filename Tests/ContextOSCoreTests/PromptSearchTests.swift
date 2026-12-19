@@ -180,6 +180,51 @@ final class PromptSearchTests: XCTestCase {
         """), longer.text)
     }
 
+    func testLinesAreSplitAtLineFeedsWithTheCarriageReturnLeftOut() {
+        XCTAssertEqual("a\r\nb\r\n".sourceLines().map(String.init), ["a", "b", ""])
+        XCTAssertEqual("a\nb".sourceLines().map(String.init), ["a", "b"])
+        XCTAssertEqual("".sourceLines().map(String.init), [""])
+        XCTAssertEqual("한\r\n글\n".sourceLines().map(String.init), ["한", "글", ""])
+        // A carriage return on its own ends no line.
+        XCTAssertEqual("a\rb\n".sourceLines().map(String.init), ["a\rb", ""])
+        // The split by Character this replaced read a CRLF text as one line …
+        XCTAssertEqual("a\r\nb\r\n".split(separator: "\n", omittingEmptySubsequences: false).count, 1)
+        // … and gave the same lines for a text with line feeds only.
+        let text = "x\n\ny  \n"
+        XCTAssertEqual(text.sourceLines(), text.split(separator: "\n", omittingEmptySubsequences: false))
+    }
+
+    func testAFileSavedWithCRLFEndingsIsReadLineByLine() throws {
+        let root = try write([
+            "src/win.py": "import os\r\n\r\ndef ship_order(order):\r\n    checked = order\r\n    return checked\r\n\r\nsent = ship_order(1)\r\n",
+            "src/caller.py": "from win import ship_order\n\nresult = ship_order(2)\n"
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService()
+        // The name search: the whole file was one hit, its text every line run together.
+        let found = try XCTUnwrap(service.promptSearch(query: "`ship_order` 가 주문을 그대로 돌려줘요", projectRoot: root))
+        XCTAssertEqual(found.text, """
+        [ContextOS] 요청에 나온 이름·문구를 색인된 파일 2개에서 찾은 결과(grep -rnw와 같음):
+        `ship_order` 4곳(파일 2개):
+          src/win.py:3: def ship_order(order):
+          src/caller.py:3: result = ship_order(2)
+          src/win.py:7: sent = ship_order(1)
+
+        """)
+        // The named function's body, taken by the index's line numbers.
+        let body = try XCTUnwrap(service.promptContext(query: "`ship_order()` 가 주문을 그대로 돌려줘요", projectRoot: root))
+        XCTAssertEqual(body.snippet, "\nsrc/win.py L3-5 `ship_order`:\n3: def ship_order(order):\n4:     checked = order\n5:     return checked\n")
+        // The definition after a search, with the search's own output in CRLF too.
+        let search = try XCTUnwrap(SearchFollowUp.search(
+            toolName: "Bash", toolInput: ["command": #"grep -rn "ship_order" src/caller.py"#],
+            toolResponse: ["stdout": "src/caller.py:1:from win import ship_order\r\nsrc/caller.py:3:result = ship_order(2)\r\n",
+                           "stderr": "", "interrupted": false],
+            projectRoot: root))
+        XCTAssertEqual(search.hitLines, 2)
+        let followed = try XCTUnwrap(service.searchFollowUp(search, projectRoot: root))
+        XCTAssertEqual(followed.text, "[ContextOS] 정의: src/win.py:3 `ship_order`\n3: def ship_order(order):\n4:     checked = order\n5:     return checked\n")
+    }
+
     func testOnlyLettersDigitsAndUnderscoreContinueAName() {
         func alone(_ term: String, _ line: String) -> Bool { PromptSearch.standsAlone(term, in: Substring(line)) }
         XCTAssertTrue(alone("estimate", "x = estimate(1)"))

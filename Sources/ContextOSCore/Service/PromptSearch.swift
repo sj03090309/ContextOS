@@ -233,7 +233,7 @@ public enum PromptSearch {
             guard !present.isEmpty else { continue }
             let text = String(decoding: data, as: UTF8.self)
             let document = isDocument(path) ? 1 : 0
-            for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            for (number, line) in text.sourceLines().enumerated() {
                 for index in present where line.contains(terms[index].text) {
                     let whole = !terms[index].isCode || standsAlone(terms[index].text, in: line)
                     if whole { result.counts[index] += 1 } else { result.partialCounts[index] += 1 }
