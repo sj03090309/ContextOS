@@ -200,7 +200,12 @@ struct Hook: ParsableCommand {
         // A notification or a message from another session starts a turn (the
         // mascot above) but asks for no code: do not rank files on its text.
         guard !ContextService.isHostGeneratedPrompt(prompt) else { return }
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL
+        // The agent may stand below the project (`cd backend`, or a session
+        // started there): the project is the nearest indexed folder above,
+        // else this folder itself, which the guard below may index.
+        let project = Self.project(containing: cwd)
+        let root = project?.root ?? URL(fileURLWithPath: cwd).standardizedFileURL
+        let paths = project?.paths ?? .atRoot
         // "기억해: …" typed by the user is saved here, before the length
         // guard, so a note too short to keep still gets its reason.
         let typedNote = Self.rememberTypedNote(prompt, root: root)
@@ -224,7 +229,7 @@ struct Hook: ParsableCommand {
         // No index yet: built in its own process, waited for at most two
         // seconds; past that this prompt goes without file hints.
         let indexReady = Self.indexReady(root: root, prompt: prompt)
-        let files = indexReady ? try? service.promptContext(query: prompt, projectRoot: root, excluding: previous) : nil
+        let files = indexReady ? try? service.promptContext(query: prompt, projectRoot: root, excluding: previous, paths: paths) : nil
         // Only what was shown: a named file left out by the two-file cap is
         // still new on the next prompt.
         if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
@@ -232,7 +237,7 @@ struct Hook: ParsableCommand {
         // the prompt wrote appear. Each literal once per session, kept as a hash.
         let termsURL = Self.stateURL(root: root, sessionID: sessionID, kind: "terms")
         let searchedTerms = Self.loadPreviousPaths(termsURL)
-        let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms) : nil
+        let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms, paths: paths) : nil
         if let search { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
         // The search already lists the files the name gate found; keep only
         // what it adds (the named function's body), or the list when it
@@ -244,11 +249,11 @@ struct Hook: ParsableCommand {
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")
         // A note just saved from this prompt is not handed back as a match.
         let shownNotes = Self.loadPreviousPaths(notesURL).union([typedNote?.savedID].compactMap { $0 })
-        let notes = ProjectMemory.promptHint(prompt: prompt, projectRoot: root, excluding: shownNotes)
+        let notes = ProjectMemory.promptHint(prompt: prompt, projectRoot: root, excluding: shownNotes, paths: paths)
         // How this project runs its tests, once per session, whether or not
         // the prompt named a file.
         let runner = TestRunnerHint.lineOnce(
-            projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"))
+            projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"), paths: paths)
         guard typedNote != nil || search != nil || fileText != nil || notes != nil || runner != nil else { return }
         let text = [typedNote?.text, search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
                     runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
@@ -284,17 +289,18 @@ struct Hook: ParsableCommand {
     static func outlineLargeRead(_ obj: [String: Any]) {
         guard ReadOutline.isEnabled(), obj["tool_name"] as? String == "Read",
               let input = obj["tool_input"] as? [String: Any], let cwd = obj["cwd"] as? String else { return }
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL
-        // Only an already indexed project, whose .contextos ignores itself.
-        guard ContextService.looksLikeProjectRoot(root),
-              FileManager.default.fileExists(atPath: root.appendingPathComponent(".contextos").path),
+        // Only an already indexed project, whose .contextos ignores itself:
+        // the one the agent stands in, at its root or below it.
+        guard let (root, paths) = Self.project(containing: cwd),
               let path = ReadOutline.wholeReadPath(input: input, projectRoot: root) else { return }
         let sessionID = obj["session_id"] as? String
         // Already answered with its outline once: through, before any parsing.
         guard !ReadOutline.isClaimed(path: path, sessionID: sessionID, projectRoot: root) else { return }
         // The message first: a file that passes anyway must not be marked.
-        guard !ReadOutline.hasReadRules(projectRoot: root),
-              let message = ReadOutline.message(path: path, projectRoot: root),
+        // Read rules from the agent's folder up: a settings file between it
+        // and the project root applies to the session too.
+        guard !ReadOutline.hasReadRules(projectRoot: URL(fileURLWithPath: cwd)),
+              let message = ReadOutline.message(path: path, projectRoot: root, paths: paths),
               ReadOutline.claim(path: path, sessionID: sessionID, projectRoot: root) else { return }
         let payload: [String: Any] = ["hookSpecificOutput": [
             "hookEventName": "PreToolUse",
@@ -313,16 +319,17 @@ struct Hook: ParsableCommand {
     /// every other tool call, and in a project not yet indexed.
     static func followUpSearch(_ obj: [String: Any]) {
         guard let cwd = obj["cwd"] as? String else { return }
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL
         // The command first: almost every tool call ends here, opening nothing.
+        // Its relative paths start at the agent's folder; the project that
+        // folder is in comes after, at its root or above it.
         guard let search = SearchFollowUp.search(toolName: obj["tool_name"] as? String,
                                                  toolInput: obj["tool_input"] as? [String: Any],
-                                                 toolResponse: obj["tool_response"], projectRoot: root),
-              ContextService.looksLikeProjectRoot(root),
-              FileManager.default.fileExists(atPath: root.appendingPathComponent(".contextos").path) else { return }
+                                                 toolResponse: obj["tool_response"],
+                                                 projectRoot: URL(fileURLWithPath: cwd).standardizedFileURL),
+              let (root, paths) = Self.project(containing: cwd) else { return }
         let bodiesURL = Self.stateURL(root: root, sessionID: Self.contextKey(obj), kind: "bodies")
         let shown = Self.loadPreviousPaths(bodiesURL)
-        guard let found = ContextService().searchFollowUp(search, projectRoot: root, excluding: shown),
+        guard let found = ContextService().searchFollowUp(search, projectRoot: root, excluding: shown, paths: paths),
               Self.emit(found.text, event: "PostToolUse") else { return }
         Self.savePreviousPaths(bodiesURL, Self.appending(found.keys, to: bodiesURL))
         UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.searchFollowUp, project: root.path),

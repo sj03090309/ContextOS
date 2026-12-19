@@ -98,8 +98,9 @@ public enum ReadOutline {
 
     /// The message that replaces a whole read of `path`, or nil to let it
     /// through: a small, non-code, sensitive or unreadable file, or one whose
-    /// outline would not be much shorter than the file.
-    public static func message(path: String, projectRoot: URL) -> String? {
+    /// outline would not be much shorter than the file. The file is named
+    /// as `paths` says the agent can open it.
+    public static func message(path: String, projectRoot: URL, paths: AgentPaths = .atRoot) -> String? {
         guard !SensitiveFilePolicy.isSensitivePath(path),
               let access = try? ProjectFileAccess(root: projectRoot),
               let data = try? access.read(path, maximumBytes: 2_000_000),
@@ -114,7 +115,7 @@ public enum ReadOutline {
         var lines = symbols.prefix(maxEntries).map { "L\($0.line)-\($0.endLine) \($0.name)" }
         if symbols.count > maxEntries { lines.append("… 외 \(symbols.count - maxEntries)개") }
         let text = """
-            [ContextOS] 파일 내용은 아직 전달되지 않았습니다. \(path)는 \(lineCount)줄(약 \(source.count)자)이라 선언 목차를 먼저 드립니다.
+            [ContextOS] 파일 내용은 아직 전달되지 않았습니다. \(paths.shown(path))는 \(lineCount)줄(약 \(source.count)자)이라 선언 목차를 먼저 드립니다.
             필요한 구간은 Read에 offset·limit를 넣어 읽으세요. 전체가 필요하면 같은 Read를 한 번 더 호출하면 그대로 읽힙니다.
             \(lines.joined(separator: "\n"))
             """

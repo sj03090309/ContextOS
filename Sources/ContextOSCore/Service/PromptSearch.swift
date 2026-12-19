@@ -205,8 +205,10 @@ public enum PromptSearch {
     /// text), the remaining lines grouped by file, imports and documents
     /// counted only. A name found nowhere is said to be absent — the search
     /// the agent would otherwise run to learn it is new. `definitions` holds
-    /// `path:line` keys where the index defines a term.
-    static func text(terms: [Term], result: Result, definitions: Set<String>) -> (text: String, paths: Set<String>)? {
+    /// `path:line` keys where the index defines a term. Listed paths are
+    /// written as `agent` can open them; the returned set stays project-relative.
+    static func text(terms: [Term], result: Result, definitions: Set<String>,
+                     paths agent: AgentPaths = .atRoot) -> (text: String, paths: Set<String>)? {
         var out: [String] = [], paths = Set<String>()
         var cut = false
         for (index, term) in terms.enumerated() {
@@ -236,7 +238,7 @@ public enum PromptSearch {
             out.append("\(label) \(count)곳\(where_):")
             for hit in listed {
                 let line = SecretMasker.masked(String(hit.text.trimmingCharacters(in: .whitespaces).prefix(lineCharacters)))
-                out.append("  \(hit.path):\(hit.line): \(line)")
+                out.append("  \(agent.shown(hit.path)):\(hit.line): \(line)")
                 paths.insert(hit.path)
             }
             var grouped: [(path: String, lines: [Int])] = []
@@ -249,7 +251,7 @@ public enum PromptSearch {
             }
             for group in grouped.prefix(maxGroupedFiles) {
                 let lines = group.lines.prefix(6).map { "L\($0)" }.joined(separator: " ")
-                out.append("  \(group.path): \(lines)\(group.lines.count > 6 ? " …" : "")")
+                out.append("  \(agent.shown(group.path)): \(lines)\(group.lines.count > 6 ? " …" : "")")
                 paths.insert(group.path)
             }
             var rest: [String] = []
@@ -277,7 +279,7 @@ extension ContextService {
     /// `PromptSearch` over this project's index; nil when the prompt wrote no
     /// searchable literal or nothing worth saying was found. `excluding`
     /// holds the `PromptSearch.key`s of terms already searched this session.
-    public func promptSearch(query: String, projectRoot: URL, excluding: Set<String> = [])
+    public func promptSearch(query: String, projectRoot: URL, excluding: Set<String> = [], paths agent: AgentPaths = .atRoot)
         throws -> (terms: [String], keys: [String], paths: Set<String>, text: String)? {
         // No literal at all: answer before the index is checked.
         guard !PromptSearch.terms(in: query).isEmpty else { return nil }
@@ -294,7 +296,7 @@ extension ContextService {
         for term in terms where term.isCode {
             for (path, list) in symbols { for symbol in list where symbol.name == term.text { definitions.insert("\(path):\(symbol.line)") } }
         }
-        guard let made = PromptSearch.text(terms: terms, result: result, definitions: definitions) else { return nil }
+        guard let made = PromptSearch.text(terms: terms, result: result, definitions: definitions, paths: agent) else { return nil }
         return (terms.map(\.text), terms.map { PromptSearch.key($0.text) }, made.paths, made.text)
     }
 }

@@ -312,15 +312,20 @@ public enum ProjectMemory {
 
     /// Up to `limit` notes for an editor prompt, skipping `excluding` (shown
     /// earlier this session). Strict, as it runs on every prompt: a note needs
-    /// two matched terms or a file the prompt names.
+    /// two matched terms or a file the prompt names. A note's files are
+    /// written as `paths` says the agent can open them.
     public static func promptHint(prompt: String, projectRoot: URL, excluding: Set<String>,
-                                  limit: Int = 2) -> (ids: [String], text: String)? {
+                                  limit: Int = 2, paths: AgentPaths = .atRoot) -> (ids: [String], text: String)? {
         guard let notes = try? loadDeliverable(projectRoot).notes, !notes.isEmpty else { return nil }
         let picked = MemoryNotes.rank(notes, query: prompt)
             .filter { ($0.matchedTerms >= 2 || $0.fileMatch) && !excluding.contains($0.note.id) }
             .prefix(limit).map(\.note)
         guard !picked.isEmpty else { return nil }
-        let lines = [MemoryNotes.preface + " 전체는 recall."] + picked.map { MemoryNotes.line($0, limit: passiveTextLimit) }
+        let lines = [MemoryNotes.preface + " 전체는 recall."] + picked.map { note in
+            var shown = note
+            shown.files = note.files.map(paths.shown)
+            return MemoryNotes.line(shown, limit: passiveTextLimit)
+        }
         return (picked.map(\.id), lines.joined(separator: "\n") + "\n")
     }
 

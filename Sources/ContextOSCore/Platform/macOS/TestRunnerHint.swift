@@ -32,30 +32,43 @@ public enum TestRunnerHint {
     /// pytest of its own, when more than one folder has, or when a rule file
     /// (`ruleFiles`, and the folder's `folderRuleFiles`) already says how to
     /// run tests (`ruleWords`).
-    public static func line(projectRoot: URL) -> String? {
+    ///
+    /// The command is written for where the agent stands (`paths`): in the
+    /// environment's folder it needs no `cd`, and from a folder the
+    /// environment is not under it enters that folder by its absolute path.
+    /// The rule files of the agent's folder, and of those between it and the
+    /// root, count as well: the agent has read them.
+    public static func line(projectRoot: URL, paths: AgentPaths = .atRoot) -> String? {
         guard let access = try? ProjectFileAccess(root: projectRoot), let ruleWords else { return nil }
-        let command: String, ruleNames: [String]
-        if let environment = environments.first(where: { hasPytest(in: $0, root: access.root) }) {
-            command = "\(environment)/bin/python -m pytest -q"
-            ruleNames = ruleFiles
+        // The folder that holds the environment; empty for the root.
+        let folder: String, environment: String
+        if let found = environments.first(where: { hasPytest(in: $0, root: access.root) }) {
+            folder = ""
+            environment = found
         } else if let found = folderEnvironment(root: access.root) {
-            command = "cd \(found.folder) && \(found.environment)/bin/python -m pytest -q"
-            ruleNames = ruleFiles + folderRuleFiles.map { found.folder + "/" + $0 }
+            folder = found.folder
+            environment = found.environment
         } else { return nil }
+        var ruleNames = ruleFiles
+        for holder in [folder] + paths.foldersBelowRoot where !holder.isEmpty {
+            for name in folderRuleFiles.map({ holder + "/" + $0 }) where !ruleNames.contains(name) { ruleNames.append(name) }
+        }
         for name in ruleNames {
             guard let data = try? access.read(name, maximumBytes: 512_000),
                   let rules = String(data: data, encoding: .utf8) else { continue }
             if ruleWords.firstMatch(in: rules, range: NSRange(rules.startIndex..., in: rules)) != nil { return nil }
         }
-        return "테스트 실행: " + command
+        let enter = paths.entering(folder)
+        if let enter, !isPlain(enter) { return nil }
+        return "테스트 실행: " + (enter.map { "cd \($0) && " } ?? "") + "\(environment)/bin/python -m pytest -q"
     }
 
     /// `line`, the first time it is asked for `marker` (a file directly inside
     /// an existing `.contextos`, one per session) and nil afterwards. Runs
     /// inside a hook: any failure answers nil and creates no folder.
-    public static func lineOnce(projectRoot: URL, marker: URL) -> String? {
+    public static func lineOnce(projectRoot: URL, marker: URL, paths: AgentPaths = .atRoot) -> String? {
         var info = stat()
-        guard lstat(marker.path, &info) != 0, let line = line(projectRoot: projectRoot) else { return nil }
+        guard lstat(marker.path, &info) != 0, let line = line(projectRoot: projectRoot, paths: paths) else { return nil }
         let directory = Darwin.open(marker.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { return nil }
         defer { Darwin.close(directory) }
@@ -106,5 +119,14 @@ public enum TestRunnerHint {
             scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "._-".unicodeScalars.contains(scalar))
         }) else { return nil }
         return found
+    }
+
+    /// A path that needs no quoting in a shell command: the same plain
+    /// characters as a folder name above, with `/` between them. An absolute
+    /// path with a space or a non-ASCII letter in it is not written.
+    private static func isPlain(_ path: String) -> Bool {
+        !path.hasPrefix("-") && path.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "._-/".unicodeScalars.contains(scalar))
+        }
     }
 }

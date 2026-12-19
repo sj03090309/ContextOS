@@ -173,11 +173,15 @@ public struct ContextService: Sendable {
     /// a plain word (`test`, `optimize`) never counts, nor does a partial
     /// match (`~name`), a translated term, an import link or Git recency.
     /// Nor does the project's own name said in passing ("ContextOS가 느려요").
+    ///
+    /// The text writes paths as `paths` says the agent can open them; the
+    /// returned paths stay project-relative.
     public func promptContext(
         query: String,
         projectRoot: URL,
         maxFiles: Int = 2,
-        excluding: Set<String> = []
+        excluding: Set<String> = [],
+        paths: AgentPaths = .atRoot
     ) throws -> (shownPaths: [String], sentPaths: [String], text: String, snippet: String?, snippetName: String?)? {
         let (names, marked, written) = Self.promptNames(query)
         let writtenKeys = Set(written.map { $0.lowercased() })
@@ -271,10 +275,10 @@ public struct ContextService: Sendable {
                 return writtenKeys.contains(name) && !TextTokens.stopwords.contains(name) && !gate.contains(symbol)
             }
             let lines = (gate + extra).prefix(3).map { "L\($0.line) \($0.name)" }.joined(separator: ", ")
-            out += "- \(file.path)\(lines.isEmpty ? "" : "  " + lines)\n"
+            out += "- \(paths.shown(file.path))\(lines.isEmpty ? "" : "  " + lines)\n"
         }
         let snippet = shown.first.flatMap {
-            Self.namedSnippet($0, query: query, symbols: symbolsByPath[$0.path] ?? [], projectRoot: projectRoot)
+            Self.namedSnippet($0, query: query, symbols: symbolsByPath[$0.path] ?? [], projectRoot: projectRoot, paths: paths)
         }
         out += snippet?.text ?? ""
         return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out, snippet?.text, snippet?.name)
@@ -357,7 +361,8 @@ public struct ContextService: Sendable {
     /// snake_case, camelCase) — an English word in a Korean sentence is not
     /// enough — never for a sensitive path; secrets are masked as in read_optimized.
     /// Among several such functions the shortest block wins.
-    static func namedSnippet(_ file: ScoredFile, query: String, symbols: [Symbol], projectRoot: URL) -> (text: String, name: String)? {
+    static func namedSnippet(_ file: ScoredFile, query: String, symbols: [Symbol], projectRoot: URL,
+                             paths: AgentPaths = .atRoot) -> (text: String, name: String)? {
         guard file.reasons.first.map({ $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }) == true,
               !SensitiveFilePolicy.isSensitivePath(file.path),
               Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers) else { return nil }
@@ -388,7 +393,7 @@ public struct ContextService: Sendable {
         guard shownEnd >= start else { return nil }
         let masked = SecretMasker.mask(body)
         let more = shownEnd < end ? " (\(end - start + 1)줄 중 \(shownEnd - start + 1)줄)" : ""
-        return ("\n\(file.path) L\(start)-\(end) `\(name)`\(more):\n" + masked.text, name)
+        return ("\n\(paths.shown(file.path)) L\(start)-\(end) `\(name)`\(more):\n" + masked.text, name)
     }
 
     /// The selection plus a ready-to-send bundle of the included files' contents.

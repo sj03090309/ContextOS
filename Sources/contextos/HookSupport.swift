@@ -28,6 +28,19 @@ struct IndexBuild: ParsableCommand {
 
 #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
 extension Hook {
+    /// The indexed project a hook event's `cwd` is in, and how that project's
+    /// paths are written for an agent standing in `cwd`. The hooks used `cwd`
+    /// as the project, so after `cd backend`, or in a session started in a
+    /// subfolder, the prompt hints, the outline and the search follow-up
+    /// said nothing. Found as the session's model record finds it
+    /// (`SessionModel.projectRoot`: never the home folder or `/`), and not
+    /// through another checkout's `.git`.
+    static func project(containing cwd: String) -> (root: URL, paths: AgentPaths)? {
+        let folder = URL(fileURLWithPath: cwd).standardizedFileURL
+        guard let root = SessionModel.projectRoot(containing: folder, stoppingAtRepository: true) else { return nil }
+        return (root, AgentPaths(projectRoot: root, workingDirectory: folder))
+    }
+
     /// Whether this prompt's file hints and search may query the index now.
     /// With no index yet, a build starts in its own process and is waited
     /// for at most `IndexWarmup.waitSeconds`, and only when the prompt names

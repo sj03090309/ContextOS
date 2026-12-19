@@ -273,6 +273,80 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert '검색 뒤 정의 안내(search_followup): 4회' in usage, usage
     print(f'note: a PostToolUse hook that followed a search took {took_follow * 1000:.0f} ms')
 
+    # (k) An agent standing below the project root (after `cd backend`, or in
+    # a session started there): the project is the nearest indexed folder
+    # above, paths are written from where the agent stands (absolute outside
+    # that folder), and the session's state stays in the project root.
+    mono = base / 'mono'
+    (mono / 'backend/app').mkdir(parents=True)
+    (mono / 'frontend/src').mkdir(parents=True)
+    (mono / 'package.json').write_text('{"name": "mono"}\n')
+    (mono / 'backend/pyproject.toml').write_text('[project]\nname = "backend"\n')   # a marker of its own
+    orders = ('def build_order(items, discount):\n    total = sum(items)\n    if discount:\n        total = total - discount\n'
+              '    return total\n\n\ndef ship_order(order):\n    return order\n')
+    (mono / 'backend/app/orders.py').write_text(orders)
+    (mono / 'backend/app/api.py').write_text('from app.orders import build_order\n\n\ndef create(items):\n    return build_order(items, 0)\n')
+    (mono / 'frontend/src/cart.ts').write_text('export function cartTotal(items: number[]): number {\n  return items.length;\n}\n')
+    (mono / 'backend/.venv/bin').mkdir(parents=True)
+    (mono / 'backend/.venv/bin/pytest').write_text('#!/bin/sh\n')
+    (mono / 'backend/.venv/bin/python').symlink_to('/nonexistent/python3')
+    prompt(mono, 'k0', 'orders.py 를 봐줘')
+    built(mono)
+    inner, beside = mono / 'backend', mono / 'frontend'
+
+    def absolute(text, tail):
+        """The absolute path in `text` that ends with `tail`; it must name the file in `mono`."""
+        found = [word.split(':')[0] for word in text.split() if word.startswith('/')]
+        found = [path for path in found if path.endswith('/' + tail)]
+        assert found and all(os.path.samefile(path, mono / tail) for path in found), (text, tail)
+        return found[0]
+
+    named = context(prompt(inner, 'k1', '`build_order` 가 할인을 두 번 빼요'))
+    assert '`build_order` 3곳(파일 2개):\n  app/orders.py:1: def build_order(items, discount):\n  app/api.py:5: return build_order' in named, named
+    assert 'backend/' not in named, named
+    assert named.endswith('\n' + PYTEST + '\n'), named            # in the environment's folder: no `cd`
+    assert not (inner / '.contextos').exists()                    # from the project's index, not one made for the subfolder
+    assert context(prompt(inner / 'app', 'k2', '`ship_order()` 가 주문을 그대로 돌려줘요')).startswith(
+        HEADER + '- orders.py  L8 ship_order\n\norders.py L8-9 `ship_order`:\n8: def ship_order(order):\n'), 'k2'
+    elsewhere = context(prompt(beside, 'k3', 'orders.py 를 봐줘'))
+    far = absolute(elsewhere, 'backend/app/orders.py')
+    enter = absolute(elsewhere, 'backend')
+    assert elsewhere == HEADER + f'- {far}\n\n테스트 실행: cd {enter} && .venv/bin/python -m pytest -q\n', elsewhere
+    # A search run in the subfolder: the definition, named from there.
+    assert followed(post(inner, 'k4', 'grep -rn "build_order" app/api.py')).startswith(
+        '[ContextOS] 정의: app/orders.py:1 `build_order`\n1: def build_order(items, discount):\n'), 'k4'
+    assert post(inner, 'k4', 'grep -rn "build_order" app/api.py') == b''
+    nowhere = followed(post(beside, 'k5', 'grep -rn "ship_order" src'))
+    assert nowhere.endswith(f"  {absolute(nowhere, 'backend/app/orders.py')}:8 function `ship_order`\n"), nowhere
+    # The outline of a large file read from the subfolder.
+    (inner / 'app/big.py').write_text(big.read_text())
+    flag.write_bytes(b'')
+    if not managed_read_rules():
+        reason = json.loads(hook('PreToolUse', inner, 'k6', tool_name='Read',
+                                 tool_input=dict(file_path=str(inner / 'app/big.py'))))['hookSpecificOutput']['permissionDecisionReason']
+        assert '전달되지 않았습니다. app/big.py는 ' in reason and 'step_79' in reason, reason
+        assert len(list((mono / '.contextos').glob('.outline-*'))) == 1
+    flag.unlink()
+    # One project, one state folder: nothing was indexed or kept in the subfolders.
+    assert not (inner / '.contextos').exists() and not (beside / '.contextos').exists()
+    kept = {path.name for path in (mono / '.contextos').glob('.hook-k*')}
+    assert {'.hook-k1.terms.json', '.hook-k1.runner.json', '.hook-k2.json', '.hook-k2.bodies.json', '.hook-k3.json',
+            '.hook-k3.runner.json', '.hook-k4.bodies.json', '.hook-k5.bodies.json'} <= kept, kept
+    # Another checkout inside the project (a worktree, as Claude Code makes
+    # them) is not the project around it: nothing from the outer index, and
+    # its first prompt indexes the checkout itself.
+    tree = mono / '.claude/worktrees/feature'
+    (tree / 'backend/app').mkdir(parents=True)
+    (tree / '.git').write_text('gitdir: /nonexistent/.git/worktrees/feature\n')
+    (tree / 'backend/app/orders.py').write_text('# moved\n\n' + orders)
+    assert post(tree, 'k7', 'grep -rn "build_order" backend') == b''
+    assert post(tree / 'backend', 'k7', 'grep -rn "build_order" app') == b''
+    assert not (tree / '.contextos').exists()
+    own = context(prompt(tree, 'k8', '`build_order` 가 할인을 두 번 빼요'))
+    assert '  backend/app/orders.py:3: def build_order(items, discount):\n' in own and 'api.py' not in own, own
+    assert (tree / '.contextos/index.sqlite').is_file()
+    assert followed(post(tree / 'backend', 'k9', 'grep -rn "ship_order" app')).startswith('[ContextOS] 정의: app/orders.py:10 `ship_order`\n'), 'k9'
+
     # (i) No index yet in a larger project: the first prompt does not build it
     # inside the hook. It is built in a separate process, which the hook waits
     # for only briefly, and the next prompt uses it.

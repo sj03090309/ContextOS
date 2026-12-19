@@ -232,6 +232,44 @@ final class SessionModelTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.path), [])
     }
 
+    func testAnotherCheckoutInsideAnIndexedProjectIsNotThatProject() throws {
+        // What the hooks that answer with paths and code ask: the index above a
+        // worktree, a submodule or a clone lists the outer checkout's files.
+        let home = root.appendingPathComponent("no-such-home")
+        func project(_ folder: URL) -> String? {
+            SessionModel.projectRoot(containing: folder, home: home, stoppingAtRepository: true)?.path
+        }
+        let outer = try makeProject(under: root.appendingPathComponent("outer"))
+        XCTAssertEqual(project(outer), outer.standardizedFileURL.path)
+        XCTAssertEqual(project(outer.appendingPathComponent("backend/app/api")), outer.standardizedFileURL.path)
+
+        // A linked worktree (`.git` is a file), as Claude Code makes them.
+        let worktree = outer.appendingPathComponent(".claude/worktrees/feature")
+        try FileManager.default.createDirectory(at: worktree.appendingPathComponent("backend/app"), withIntermediateDirectories: true)
+        try "gitdir: /nowhere/.git/worktrees/feature\n".write(to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        XCTAssertNil(project(worktree))
+        XCTAssertNil(project(worktree.appendingPathComponent("backend/app")))
+        // A clone (`.git` is a folder).
+        let clone = outer.appendingPathComponent("vendor/library")
+        try FileManager.default.createDirectory(at: clone.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: clone.appendingPathComponent("src"), withIntermediateDirectories: true)
+        XCTAssertNil(project(clone.appendingPathComponent("src")))
+        // A plain folder beside them still belongs to the outer project.
+        XCTAssertEqual(project(outer.appendingPathComponent("vendor")), outer.standardizedFileURL.path)
+
+        // Indexed itself, the inner checkout is its own project, from below too.
+        try FileManager.default.createDirectory(at: worktree.appendingPathComponent(".contextos"), withIntermediateDirectories: true)
+        XCTAssertEqual(project(worktree), worktree.standardizedFileURL.path)
+        XCTAssertEqual(project(worktree.appendingPathComponent("backend/app")), worktree.standardizedFileURL.path)
+        // A repository root that is indexed is found before its `.git` is looked at.
+        try FileManager.default.createDirectory(at: outer.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        XCTAssertEqual(project(outer.appendingPathComponent("backend")), outer.standardizedFileURL.path)
+
+        // The model record keeps its own rule: the nearest indexed folder.
+        XCTAssertEqual(SessionModel.projectRoot(containing: clone.appendingPathComponent("src"), home: home)?.path,
+                       outer.standardizedFileURL.path)
+    }
+
     func testSubagentEventsAreNotRecorded() throws {
         let project = try makeProject(under: root)
         let home = root.appendingPathComponent("no-such-home")

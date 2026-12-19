@@ -94,8 +94,16 @@ public struct SessionModel: Equatable, Sendable {
     /// report that folder as `cwd`, not the project. Never the home folder
     /// or `/`, at most `maximumAncestors` folders up; a linked `.contextos`
     /// does not count and no link is resolved on the way.
+    ///
+    /// With `stoppingAtRepository` the search also ends, with no project, at
+    /// a folder that has `.git` and no index of its own: a worktree, a
+    /// submodule or a clone inside an indexed folder (Claude Code makes its
+    /// worktrees in `.claude/worktrees/`) is another checkout, and the index
+    /// above it lists the outer checkout's files, not this one's. The hooks
+    /// that answer with paths and code ask this way.
     public static func projectRoot(containing directory: URL,
-                                   home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+                                   home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                   stoppingAtRepository: Bool = false) -> URL? {
         let homePath = home.standardizedFileURL.path
         var folder = directory.standardizedFileURL
         for _ in 0...maximumAncestors {
@@ -103,6 +111,7 @@ public struct SessionModel: Equatable, Sendable {
             guard path != "/", path != homePath else { return nil }
             var info = stat()
             if lstat(path + "/.contextos", &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR { return folder }
+            if stoppingAtRepository, lstat(path + "/.git", &info) == 0 { return nil }
             folder = folder.deletingLastPathComponent()
         }
         return nil

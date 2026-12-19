@@ -418,8 +418,10 @@ extension ContextService {
     /// found nothing, where the index defines those names. Nil when the
     /// project has no index yet — none is built here — or nothing new is
     /// worth saying. `excluding` holds `SearchFollowUp` keys already shown
-    /// this session; the returned keys are the ones this text adds.
+    /// this session; the returned keys are the ones this text adds. Paths
+    /// are written as `paths` says the agent can open them.
     public func searchFollowUp(_ search: SearchFollowUp.Search, projectRoot: URL, excluding: Set<String> = [],
+                               paths: AgentPaths = .atRoot,
                                now: () -> Date = Date.init) -> (keys: [String], text: String)? {
         let deadline = now().addingTimeInterval(SearchFollowUp.timeLimit)
         var info = stat()
@@ -436,7 +438,7 @@ extension ContextService {
                 let found = sites.filter { $0.name == name }
                 guard !found.isEmpty, lines.count < SearchFollowUp.maxLocationLines else { continue }
                 for site in found.prefix(SearchFollowUp.maxLocationLines - lines.count) {
-                    lines.append("  \(site.path):\(site.line) \(site.kind.rawValue) `\(name)`")
+                    lines.append("  \(paths.shown(site.path)):\(site.line) \(site.kind.rawValue) `\(name)`")
                 }
                 keys.append(SearchFollowUp.locationKey(name))
             }
@@ -470,7 +472,7 @@ extension ContextService {
             let meaningful = readable.count > 1 ? Array(readable.dropFirst()) : readable
             let shown = meaningful.filter { search.output.contains($0) }.count
             if !meaningful.isEmpty, shown * 2 >= meaningful.count { continue }
-            let header = "[ContextOS] 정의: \(site.path):\(start) `\(name)`\n"
+            let header = "[ContextOS] 정의: \(paths.shown(site.path)):\(start) `\(name)`\n"
             var block = header, last = start - 1
             for (offset, line) in wanted.enumerated() {
                 let text = "\(start + offset): \(line)\n"
