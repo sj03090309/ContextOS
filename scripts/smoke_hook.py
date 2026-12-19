@@ -84,6 +84,14 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     # (b) An ordinary sentence prints nothing at all.
     for text in ('로그인이 왜 느린지 알려줘', '결제 금액 계산을 다시 확인해줘'):
         assert prompt(project, 's1', text) == b'', text
+    # (b2) What a host put in front of the prompt (the desktop app's artifact view,
+    # a moved Codex conversation's header) is not read for names; what follows is.
+    artifact = ('<artifact-view-context artifact="00000000-0000-0000-0000-000000000000">\n'
+                '{"context":{"files":["src/login.py","src/a_step.py"]}}\n</artifact-view-context>\n\n')
+    assert prompt(project, 'w1', artifact + '이 화면 색을 바꿔줘') == b''
+    moved = '[Codex에서 옮겨온 대화 · 원래 제목: login.py 정리 · 시작일 2026-11-25 · 도구 실행 기록은 빠지고 대화 글만 담김]\n\n'
+    assert prompt(project, 'w1', moved + '이 화면 색을 바꿔줘') == b''
+    assert context(prompt(project, 'w1', artifact + 'login.py 에서 check 가 항상 True 를 돌려줘요')) == HEADER + '- src/login.py  L4 check\n'
     # A file name with a particle between two references once ended the process.
     prompt(project, 's1', 'src/main.c++을src/main.cpp로 바꿔줘')
 
@@ -429,6 +437,6 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 
-print('Hook smoke passed: named hint, silent prompt, third file next, code name search once, model record, outline on/off, '
+print('Hook smoke passed: named hint, silent prompt, host wrappers not read for names, third file next, code name search once, model record, outline on/off, '
       'stale state cleanup, test command once, typed memory note, definition after a search, first index built apart; '
       'temporary home and projects only.')

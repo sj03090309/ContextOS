@@ -66,6 +66,43 @@ public struct ContextService: Sendable {
         return hostPromptPrefixes.contains { text.hasPrefix($0) }
     }
 
+    /// The prompt without what a host put in front of the person's words,
+    /// which the hook then reads names from:
+    /// - `<artifact-view-context artifact="…">` … `</artifact-view-context>`:
+    ///   the Claude desktop app's description (JSON) of the artifact on screen;
+    /// - `<create-pr-command>` … `</create-pr-command>`: its "create PR"
+    ///   button's instructions, with nothing typed after them;
+    /// - the one-line header of a conversation moved over from Codex,
+    ///   `[Codex에서 옮겨온 대화 · 원래 제목: … · 시작일 … · …]`.
+    /// The text after them is still the user's and still counts. In a replay
+    /// of the hints the hook gave on this Mac (2026-12-19), 9 of the 35 that
+    /// listed files or search hits had one of these in front (6 artifact
+    /// views, 2 moved conversations, 1 PR command), and names inside them
+    /// (an artifact's file list, a conversation's title) could set one off.
+    /// A wrapper with no end leaves nothing: where the person's words begin
+    /// is unknown.
+    public static func userText(of prompt: String) -> String {
+        var rest = Substring(prompt)
+        while true {
+            let text = rest.drop { $0 == " " || $0 == "\t" || $0.isNewline }
+            if let tag = hostWrapperTags.first(where: { tag in
+                guard text.hasPrefix("<" + tag), let next = text.dropFirst(tag.count + 1).first else { return false }
+                return next == ">" || next == " " || next.isNewline
+            }) {
+                guard let end = text.range(of: "</" + tag + ">") else { return "" }
+                rest = text[end.upperBound...]
+            } else if text.hasPrefix(codexImportHeader) {
+                let line = text.prefix { !$0.isNewline }
+                guard line.hasSuffix("]") else { break }
+                rest = text[line.endIndex...]
+            } else { break }
+        }
+        return rest.startIndex == prompt.startIndex ? prompt : String(rest)
+    }
+
+    private static let hostWrapperTags = ["artifact-view-context", "create-pr-command"]
+    private static let codexImportHeader = "[Codex에서 옮겨온 대화 · "
+
     private static let hostPromptPrefixes = [
         "<task-notification", "<agent-message", "<cross-session-message", "<system-reminder",
         "<ci-monitor-event", "<side-sessions-event", "<local-command-", "<bash-", "<heartbeat",

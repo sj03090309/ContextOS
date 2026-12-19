@@ -344,6 +344,34 @@ final class PromptContextTests: XCTestCase {
             XCTAssertFalse(ContextService.isHostGeneratedPrompt(prompt), prompt)
         }
     }
+
+    /// Shapes seen on this Mac (2026-12), with made-up content.
+    func testHostWrappersInFrontAreDroppedAndTheTypedTextKept() {
+        let artifact = "<artifact-view-context artifact=\"00000000-0000-0000-0000-000000000000\">\n"
+            + "{\"context\":{\"files\":[\"src/login.py\"]}}\n(the artifact is open)\n</artifact-view-context>\n\n"
+        let moved = "[Codex에서 옮겨온 대화 · 원래 제목: login.py 정리 · 시작일 2026-11-25 · 도구 실행 기록은 빠지고 대화 글만 담김]"
+        let pr = "<create-pr-command>\n## Steps\n1. push `src/login.py`\n</create-pr-command>"
+        let cases: [(String, String)] = [
+            (artifact + "색을 바꿔줘", "색을 바꿔줘"),
+            ("\n " + artifact + artifact + "두 번째", "두 번째"),
+            (moved + "\n\nQ: 이전 대화", "Q: 이전 대화"),
+            (moved + "\r\n질문", "질문"),
+            // Decomposed Hangul in the header is the same header.
+            (moved.decomposedStringWithCanonicalMapping + "\n본문", "본문"),
+            (pr, ""),
+            // No end: where the typed text starts is unknown, so nothing is read.
+            ("<artifact-view-context artifact=\"x\">\n{\"files\":[\"src/login.py\"]}", ""),
+            (artifact + moved + "\n남은 글", "남은 글")
+        ]
+        for (prompt, expected) in cases {
+            XCTAssertEqual(ContextService.userText(of: prompt).trimmingCharacters(in: .whitespacesAndNewlines), expected, prompt)
+        }
+        // Typed text is returned untouched, wrapper-like words and all.
+        for typed in ["login.py 고쳐줘", "fix <artifact-view-context> parsing", "<artifact-view-contextual> 태그",
+                      "[Codex에서 옮겨온 대화 · 제목만 있고 닫히지 않음\n다음 줄]", "<pasted_content lines=\"3\">\nlog\n", "  앞 공백 그대로"] {
+            XCTAssertEqual(ContextService.userText(of: typed), typed)
+        }
+    }
 }
 
 final class PromptHookInstallTests: XCTestCase {

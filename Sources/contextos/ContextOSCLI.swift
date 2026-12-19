@@ -195,11 +195,14 @@ struct Hook: ParsableCommand {
         // prompt, before the injection guards below.
         Self.post(UsageStore.turnStartNotification)
 
-        let prompt = (obj["prompt"] as? String) ?? ""
+        let typed = (obj["prompt"] as? String) ?? ""
         let cwd = (obj["cwd"] as? String) ?? FileManager.default.currentDirectoryPath
         // A notification or a message from another session starts a turn (the
         // mascot above) but asks for no code: do not rank files on its text.
-        guard !ContextService.isHostGeneratedPrompt(prompt) else { return }
+        guard !ContextService.isHostGeneratedPrompt(typed) else { return }
+        // What a host put in front (an artifact on screen, a moved
+        // conversation's header) is not read for names; the rest is.
+        let prompt = ContextService.userText(of: typed)
         // A very long conversation is said to the user (never the model) on
         // any typed prompt, in any folder: before the project guards below.
         let notice = LongSessionNotice.lineOnce(hookInput: obj)
