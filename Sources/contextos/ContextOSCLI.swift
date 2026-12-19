@@ -200,6 +200,9 @@ struct Hook: ParsableCommand {
         // A notification or a message from another session starts a turn (the
         // mascot above) but asks for no code: do not rank files on its text.
         guard !ContextService.isHostGeneratedPrompt(prompt) else { return }
+        // A very long conversation is said to the user (never the model) on
+        // any typed prompt, in any folder: before the project guards below.
+        let notice = LongSessionNotice.lineOnce(hookInput: obj)
         // The agent may stand below the project (`cd backend`, or a session
         // started there): the project is the nearest indexed folder above,
         // else this folder itself, which the guard below may index.
@@ -215,7 +218,8 @@ struct Hook: ParsableCommand {
         // agent happens to run in (this fires on *every* prompt).
         guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6,
               ContextService.looksLikeProjectRoot(root) else {
-            if let typedNote, Self.emit(typedNote.text) { Self.recordTypedNote(root: root) }
+            if let typedNote, Self.emit(typedNote.text, notice: notice) { Self.recordTypedNote(root: root) }
+            else { Self.emit(notice: notice) }
             return
         }
 
@@ -254,11 +258,14 @@ struct Hook: ParsableCommand {
         // the prompt named a file.
         let runner = TestRunnerHint.lineOnce(
             projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"), paths: paths)
-        guard typedNote != nil || search != nil || fileText != nil || notes != nil || runner != nil else { return }
+        guard typedNote != nil || search != nil || fileText != nil || notes != nil || runner != nil else {
+            Self.emit(notice: notice)
+            return
+        }
         let text = [typedNote?.text, search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
                     runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
-        if Self.emit(text) {
+        if Self.emit(text, notice: notice) {
             if typedNote != nil { Self.recordTypedNote(root: root) }
             // The named function's body went out: a search for it later in
             // the session is not followed by the same body again.

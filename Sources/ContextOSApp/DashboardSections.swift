@@ -1170,6 +1170,30 @@ struct LargeReadToggle: View {
     }
 }
 
+/// The long-conversation notice switch, on until the user turns it off.
+struct LongSessionNoticeToggle: View {
+    var compact = false
+    @State private var enabled = LongSessionNotice.isEnabled()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("대화가 길어지면 알림 (Claude Code)", isOn: Binding(get: { enabled }, set: { on in
+                try? LongSessionNotice.setEnabled(on)
+                enabled = LongSessionNotice.isEnabled()
+            }))
+            .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+            Text("한 대화가 20만 토큰을 넘으면 Claude Code 화면에 한 줄로 알려 줘요(이후 20만마다 한 번). AI에게는 전달되지 않아 토큰이 들지 않아요.")
+                .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // The menu-bar panel and the window each keep their own copy.
+        .onAppear { enabled = LongSessionNotice.isEnabled() }
+    }
+}
+
 /// A quiet sentence where a list would be.
 func emptyState(_ text: String) -> some View {
     Text(text)

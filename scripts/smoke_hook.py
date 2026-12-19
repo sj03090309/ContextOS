@@ -373,6 +373,37 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     built(plain)   # the build it started, before the folder is removed
     print(f'note: first prompt in a 3,000-file project without an index took {took:.2f}s')
 
+    # (l) A conversation whose last request sent 200K tokens or more gets one
+    # line for the user: `systemMessage`, which Claude Code shows and does not
+    # send to the model. Once per 200K step, on any typed prompt, outside a
+    # project too; never on an automatic notification.
+    transcript = base / 'long.jsonl'
+
+    def spent(tokens):
+        transcript.write_text(json.dumps({'type': 'assistant', 'isSidechain': False, 'message': {'usage': {
+            'input_tokens': 2, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': tokens}}}) + '\n')
+
+    def typed(cwd, session, text):
+        return hook('UserPromptSubmit', cwd, session, prompt=text, transcript_path=str(transcript))
+
+    spent(150_000)
+    assert typed(home, 'n1', '계속') == b''
+    spent(231_000)
+    assert typed(home, 'n1', '<task-notification>done</task-notification>') == b''
+    said = json.loads(typed(home, 'n1', '계속'))
+    assert set(said) == {'systemMessage'}, said
+    assert '약 23만 토큰' in said['systemMessage'] and '/clear' in said['systemMessage'], said
+    assert typed(home, 'n1', '계속') == b''
+    both = json.loads(typed(project, 'n2', 'login.py 에서 check 가 항상 True 를 돌려줘요'))
+    assert '약 23만 토큰' in both['systemMessage'], both
+    assert 'src/login.py' in both['hookSpecificOutput']['additionalContext'], both
+    # Turned off in the app: silent, and the step is not used up.
+    switch = home / 'Library/Application Support/ContextOS/long-session-notice-off'
+    switch.write_bytes(b'')
+    assert typed(home, 'n3', '계속') == b''
+    switch.unlink()
+    assert 'systemMessage' in json.loads(typed(home, 'n3', '계속'))
+
     # Nothing was written outside the temporary home and projects by name.
     assert not (home / '.claude').exists() and not (home / '.contextos-backups').exists()
 

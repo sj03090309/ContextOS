@@ -65,18 +65,28 @@ extension Hook {
         UsageStore.recordToolCall(ToolCallCount(tool: "remember", project: root.path), maxWaitMilliseconds: 100)
     }
 
-    /// Writes `text` as the prompt's additional context. False when nothing was written.
+    /// Writes `text` as the prompt's additional context, with `notice` for
+    /// the user beside it. False when nothing was written.
     @discardableResult
-    static func emit(_ text: String, event: String = "UserPromptSubmit") -> Bool {
-        let payload: [String: Any] = [
+    static func emit(_ text: String, event: String = "UserPromptSubmit", notice: String? = nil) -> Bool {
+        var payload: [String: Any] = [
             "hookSpecificOutput": [
                 "hookEventName": event,
                 "additionalContext": text
             ]
         ]
+        // Claude Code shows `systemMessage` to the user and leaves it out of
+        // the model's context.
+        if let notice { payload["systemMessage"] = notice }
         guard let out = try? JSONSerialization.data(withJSONObject: payload) else { return false }
         FileHandle.standardOutput.write(out)
         return true
+    }
+
+    /// Writes only the user's notice, on a prompt that gets no context.
+    static func emit(notice: String?) {
+        guard let notice, let out = try? JSONSerialization.data(withJSONObject: ["systemMessage": notice]) else { return }
+        FileHandle.standardOutput.write(out)
     }
 }
 #endif

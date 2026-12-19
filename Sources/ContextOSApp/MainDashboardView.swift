@@ -81,6 +81,7 @@ struct MainDashboardView: View {
             AgentsList()
             LogCollectionToggle()
             LargeReadToggle()
+            LongSessionNoticeToggle()
         }
     }
 
