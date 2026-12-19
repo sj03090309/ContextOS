@@ -8,6 +8,7 @@ ContextOS는 자체 LLM API, 원격 서버, 계정, 결제, 텔레메트리, 자
 - 프로젝트 규칙 파일과 사용자가 전달한 검색 요청.
 - 메뉴바 대시보드의 사용량·활동 표시를 위해 Claude Code와 Codex가 남긴 로컬 JSONL 세션 기록. **앱의 AI 로컬 로그 집계는 기본 꺼짐**이며, 대시보드 안내와 설정에서 읽는 파일의 성격을 확인한 뒤 직접 켤 수 있습니다. 스트리밍 파서가 작업 경로·시간·사용량·활동 이벤트를 집계합니다. 원본 로그에는 대화·도구 출력이 포함될 수 있습니다.
 - 연결 미리보기·적용 시 해당 도구의 설정과 지침 파일. 백업은 기존 파일 전체를 포함할 수 있습니다.
+- "대화가 길어지면 알림"(기본 켜짐)을 위해, Claude Code가 프롬프트 훅에 넘긴 그 대화 기록 파일의 끝 512KB에서 마지막 요청의 토큰 수만 읽습니다. 대화 내용은 저장하지도 출력하지도 않습니다.
 
 선택된 코드와 규칙은 stdio MCP 또는 Claude 훅을 통해 **연결한 AI 에이전트에 전달**됩니다. 그 에이전트가 모델 공급자에게 보내는 데이터는 에이전트의 설정과 개인정보 정책을 따릅니다. “ContextOS에 자체 서버가 없다”는 것이 “AI 사용 중 코드가 외부로 나가지 않는다”는 보장은 아닙니다.
 
@@ -20,9 +21,11 @@ ContextOS는 자체 LLM API, 원격 서버, 계정, 결제, 텔레메트리, 자
 | 각 프로젝트 `.contextos/memory.md`와 `memory.lock` | 에이전트가 `remember`로 저장한 결정·규칙·교훈 문장, 날짜, 관련 파일의 상대 경로. 평문 Markdown이고 `.contextos/.gitignore`(`*`)로 기본 git 제외 |
 | `~/Library/Application Support/ContextOS/usage.sqlite`와 WAL/SHM | 최적화 요청·프로젝트 경로·추정 토큰·실제 도구 로그의 집계 캐시·부채 스냅샷·도구 호출 일별 횟수 등 |
 | `~/Library/Application Support/ContextOS/outline-first` | "큰 파일은 목차 먼저"를 켰다는 표시(내용 없는 파일). 끄면 지움 |
+| `~/Library/Application Support/ContextOS/long-session-notices.json` | 긴 대화 알림을 이미 보낸 세션 ID, 단계(20만 토큰 단위), 시각. 최근 64개 세션만 |
+| `~/Library/Application Support/ContextOS/long-session-notice-off` | "대화가 길어지면 알림"을 껐다는 표시(내용 없는 파일). 켜면 지움 |
 | `~/.contextos-backups/` | 변경 전 설정 전체, 연결 관리 기록, 로컬 잠금 파일 |
 | 앱 UserDefaults | 메뉴바 표시·마스코트 동작 등 UI 선호 설정 |
-| Claude/Codex 설정·지침 | 적용을 선택한 ContextOS MCP·훅·마커 지침 항목. Claude 훅은 `UserPromptSubmit`·`Stop`·`PreToolUse`(`Read`)·`PostToolUse`(`Bash\|Grep`)에 등록 |
+| Claude/Codex 설정 | 적용을 선택한 ContextOS MCP·훅 항목. 지침 파일(`CLAUDE.md`·`AGENTS.md`)에는 2026-12-19부터 쓰지 않고, 예전 연결이 넣은 블록이 그대로일 때만 지움. Claude 훅은 `UserPromptSubmit`·`Stop`·`PreToolUse`(`Read`)·`PostToolUse`(`Bash\|Grep`)에 등록 |
 
 최적화 요청은 비밀값을 가린 뒤 앞 200자까지 로컬 사용 기록에 남을 수 있습니다. 민감 파일 참조는 가리지만 요청 문장 자체에 포함된 비밀번호·개인정보를 완전히 탐지하는 기능은 없습니다. UI와 백업을 공유하기 전 내용을 확인하세요. 앱 사용 기록과 백업은 자동 만료되지 않으며, 앱을 제거해도 남습니다. 원래 AI 도구 로그는 삭제하지 않습니다.
 

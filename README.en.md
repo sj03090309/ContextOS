@@ -116,7 +116,7 @@ Updating, removing, and restoring: [install guide](docs/INSTALL.md). What is sto
 | | Status |
 |---|---|
 | Claude Code | MCP tools, prompt hook, model detection |
-| Codex | MCP tools and instruction file. No hook, no model detection |
+| Codex | MCP tools, prompt hook (approve it in Codex with `/hooks`). No model detection |
 | Gemini CLI · Cursor · Windsurf | Detected only |
 | Code analysis | Regex- and bracket-based. Dynamic calls and macros are not followed |
 | Token savings | −13% total input (0.79–0.95), −6% cost (0.89–0.99) over 24 tasks; how much is due to the hint is unconfirmed |

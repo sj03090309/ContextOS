@@ -114,7 +114,7 @@ CLI="$HOME/Applications/ContextOS.app/Contents/Resources/contextos"
 | | 상태 |
 |---|---|
 | Claude Code | MCP 도구, 프롬프트 훅, 모델 자동 인식 |
-| Codex | MCP 도구와 지침 파일. 훅과 모델 자동 인식은 없음 |
+| Codex | MCP 도구, 프롬프트 훅(Codex에서 `/hooks`로 승인해야 실행). 모델 자동 인식은 없음 |
 | Gemini CLI · Cursor · Windsurf | 설치 여부만 감지 |
 | 코드 해석 | 정규식과 괄호 수로 추정. 동적 호출·매크로는 따라가지 못함 |
 | 토큰 절감 | 24과제에서 총 입력 −13%(0.79~0.95), 비용 −6%(0.89~0.99). 원인이 모두 힌트인지는 미확인 |
