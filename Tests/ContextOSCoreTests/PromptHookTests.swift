@@ -284,6 +284,34 @@ final class PromptContextTests: XCTestCase {
         XCTAssertEqual(listedPaths(hint), ["src/HomeScreen.swift"])
     }
 
+    /// What the hook does with one prompt: the name gate first, then the
+    /// search, told which lines the gate's body already carries.
+    private func hookTexts(_ query: String, root: URL, shownFiles: Set<String> = []) throws -> (search: String, body: String?) {
+        let service = ContextService(useGitSignals: false)
+        let files = try service.promptContext(query: query, projectRoot: root, excluding: shownFiles)
+        let search = try XCTUnwrap(service.promptSearch(query: query, projectRoot: root,
+                                                        shown: [files?.snippetLines].compactMap { $0 }))
+        return (search.text, files?.snippet)
+    }
+
+    func testAPointerIsWrittenOnlyWhenTheBodyGoesOutWithIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-hook-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(["src/page.py": "def render_page(user):\n    title = user.name\n    return title\n",
+                   "src/site.py": "from page import render_page\n\nhome = render_page(None)\n"], to: root)
+        let query = "render_page() 가 빈 사용자에서 실패합니다"
+        let first = try hookTexts(query, root: root)
+        XCTAssertTrue(first.search.contains("`render_page` 3곳(파일 2개):\n  src/page.py:1 (아래 본문)\n  src/site.py:3: home = render_page(None)\n"),
+                      first.search)
+        XCTAssertEqual(first.body, "\nsrc/page.py L1-3 `render_page`:\n1: def render_page(user):\n2:     title = user.name\n3:     return title\n")
+        // The file was shown on an earlier prompt, so no body goes out: the
+        // list must not point at one.
+        let later = try hookTexts(query, root: root, shownFiles: ["src/page.py"])
+        XCTAssertNil(later.body)
+        XCTAssertTrue(later.search.contains("  src/page.py:1: def render_page(user):\n"), later.search)
+        XCTAssertFalse(later.search.contains("아래 본문"), later.search)
+    }
+
     func testHostGeneratedPromptsAreRecognised() {
         let generated: [String] = [
             "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>",

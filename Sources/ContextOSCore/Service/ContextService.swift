@@ -182,7 +182,8 @@ public struct ContextService: Sendable {
         maxFiles: Int = 2,
         excluding: Set<String> = [],
         paths: AgentPaths = .atRoot
-    ) throws -> (shownPaths: [String], sentPaths: [String], text: String, snippet: String?, snippetName: String?)? {
+    ) throws -> (shownPaths: [String], sentPaths: [String], text: String, snippet: String?, snippetName: String?,
+                 snippetLines: PromptSearch.Block?)? {
         let (names, marked, written) = Self.promptNames(query)
         let writtenKeys = Set(written.map { $0.lowercased() })
         // Most prompts name nothing. Without a file reference, a word written
@@ -281,7 +282,8 @@ public struct ContextService: Sendable {
             Self.namedSnippet($0, query: query, symbols: symbolsByPath[$0.path] ?? [], projectRoot: projectRoot, paths: paths)
         }
         out += snippet?.text ?? ""
-        return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out, snippet?.text, snippet?.name)
+        return (shownPaths, shownPaths + ordered.map(\.path).filter(excluding.contains), out, snippet?.text, snippet?.name,
+                snippet.map { PromptSearch.Block(path: $0.path, lines: $0.lines) })
     }
 
     private typealias CodeNames = (all: Set<String>, single: Set<String>, weak: Set<String>, explicit: Set<String>)
@@ -362,7 +364,8 @@ public struct ContextService: Sendable {
     /// enough — never for a sensitive path; secrets are masked as in read_optimized.
     /// Among several such functions the shortest block wins.
     static func namedSnippet(_ file: ScoredFile, query: String, symbols: [Symbol], projectRoot: URL,
-                             paths: AgentPaths = .atRoot) -> (text: String, name: String)? {
+                             paths: AgentPaths = .atRoot)
+        -> (text: String, name: String, path: String, lines: ClosedRange<Int>)? {
         guard file.reasons.first.map({ $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }) == true,
               !SensitiveFilePolicy.isSensitivePath(file.path),
               Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers) else { return nil }
@@ -393,7 +396,7 @@ public struct ContextService: Sendable {
         guard shownEnd >= start else { return nil }
         let masked = SecretMasker.mask(body)
         let more = shownEnd < end ? " (\(end - start + 1)줄 중 \(shownEnd - start + 1)줄)" : ""
-        return ("\n\(paths.shown(file.path)) L\(start)-\(end) `\(name)`\(more):\n" + masked.text, name)
+        return ("\n\(paths.shown(file.path)) L\(start)-\(end) `\(name)`\(more):\n" + masked.text, name, file.path, start...shownEnd)
     }
 
     /// The selection plus a ready-to-send bundle of the included files' contents.

@@ -241,13 +241,18 @@ struct Hook: ParsableCommand {
         // the prompt wrote appear. Each literal once per session, kept as a hash.
         let termsURL = Self.stateURL(root: root, sessionID: sessionID, kind: "terms")
         let searchedTerms = Self.loadPreviousPaths(termsURL)
-        let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms, paths: paths) : nil
+        // The body going out below is pointed at by the list, not repeated in it.
+        let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms,
+                                                            shown: [files?.snippetLines].compactMap { $0 }, paths: paths) : nil
         if let search { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
         // The search already lists the files the name gate found; keep only
         // what it adds (the named function's body), or the list when it
         // names a file the search did not reach.
         var fileText = files?.text
-        if let files, let search, Set(files.shownPaths).isSubset(of: search.paths) { fileText = files.snippet }
+        if let files, let search, Set(files.shownPaths).isSubset(of: search.paths) {
+            // Standing alone, the body needs no blank line of its own before it.
+            fileText = files.snippet.map { String($0.drop { $0 == "\n" }) }
+        }
         // Saved notes the prompt touches, each at most once per session: a
         // note does not change between turns the way relevant files do.
         let notesURL = Self.stateURL(root: root, sessionID: sessionID, kind: "notes")

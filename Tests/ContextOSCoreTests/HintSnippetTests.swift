@@ -51,10 +51,35 @@ final class HintSnippetTests: XCTestCase {
         let body = (1...100).map { "    total_\($0) = \($0)" }.joined(separator: "\n")
         let root = try makeProject(extra: ["src/report.py": "def build_report(rows):\n\(body)\n    return rows\n"])
         defer { try? FileManager.default.removeItem(at: root) }
-        let hint = try XCTUnwrap(ContextService().promptContext(query: "build_report가 빈 행에서 실패합니다", projectRoot: root)).text
+        let result = try XCTUnwrap(ContextService().promptContext(query: "build_report가 빈 행에서 실패합니다", projectRoot: root))
+        let hint = result.text
+        // The lines really shown, not the whole block.
+        XCTAssertEqual(result.snippetLines, PromptSearch.Block(path: "src/report.py", lines: 1...60))
         XCTAssertTrue(hint.contains("src/report.py L1-102 `build_report` (102줄 중 60줄):"), hint)
         XCTAssertTrue(hint.contains("60:     total_59 = 59\n"), hint)
         XCTAssertFalse(hint.contains("61:"), hint)
+    }
+
+    func testTheSearchListPointsAtTheBodyInsteadOfRepeatingItsLines() throws {
+        let root = try makeProject(extra: ["src/views.py": "def page(value):\n    return naturaltime(value)\n"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService()
+        let query = "`naturaltime`에 depth 인자를 추가해 주세요"
+        let hint = try XCTUnwrap(service.promptContext(query: query, projectRoot: root))
+        XCTAssertEqual(hint.snippetLines, PromptSearch.Block(path: "src/humanize.py", lines: 4...6))
+        let found = try XCTUnwrap(service.promptSearch(query: query, projectRoot: root, shown: [hint.snippetLines].compactMap { $0 }))
+        XCTAssertTrue(found.text.hasSuffix("""
+        `naturaltime` 2곳(파일 2개):
+          src/humanize.py:4 (아래 본문)
+          src/views.py:2: return naturaltime(value)
+
+        """), found.text)
+        // Search list and body together hold the definition line once.
+        let sent = found.text + (hint.snippet ?? "")
+        XCTAssertEqual(sent.components(separatedBy: "def naturaltime(value):").count - 1, 1, sent)
+        // Without the body (the file was shown on an earlier prompt) the line is listed with its text.
+        let alone = try XCTUnwrap(service.promptSearch(query: query, projectRoot: root))
+        XCTAssertTrue(alone.text.contains("  src/humanize.py:4: def naturaltime(value):\n"), alone.text)
     }
 
     func testSecretsInTheBodyAreMasked() throws {

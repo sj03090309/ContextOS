@@ -24,6 +24,20 @@ public enum PromptSearch {
         let text: String
     }
 
+    /// Lines the hint shows in full under the list (the named function's
+    /// body), so the list points at them instead of repeating their text.
+    public struct Block: Equatable, Sendable {
+        public let path: String
+        public let lines: ClosedRange<Int>
+
+        public init(path: String, lines: ClosedRange<Int>) {
+            self.path = path
+            self.lines = lines
+        }
+
+        func holds(_ hit: Hit) -> Bool { hit.path == path && lines.contains(hit.line) }
+    }
+
     static let maxTerms = 6
     static let minLength = 4, maxLength = 80
     /// Lines listed with their text per term; the rest are grouped by file.
@@ -152,14 +166,54 @@ public enum PromptSearch {
         var total: Int
         /// Files searched but not readable now (changed, removed, swapped for a link).
         var unread = 0
+        /// Per term, lines where a code term is only part of a longer name
+        /// (`estimate` in `estimateTokens`): used when `hits` has no code line.
+        var partial: [[Hit]] = []
+        var partialCounts: [Int] = []
+
+        /// What is listed for a term: its whole-name lines, or — only when
+        /// no code file has one — the lines that hold it inside a longer
+        /// name, with the documents that have it whole still counted.
+        func listed(_ index: Int) -> (hits: [Hit], count: Int, partial: Bool) {
+            func inCode(_ hits: [Hit]) -> Bool { hits.contains { !PromptSearch.isDocument($0.path) } }
+            if !inCode(hits[index]), partial.indices.contains(index), inCode(partial[index]) {
+                return (partial[index] + hits[index], partialCounts[index] + counts[index], true)
+            }
+            return (hits[index], counts[index], false)
+        }
+    }
+
+    /// ASCII only: a Hangul particle written against a name (`estimate를`)
+    /// does not make it a longer name, so such a line is still listed.
+    static func isWord(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "_") }
+
+    /// Whether a code term stands on the line as a whole name, as `grep -w`
+    /// asks: the character before its first, and after its last, letter,
+    /// digit or underscore is not one. In this repository `estimate` is on
+    /// 780 lines as a substring (`estimated`, `estimateTokens`), 101 as a name.
+    static func standsAlone(_ term: String, in line: Substring) -> Bool {
+        let first = term.first.map(isWord) ?? false, last = term.last.map(isWord) ?? false
+        guard first || last else { return true }
+        var from = line.startIndex, found = false
+        while from < line.endIndex, let at = line.range(of: term, range: from..<line.endIndex) {
+            found = true
+            let before = at.lowerBound > line.startIndex ? line[line.index(before: at.lowerBound)] : " "
+            let after = at.upperBound < line.endIndex ? line[at.upperBound] : " "
+            if !(first && isWord(before)), !(last && isWord(after)) { return true }
+            from = line.index(after: at.lowerBound)
+        }
+        return !found
     }
 
     /// Every line of the given files that contains a term, case-sensitive
-    /// like `grep`. Reads through `ProjectFileAccess`, so sensitive files and
-    /// links are skipped; stops at `timeLimit` or `maxTotalBytes`.
+    /// like `grep`; a code term's lines are split into whole-name lines and
+    /// lines where it is part of a longer name. Reads through
+    /// `ProjectFileAccess`, so sensitive files and links are skipped; stops
+    /// at `timeLimit` or `maxTotalBytes`.
     static func search(_ terms: [Term], paths: [String], projectRoot: URL, now: () -> Date = Date.init) -> Result {
         var result = Result(hits: Array(repeating: [], count: terms.count), counts: Array(repeating: 0, count: terms.count),
-                            searched: 0, total: paths.count)
+                            searched: 0, total: paths.count,
+                            partial: Array(repeating: [], count: terms.count), partialCounts: Array(repeating: 0, count: terms.count))
         guard !terms.isEmpty, let access = try? ProjectFileAccess(root: projectRoot) else { return result }
         let needles = terms.map { Data($0.text.utf8) }
         let deadline = now().addingTimeInterval(timeLimit)
@@ -174,9 +228,16 @@ public enum PromptSearch {
             let text = String(decoding: data, as: UTF8.self)
             for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 for index in present where line.contains(terms[index].text) {
-                    result.counts[index] += 1
-                    if result.hits[index].count <= maxCodeHits * 2 {
-                        result.hits[index].append(Hit(path: path, line: number + 1, text: String(line)))
+                    if !terms[index].isCode || standsAlone(terms[index].text, in: line) {
+                        result.counts[index] += 1
+                        if result.hits[index].count <= maxCodeHits * 2 {
+                            result.hits[index].append(Hit(path: path, line: number + 1, text: String(line)))
+                        }
+                    } else {
+                        result.partialCounts[index] += 1
+                        if result.partial[index].count <= maxCodeHits * 2 {
+                            result.partial[index].append(Hit(path: path, line: number + 1, text: String(line)))
+                        }
                     }
                 }
             }
@@ -201,41 +262,77 @@ public enum PromptSearch {
             || (s.hasPrefix("const {") && s.contains("require("))
     }
 
+    /// Languages and files where a line that starts with `#` is a comment;
+    /// elsewhere it is `#include`, `#if` or `#[derive]`.
+    private static let hashComments: Set<String> = ["py", "pyi", "rb", "sh", "bash", "zsh", "yml", "yaml", "toml", "pl", "r",
+                                                    "jl", "ex", "exs", "tf", "cmake", "cfg", "ini", "conf", "mk", ""]
+
+    /// A line that is only a comment. For `` `promptContext` `` five of the
+    /// six listed lines were comments and the call site was left as `L227`.
+    static func isComment(_ line: String, path: String) -> Bool {
+        let s = line.drop { $0 == " " || $0 == "\t" }
+        if s.hasPrefix("//") || s.hasPrefix("/*") || s.hasPrefix("<!--") { return true }
+        let ext = (path as NSString).pathExtension.lowercased()
+        if s.hasPrefix("#") { return hashComments.contains(ext) }
+        if s.hasPrefix("* ") || s.hasPrefix("*/") || s == "*" { return !hashComments.contains(ext) }
+        return s.hasPrefix("--") && ["sql", "lua", "hs"].contains(ext)
+    }
+
     /// The hint: per term, its definition and code lines first (with their
-    /// text), the remaining lines grouped by file, imports and documents
-    /// counted only. A name found nowhere is said to be absent — the search
+    /// text), then tests, then lines that are only a comment; the remaining
+    /// lines grouped by file, imports and documents counted only. A line
+    /// inside one of `blocks` (shown in full under the list) is pointed at,
+    /// not repeated. A name found nowhere is said to be absent — the search
     /// the agent would otherwise run to learn it is new. `definitions` holds
     /// `path:line` keys where the index defines a term. Listed paths are
     /// written as `agent` can open them; the returned set stays project-relative.
-    static func text(terms: [Term], result: Result, definitions: Set<String>,
+    static func text(terms: [Term], result: Result, definitions: Set<String>, blocks: [Block] = [],
                      paths agent: AgentPaths = .atRoot) -> (text: String, paths: Set<String>)? {
         var out: [String] = [], paths = Set<String>()
-        var cut = false
+        var full = false, cut = false, names = false, phrases = false
         for (index, term) in terms.enumerated() {
             let label = term.isCode ? "`\(term.text)`" : "\"\(term.text)\""
-            let hits = result.hits[index], count = result.counts[index]
+            let (hits, count, partial) = result.listed(index)
             let code = hits.filter { !isDocument($0.path) }
             guard !code.isEmpty else {
                 // Absent is worth saying for a name only; a phrase may live in
                 // a file the index does not hold (HTML, YAML).
                 if count == 0, term.isCode, isIdentifier(term.text), result.searched == result.total, result.unread == 0 {
                     out.append("\(label): 색인된 파일에 없음")
+                    names = true
                 }
                 continue
             }
+            if term.isCode { names = true } else { phrases = true }
             let files = Set(hits.map(\.path)).count
-            let where_ = files > 1 ? "(파일 \(files)개)" : ""
+            // Said, so the count is not read as uses of the name itself.
+            let notes = [files > 1 ? "파일 \(files)개" : nil, partial ? "코드에서는 더 긴 이름의 일부로만" : nil].compactMap { $0 }
+            let where_ = notes.isEmpty ? "" : "(\(notes.joined(separator: ", ")))"
             if code.count > maxCodeHits {
                 out.append("\(label) \(count)곳\(where_): 너무 흔해 목록 생략")
                 continue
             }
+            // Past the length cap only the one-line answers above are added:
+            // each still replaces a grep, and a later name's "없음" was lost
+            // behind an 11-line list.
+            if full { cut = true; continue }
             func rank(_ hit: Hit) -> Int {
                 if definitions.contains("\(hit.path):\(hit.line)") { return 0 }
+                if isComment(hit.text, path: hit.path) { return 3 }
                 return isTest(hit.path) ? 2 : 1
             }
-            let listed = Array(code.filter { !isImport($0.text) }
-                .sorted { (rank($0), $0.path, $0.line) < (rank($1), $1.path, $1.line) }.prefix(maxListed))
+            // One pointer per block that holds a hit; the term's other lines
+            // there are in the block itself.
+            let used = blocks.filter { block in code.contains(where: block.holds) }
+            let pointers = used.compactMap { block in code.first(where: block.holds) }
+            func inBlock(_ hit: Hit) -> Bool { used.contains { $0.holds(hit) } }
+            let listed = Array(code.filter { !isImport($0.text) && !inBlock($0) }
+                .sorted { (rank($0), $0.path, $0.line) < (rank($1), $1.path, $1.line) }.prefix(max(0, maxListed - pointers.count)))
             out.append("\(label) \(count)곳\(where_):")
+            for hit in pointers {
+                out.append("  \(agent.shown(hit.path)):\(hit.line) (아래 본문)")
+                paths.insert(hit.path)
+            }
             for hit in listed {
                 let line = SecretMasker.masked(String(hit.text.trimmingCharacters(in: .whitespaces).prefix(lineCharacters)))
                 out.append("  \(agent.shown(hit.path)):\(hit.line): \(line)")
@@ -243,7 +340,7 @@ public enum PromptSearch {
             }
             var grouped: [(path: String, lines: [Int])] = []
             var imports = Set<String>(), documents = 0
-            for hit in hits where !listed.contains(hit) {
+            for hit in hits where !listed.contains(hit) && !inBlock(hit) {
                 if isDocument(hit.path) { documents += 1; continue }
                 if isImport(hit.text) { imports.insert(hit.path); continue }
                 if let at = grouped.firstIndex(where: { $0.path == hit.path }) { grouped[at].lines.append(hit.line) }
@@ -256,17 +353,17 @@ public enum PromptSearch {
             }
             var rest: [String] = []
             if grouped.count > maxGroupedFiles { rest.append("파일 \(grouped.count - maxGroupedFiles)개 더") }
-            let onlyImports = imports.subtracting(listed.map(\.path)).subtracting(grouped.map(\.path))
+            let onlyImports = imports.subtracting(listed.map(\.path)).subtracting(pointers.map(\.path)).subtracting(grouped.map(\.path))
             if !onlyImports.isEmpty { rest.append("가져오기만 하는 파일 \(onlyImports.count)개") }
             if documents > 0 { rest.append("문서 \(documents)곳") }
             if !rest.isEmpty { out.append("  (그 밖: \(rest.joined(separator: ", ")))") }
-            if out.count > maxLines || out.reduce(0, { $0 + $1.count }) > maxCharacters {
-                cut = index < terms.count - 1
-                break
-            }
+            full = out.count > maxLines || out.reduce(0, { $0 + $1.count }) > maxCharacters
         }
         guard !out.isEmpty else { return nil }
-        var header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개에서 찾은 결과(grep -rn과 같음):"
+        // What the agent would have run: a name is matched as a whole word
+        // (`grep -w`), a quoted phrase anywhere in a line.
+        let same = names && phrases ? "이름은 grep -rnw, 문구는 grep -rn과 같음" : names ? "grep -rnw와 같음" : "grep -rn과 같음"
+        var header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개에서 찾은 결과(\(same)):"
         if result.searched < result.total {
             header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개 중 \(result.searched)개에서만 찾은 결과(시간 상한, 불완전):"
         }
@@ -279,7 +376,10 @@ extension ContextService {
     /// `PromptSearch` over this project's index; nil when the prompt wrote no
     /// searchable literal or nothing worth saying was found. `excluding`
     /// holds the `PromptSearch.key`s of terms already searched this session.
-    public func promptSearch(query: String, projectRoot: URL, excluding: Set<String> = [], paths agent: AgentPaths = .atRoot)
+    /// `shown` are the lines the hint carries anyway (the named function's
+    /// body): the list points at them instead of repeating them.
+    public func promptSearch(query: String, projectRoot: URL, excluding: Set<String> = [], shown: [PromptSearch.Block] = [],
+                             paths agent: AgentPaths = .atRoot)
         throws -> (terms: [String], keys: [String], paths: Set<String>, text: String)? {
         // No literal at all: answer before the index is checked.
         guard !PromptSearch.terms(in: query).isEmpty else { return nil }
@@ -290,13 +390,14 @@ extension ContextService {
         let terms = PromptSearch.terms(in: query, productNames: products).filter { !excluding.contains(PromptSearch.key($0.text)) }
         guard !terms.isEmpty else { return nil }
         let result = PromptSearch.search(terms, paths: paths, projectRoot: projectRoot)
-        let hitPaths = Set(result.hits.joined().map(\.path))
+        let hitPaths = Set((0..<terms.count).flatMap { result.listed($0).hits }.map(\.path))
         let symbols = (try? store.symbols(forPaths: Array(hitPaths))) ?? [:]
         var definitions = Set<String>()
         for term in terms where term.isCode {
             for (path, list) in symbols { for symbol in list where symbol.name == term.text { definitions.insert("\(path):\(symbol.line)") } }
         }
-        guard let made = PromptSearch.text(terms: terms, result: result, definitions: definitions, paths: agent) else { return nil }
+        guard let made = PromptSearch.text(terms: terms, result: result, definitions: definitions, blocks: shown,
+                                           paths: agent) else { return nil }
         return (terms.map(\.text), terms.map { PromptSearch.key($0.text) }, made.paths, made.text)
     }
 }

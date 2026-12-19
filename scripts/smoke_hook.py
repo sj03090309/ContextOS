@@ -96,9 +96,23 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     # (c2) A name written as code: where it appears (the agent's first grep), once per session.
     searched = context(prompt(project, 's6', '`run_a` 가 값을 그대로 돌려줘요'))
     assert searched.startswith('[ContextOS] 요청에 나온 이름·문구를 색인된 파일 '), searched
-    assert '`run_a` 1곳:\n  src/a_step.py:1: def run_a(value):\n' in searched, searched
+    assert searched.split('\n')[0].endswith('개에서 찾은 결과(grep -rnw와 같음):'), searched
+    # The function's body follows, so the list points at it: the line goes out once.
+    assert '`run_a` 1곳:\n  src/a_step.py:1 (아래 본문)\n\nsrc/a_step.py L1-2 `run_a`:\n1: def run_a(value):\n' in searched, searched
+    assert searched.count('def run_a(value):') == 1, searched
     assert 'src/a_step.py  ' not in searched, searched   # the name list adds nothing the search shows
     assert prompt(project, 's6', '`run_a` 가 값을 그대로 돌려줘요') == b''
+
+    # (c3) A name is found as a whole name (`tally_rows`, not `tally_rows_twice`); the call comes
+    # before the line that is only a comment; a name found only inside longer ones says so.
+    (project / 'src/tally.py').write_text('# tally_rows feeds the report\ndef tally_rows(rows):\n    return len(rows)\n\n'
+                                          'def tally_rows_twice(rows):\n    return tally_rows(rows) * 2\n')
+    whole = context(prompt(project, 's8', '`tally_rows` 가 틀린 값을 돌려줘요'))
+    assert ('`tally_rows` 3곳:\n  src/tally.py:2 (아래 본문)\n  src/tally.py:6: return tally_rows(rows) * 2\n'
+            '  src/tally.py:1: # tally_rows feeds the report\n') in whole, whole
+    assert 'src/tally.py:5' not in whole and whole.count('def tally_rows(rows):') == 1, whole
+    inside = context(prompt(project, 's8', '`tally_row` 는 어디에 있나요'))
+    assert '`tally_row` 4곳(코드에서는 더 긴 이름의 일부로만):\n' in inside and '없음' not in inside, inside
 
     # (d) A stop event from a subfolder leaves the model in the project; a subagent's does not.
     assert hook('Stop', project / 'backend', 's3', model='claude-opus-5-5') == b''
@@ -306,7 +320,9 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
         return found[0]
 
     named = context(prompt(inner, 'k1', '`build_order` 가 할인을 두 번 빼요'))
-    assert '`build_order` 3곳(파일 2개):\n  app/orders.py:1: def build_order(items, discount):\n  app/api.py:5: return build_order' in named, named
+    # The definition's line points at the body below it; both are named from the agent's folder.
+    assert '`build_order` 3곳(파일 2개):\n  app/orders.py:1 (아래 본문)\n  app/api.py:5: return build_order' in named, named
+    assert '\napp/orders.py L1-5 `build_order`:\n1: def build_order(items, discount):\n' in named, named
     assert 'backend/' not in named, named
     assert named.endswith('\n' + PYTEST + '\n'), named            # in the environment's folder: no `cd`
     assert not (inner / '.contextos').exists()                    # from the project's index, not one made for the subfolder
@@ -347,7 +363,8 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert post(tree / 'backend', 'k7', 'grep -rn "build_order" app') == b''
     assert not (tree / '.contextos').exists()
     own = context(prompt(tree, 'k8', '`build_order` 가 할인을 두 번 빼요'))
-    assert '  backend/app/orders.py:3: def build_order(items, discount):\n' in own and 'api.py' not in own, own
+    assert '  backend/app/orders.py:3 (아래 본문)\n' in own and '\n3: def build_order(items, discount):\n' in own, own
+    assert 'api.py' not in own, own
     assert (tree / '.contextos/index.sqlite').is_file()
     assert followed(post(tree / 'backend', 'k9', 'grep -rn "ship_order" app')).startswith('[ContextOS] 정의: app/orders.py:10 `ship_order`\n'), 'k9'
 
@@ -366,7 +383,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     assert took < 6, took
     built(large)
     found = context(prompt(large, 'l2', '`step_42_7` 이 틀린 값을 돌려줘요'))
-    assert 'src/mod42.ts:22: export function step_42_7' in found, found
+    assert 'src/mod42.ts:22 (아래 본문)\n\nsrc/mod42.ts L22-24 `step_42_7`:\n22: export function step_42_7' in found, found
     # A plain sentence in a project with no index never waits for one.
     plain = base / 'plain'
     shutil.copytree(large / 'src', plain / 'src')

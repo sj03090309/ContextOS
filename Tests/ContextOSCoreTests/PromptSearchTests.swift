@@ -64,6 +64,8 @@ final class PromptSearchTests: XCTestCase {
         XCTAssertEqual(found.terms, ["guarded_budget", "주문 금액이 부족합니다", "GATEWAY_TIMEOUT_MS"])
         let lines = found.text.split(separator: "\n").map(String.init)
         XCTAssertTrue(lines[0].hasPrefix("[ContextOS] 요청에 나온 이름·문구를 색인된 파일 "), lines[0])
+        // Names and a phrase: the header says which grep each one equals.
+        XCTAssertTrue(lines[0].hasSuffix("개에서 찾은 결과(이름은 grep -rnw, 문구는 grep -rn과 같음):"), lines[0])
         // The definition before the other code lines, tests after; import lines only counted.
         let budget = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("`guarded_budget` ") })
         XCTAssertEqual(lines[budget + 1], "  src/risk.py:3: def guarded_budget(cash):")
@@ -93,6 +95,139 @@ final class PromptSearchTests: XCTestCase {
         let result = PromptSearch.Result(hits: [hits], counts: [130], searched: 7, total: 7)
         let made = PromptSearch.text(terms: [.init(text: "ValueError", isCode: true)], result: result, definitions: [])
         XCTAssertEqual(made?.text.split(separator: "\n").last.map(String.init), "`ValueError` 130곳(파일 7개): 너무 흔해 목록 생략")
+    }
+
+    private func write(_ files: [String: String]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("contextos-search-\(UUID().uuidString)")
+        for (path, text) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        return root
+    }
+
+    func testACodeNameIsMatchedAsAWholeNameNotInsideALongerOne() throws {
+        let root = try write([
+            "src/cost.py": """
+            def estimate(rows):
+                return len(rows)  # 토큰 수를 어림한다
+
+            def estimateTokens(rows):
+                estimated = estimate(rows)
+                return estimated * 4
+            """,
+            // As a substring `estimate` is on 134 lines: over the cut-off, and the hint was lost.
+            "src/many.py": (1...130).map { "estimated_total_\($0) = \($0)" }.joined(separator: "\n") + "\n",
+            "docs/notes.md": "Tokens are counted per row.\n"
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService()
+        let found = try XCTUnwrap(service.promptSearch(query: "`estimate` 가 틀린 값을 돌려줘요", projectRoot: root))
+        XCTAssertEqual(found.text, """
+        [ContextOS] 요청에 나온 이름·문구를 색인된 파일 3개에서 찾은 결과(grep -rnw와 같음):
+        `estimate` 2곳:
+          src/cost.py:1: def estimate(rows):
+          src/cost.py:5: estimated = estimate(rows)
+
+        """)
+        // In code only inside a longer name (a document has the word itself):
+        // listed as before, and said to be so — never "없음", never silence.
+        let inside = try XCTUnwrap(service.promptSearch(query: "`Tokens` 는 어디서 쓰나요", projectRoot: root))
+        XCTAssertTrue(inside.text.hasSuffix("""
+        `Tokens` 2곳(파일 2개, 코드에서는 더 긴 이름의 일부로만):
+          src/cost.py:4: def estimateTokens(rows):
+          (그 밖: 문서 1곳)
+
+        """), inside.text)
+        let common = try XCTUnwrap(service.promptSearch(query: "`estimated_total` 을 지워 주세요", projectRoot: root))
+        XCTAssertTrue(common.text.hasSuffix("`estimated_total` 130곳(코드에서는 더 긴 이름의 일부로만): 너무 흔해 목록 생략\n"), common.text)
+        // A quoted phrase is still found anywhere in a line, as `grep -rn` finds it.
+        let phrase = try XCTUnwrap(service.promptSearch(query: "\"토큰 수를 어림\" 이라는 설명을 고쳐 주세요", projectRoot: root))
+        XCTAssertEqual(phrase.text, """
+        [ContextOS] 요청에 나온 이름·문구를 색인된 파일 3개에서 찾은 결과(grep -rn과 같음):
+        "토큰 수를 어림" 1곳:
+          src/cost.py:2: return len(rows)  # 토큰 수를 어림한다
+
+        """)
+    }
+
+    func testOnlyLettersDigitsAndUnderscoreContinueAName() {
+        func alone(_ term: String, _ line: String) -> Bool { PromptSearch.standsAlone(term, in: Substring(line)) }
+        XCTAssertTrue(alone("estimate", "x = estimate(1)"))
+        XCTAssertFalse(alone("estimate", "estimateTokens(1) + re_estimate + estimate2"))
+        XCTAssertTrue(alone("estimate", "estimated = estimate"))                  // one whole use on the line is enough
+        XCTAssertTrue(alone("usd_krw()", "rate = float(self.toss.usd_krw())"))    // an edge that is no letter is not checked
+        XCTAssertFalse(alone("/static/research.js", "getJson(\"/static/research.json\")"))
+        XCTAssertTrue(alone("estimate", "값estimate은"))
+    }
+
+    func testLinesThatAreOnlyACommentAreListedAfterCodeAndTests() {
+        let comments = (1...6).map {
+            PromptSearch.Hit(path: "Sources/App/Hook.swift", line: $0, text: "    /// `promptContext` gives the files, part \($0)")
+        }
+        let call = PromptSearch.Hit(path: "Sources/App/Hook.swift", line: 227, text: "        let files = service.promptContext(query: prompt)")
+        let test = PromptSearch.Hit(path: "Tests/HookTests.swift", line: 9, text: "        _ = service.promptContext(query: \"x\")")
+        let result = PromptSearch.Result(hits: [comments + [call, test]], counts: [8], searched: 2, total: 2)
+        let made = PromptSearch.text(terms: [.init(text: "promptContext", isCode: true)], result: result, definitions: [])
+        let lines = (made?.text ?? "").split(separator: "\n").map(String.init)
+        // Six comment lines once took all six places and left the call as `L227`.
+        XCTAssertEqual(Array(lines.dropFirst().prefix(4)), [
+            "`promptContext` 8곳(파일 2개):",
+            "  Sources/App/Hook.swift:227: let files = service.promptContext(query: prompt)",
+            "  Tests/HookTests.swift:9: _ = service.promptContext(query: \"x\")",
+            "  Sources/App/Hook.swift:1: /// `promptContext` gives the files, part 1"
+        ], made?.text ?? "")
+        // Demoted, not dropped: the two that did not fit keep their line numbers.
+        XCTAssertEqual(lines.last, "  Sources/App/Hook.swift: L5 L6")
+
+        XCTAssertTrue(PromptSearch.isComment("  # total of the rows", path: "a.py"))
+        XCTAssertFalse(PromptSearch.isComment("total = 1  # set once", path: "a.py"))
+        XCTAssertFalse(PromptSearch.isComment("#include <total.h>", path: "a.c"))
+        XCTAssertTrue(PromptSearch.isComment("   * total of the rows", path: "a.ts"))
+        XCTAssertTrue(PromptSearch.isComment("-- total of the rows", path: "a.sql"))
+        XCTAssertFalse(PromptSearch.isComment("--total", path: "a.py"))
+    }
+
+    func testLinesInsideTheBodyShownBelowArePointedAtNotRepeated() {
+        let hits = [PromptSearch.Hit(path: "src/risk.py", line: 3, text: "def guarded_budget(cash):"),
+                    PromptSearch.Hit(path: "src/risk.py", line: 5, text: "    return guarded_budget(cash - 1)"),
+                    PromptSearch.Hit(path: "src/engine.py", line: 3, text: "result = guarded_budget(10)")]
+        let result = PromptSearch.Result(hits: [hits], counts: [3], searched: 2, total: 2)
+        let term = PromptSearch.Term(text: "guarded_budget", isCode: true)
+        let made = PromptSearch.text(terms: [term], result: result, definitions: ["src/risk.py:3"],
+                                     blocks: [.init(path: "src/risk.py", lines: 3...6)])
+        // One pointer for the body; its two lines are not printed twice, and the count stays 3.
+        XCTAssertEqual(made?.text, """
+        [ContextOS] 요청에 나온 이름·문구를 색인된 파일 2개에서 찾은 결과(grep -rnw와 같음):
+        `guarded_budget` 3곳(파일 2개):
+          src/risk.py:3 (아래 본문)
+          src/engine.py:3: result = guarded_budget(10)
+
+        """)
+        XCTAssertEqual(made?.paths, ["src/risk.py", "src/engine.py"])
+        // No body below: the lines are listed with their text.
+        let plain = PromptSearch.text(terms: [term], result: result, definitions: ["src/risk.py:3"])?.text ?? ""
+        XCTAssertTrue(plain.contains("  src/risk.py:3: def guarded_budget(cash):\n  src/engine.py:3: result = guarded_budget(10)\n"), plain)
+        XCTAssertFalse(plain.contains("아래 본문"), plain)
+    }
+
+    func testOneLineAnswersAreKeptPastTheLengthCap() {
+        func listable(_ name: String) -> [PromptSearch.Hit] {
+            (1...7).map { PromptSearch.Hit(path: "src/\(name).py", line: $0, text: "\(name) = \($0)") }
+        }
+        let names = ["alpha_one", "bravo_two", "charlie_three", "delta_four"]
+        let terms = (names + ["late_name", "new_name"]).map { PromptSearch.Term(text: $0, isCode: true) }
+        // Four names of eight lines each pass the 24-line cap; then one more list, then a name found nowhere.
+        let cut = PromptSearch.Result(hits: (names + ["late_name"]).map(listable) + [[]], counts: [7, 7, 7, 7, 7, 0], searched: 5, total: 5)
+        let lines = (PromptSearch.text(terms: terms, result: cut, definitions: [])?.text ?? "").split(separator: "\n").map(String.init)
+        XCTAssertEqual(Array(lines.suffix(3)), ["  src/delta_four.py: L7", "`new_name`: 색인된 파일에 없음", "(길이 상한으로 나머지 이름은 생략)"])
+        XCTAssertFalse(lines.contains { $0.hasPrefix("`late_name`") })
+        // Nothing with lines was left out: the cap is not mentioned.
+        let whole = PromptSearch.Result(hits: names.map(listable) + [[]], counts: [7, 7, 7, 7, 0], searched: 4, total: 4)
+        let text = PromptSearch.text(terms: (names + ["new_name"]).map { .init(text: $0, isCode: true) }, result: whole, definitions: [])?.text ?? ""
+        XCTAssertTrue(text.hasSuffix("`new_name`: 색인된 파일에 없음\n"), text)
+        XCTAssertFalse(text.contains("길이 상한"), text)
     }
 
     func testAnUnfinishedSearchSaysSoAndClaimsNothingAbsent() {
