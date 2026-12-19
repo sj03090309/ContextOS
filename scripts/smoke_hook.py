@@ -271,6 +271,10 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
                     tool_input=dict(command=search)) == b'', event
     usage = subprocess.run([str(cli), 'usage', '--days', '1'], env=env, capture_output=True, timeout=60).stdout.decode()
     assert '검색 뒤 정의 안내(search_followup): 4회' in usage, usage
+    # A leading `cd <project>;` is read like `cd <project> &&`, unless a path would
+    # leave the project had that `cd` failed.
+    assert followed(post(follow, 'f7', f'cd {follow}; grep -rn "build_order" src | head -20')) == body
+    assert post(follow, 'f8', f'cd {follow}/src; grep -rn "build_order" .. | head -20') == b''
     print(f'note: a PostToolUse hook that followed a search took {took_follow * 1000:.0f} ms')
 
     # (k) An agent standing below the project root (after `cd backend`, or in

@@ -169,8 +169,9 @@ public enum SearchFollowUp {
     /// Agents chain commands (`git status && grep -rn fooBar src; sed -n …`),
     /// so every pipeline joined by `&&`, `||` or `;` is read: a search may
     /// pass its output only through filters, any other pipeline is allowed
-    /// and makes the command `compound`. A leading `cd dir &&` sets where
-    /// relative paths are read from; a `cd` later on is not followed.
+    /// and makes the command `compound`. A leading `cd dir &&` or `cd dir;`
+    /// sets where relative paths are read from; a `cd` later on is not
+    /// followed.
     static func shellSearch(_ command: String) -> (patterns: [(String, Syntax)], locations: [String], compound: Bool)? {
         guard let tokens = tokens(command) else { return nil }
         var segments: [[String]] = [[]], ops: [String] = []
@@ -184,9 +185,15 @@ public enum SearchFollowUp {
         while segments.count > 1, segments.last?.isEmpty == true, ops.last == ";" {
             segments.removeLast(); ops.removeLast()
         }
-        var index = 0, directories: [String] = []
+        var index = 0, directories: [String] = [], unconditional = false
+        // `cd dir;` as well as `cd dir &&`: in replayed runs with ContextOS on,
+        // 116 of 581 search calls stopped here for beginning `cd <project>;`,
+        // a spelling five times as common there as `&&` (124 calls to 25).
         while index < segments.count, segments[index].first == "cd" {
-            guard segments[index].count == 2, index < ops.count, ops[index] == "&&" else { return nil }
+            guard segments[index].count == 2, index < ops.count, ops[index] == "&&" || ops[index] == ";" else { return nil }
+            // `cd -` goes back to a folder this hook was never told about.
+            if segments[index][1].hasPrefix("-") { return nil }
+            if ops[index] == ";" { unconditional = true }
             directories.append(segments[index][1])
             index += 1
         }
@@ -218,9 +225,13 @@ public enum SearchFollowUp {
         for directory in directories {
             base = directory.hasPrefix("/") || directory.hasPrefix("~") ? directory : (base.isEmpty ? directory : base + "/" + directory)
         }
-        locations = (directories.isEmpty ? [] : [base]) + locations.map { path in
+        let named = locations
+        locations = (directories.isEmpty ? [] : [base]) + named.map { path in
             path.hasPrefix("/") || path.hasPrefix("~") || base.isEmpty ? path : base + "/" + path
         }
+        // After `cd dir;` the search runs even when the `cd` failed, from
+        // where the shell was: its paths must stay in the project from there too.
+        if unconditional { locations += named }
         return (patterns, locations, others)
     }
 

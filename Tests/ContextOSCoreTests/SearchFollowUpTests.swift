@@ -54,6 +54,31 @@ final class SearchFollowUpTests: XCTestCase {
         XCTAssertEqual(names(#"grep -rniE "sanitiz|safeSession|session.*file" src"#), ["safeSession"])
     }
 
+    func testALeadingCdMayEndWithASemicolon() {
+        // Agents write `cd <project>; …` as often as `cd <project> && …`.
+        XCTAssertEqual(names(#"cd src; grep -rn "fooBar" . | head -20"#), ["fooBar"])
+        XCTAssertEqual(names("cd \(root.path); sed -n 1,20p src/a.py; grep -rn fooBar src tests"), ["fooBar"])
+        XCTAssertEqual(names("cd src\ngrep -rn fooBar ."), ["fooBar"])
+        XCTAssertEqual(names(#"cd src; cd lib && grep -rn fooBar ."#), ["fooBar"])
+        XCTAssertEqual(SearchFollowUp.shellSearch("cd src; grep -rn fooBar lib")?.locations, ["src", "src/lib", "lib"])
+        XCTAssertEqual(SearchFollowUp.shellSearch("cd src && grep -rn fooBar lib")?.locations, ["src", "src/lib"])
+        // The folder, and every path from it, must still be inside the project;
+        // after `;` also from where the shell was, in case the `cd` failed.
+        XCTAssertNil(names(#"cd /tmp; grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd ..; grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd src; grep -rn fooBar ../../other"#))
+        XCTAssertNil(names(#"cd src; grep -rn fooBar ../docs"#))
+        XCTAssertEqual(names(#"cd src && grep -rn fooBar ../docs"#), ["fooBar"])
+        // Only a leading `cd`, and only joined by `&&` or `;`.
+        XCTAssertNil(names(#"cd src || grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd src | grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd src; ls; cd lib; grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd src;"#))
+        // `cd -` is the previous folder, which may be anywhere.
+        XCTAssertNil(names(#"cd -; grep -rn fooBar ."#))
+        XCTAssertNil(names(#"cd - && grep -rn fooBar ."#))
+    }
+
     func testAChainedCommandIsNeverReadAsAnEmptySearch() {
         let chained = bash(#"git status --short && grep -rn fooBar src"#, output: "")
         XCTAssertEqual(chained?.compound, true)
