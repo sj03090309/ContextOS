@@ -77,6 +77,63 @@ final class LongSessionNoticeTests: XCTestCase {
         XCTAssertNil(notice())
     }
 
+    func testASizeHoveringAtTheLineIsToldOnce() throws {
+        try write([assistant(read: 201_000)])
+        XCTAssertNotNil(notice())
+        for size in [198_000, 201_000, 197_000, 203_000, 160_000, 202_000] {
+            try write([assistant(read: size)])
+            XCTAssertNil(notice(), "\(size)")
+        }
+        // A quarter of a step below the line is a compaction, not a dip.
+        try write([assistant(read: 140_000)])
+        XCTAssertNil(notice())
+        try write([assistant(read: 201_000)])
+        XCTAssertNotNil(notice())
+        // The same one step up: told at 400K, 390K is a dip, 340K is not.
+        try write([assistant(read: 401_000)])
+        XCTAssertNotNil(notice())
+        try write([assistant(read: 390_000)])
+        XCTAssertNil(notice())
+        try write([assistant(read: 402_000)])
+        XCTAssertNil(notice())
+        try write([assistant(read: 340_000)])
+        XCTAssertNil(notice())
+        try write([assistant(read: 402_000)])
+        XCTAssertNotNil(notice())
+    }
+
+    func testNothingIsSaidWhenTheStepCannotBeRecorded() throws {
+        try write([assistant(read: 250_000)])
+        // The state's folder cannot be made: its parent is a file.
+        let blocked = transcript.appendingPathComponent("under-a-file").appendingPathComponent("notices.json")
+        for _ in 0..<3 {
+            XCTAssertNil(LongSessionNotice.lineOnce(hookInput: input(), state: blocked, flag: flag))
+        }
+        XCTAssertNotNil(notice())
+    }
+
+    func testDamagedNumbersAndThingsThatAreNotFilesMeanUnknown() throws {
+        let huge = #"{"type":"assistant","message":{"usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":9223372036854775807}}}"#
+        try write([assistant(read: 250_000), huge])
+        XCTAssertNil(LongSessionNotice.lastPromptTokens(transcript: transcript))
+        XCTAssertNil(notice())
+        try write([assistant(read: 250_000), #"{"type":"assistant","message":{"usage":{"input_tokens":-5,"cache_read_input_tokens":300000}}}"#])
+        XCTAssertNil(LongSessionNotice.lastPromptTokens(transcript: transcript))
+        // A device never ends, a folder is not a transcript; a link to the file is the file.
+        XCTAssertNil(LongSessionNotice.lastPromptTokens(transcript: URL(fileURLWithPath: "/dev/zero")))
+        XCTAssertNil(LongSessionNotice.lastPromptTokens(transcript: folder))
+        try write([assistant(read: 250_000)])
+        let link = folder.appendingPathComponent("link.jsonl")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: transcript)
+        XCTAssertEqual(LongSessionNotice.lastPromptTokens(transcript: link), 251_002)
+        // A state file that is not a file, or far too large, is an empty one.
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        XCTAssertNil(notice())   // cannot be recorded over a folder, so nothing is said
+        try FileManager.default.removeItem(at: state)
+        try Data(count: 65 * 1024 + 1).write(to: state)
+        XCTAssertNotNil(notice())
+    }
+
     func testSessionsAreToldSeparatelyAndTheListStaysShort() throws {
         try write([assistant(read: 250_000)])
         XCTAssertNotNil(notice(session: "a"))

@@ -50,7 +50,7 @@ public enum ClaudeIntegration {
         var snapshot = SettingsSnapshot(transaction: transaction)
         let name = url.lastPathComponent
         guard let original = try snapshot.read(name) else { return }
-        let content = try SettingsTransaction.text(original, file: name)
+        guard let content = ConnectionManager.instructionText(original) else { throw SettingsSafetyError.invalid(name) }
         let changed = try ConnectionManager.removingInstruction(content)
         try transaction.apply([snapshot.change(name, after: Data(changed.utf8))], agent: "Instructions", action: "disconnect")
     }

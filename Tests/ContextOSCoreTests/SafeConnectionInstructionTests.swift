@@ -304,6 +304,24 @@ final class SafeConnectionInstructionTests: XCTestCase {
         XCTAssertThrowsError(try manager.previewDisconnect(.claudeCode))
     }
 
+    func testAByteOrderMarkAtTheStartOfTheFileStays() throws {
+        let marked = "\u{FEFF}" + userText
+        XCTAssertEqual(Array(Data(marked.utf8).prefix(3)), [0xEF, 0xBB, 0xBF])
+        // Connect removing a shipped block.
+        try write(".claude/CLAUDE.md", marked + RetiredInstruction.block746 + "\n")
+        try manager.apply(manager.previewConnect(.claudeCode))
+        XCTAssertEqual(try bytes(".claude/CLAUDE.md"), Data(marked.utf8))
+        // Disconnect removing a recorded one.
+        try RetiredInstruction.connect(.codex, with: manager, block: RetiredInstruction.block616)
+        try write(".codex/AGENTS.md", marked + RetiredInstruction.block616 + "\n")
+        try manager.apply(manager.previewDisconnect(.codex))
+        XCTAssertEqual(try bytes(".codex/AGENTS.md"), Data(marked.utf8))
+        // The project file's own removal.
+        let project = try write("project/CLAUDE.md", marked + RetiredInstruction.block449 + "\n")
+        try ClaudeIntegration.removeInstruction(at: project)
+        XCTAssertEqual(try bytes("project/CLAUDE.md"), Data(marked.utf8))
+    }
+
     func testDisconnectRemovesExactlyARecordedBlockAndNeverCreatesTheFile() throws {
         try write(".codex/AGENTS.md", userText)
         try RetiredInstruction.connect(.codex, with: manager, block: RetiredInstruction.block616)

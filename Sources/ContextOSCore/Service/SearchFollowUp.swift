@@ -205,7 +205,8 @@ public enum SearchFollowUp {
             while end < ops.count, end + 1 < segments.count, ops[end] == "|" { end += 1 }
             let head = segments[index]
             guard let program = head.first else { return nil }
-            if program == "cd" { return nil }
+            // A folder change this hook does not follow: where the search ran is not known.
+            if ["cd", "pushd", "popd"].contains(program) { return nil }
             if let parsed = searchCommand(head) {
                 for next in index + 1 ..< max(index + 1, end + 1) {
                     guard let name = segments[next].first, filters.contains(name) else { return nil }

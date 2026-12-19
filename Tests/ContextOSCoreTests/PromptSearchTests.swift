@@ -152,6 +152,34 @@ final class PromptSearchTests: XCTestCase {
         """)
     }
 
+    func testALongDocumentDoesNotHideTheCodeThatUsesTheName() throws {
+        let root = try write([
+            // Sorts before `src/`, and holds each name on more lines than are kept for one kind.
+            "docs/api.md": (1...250).map { "sync_token \($0) and page_cursor_next" }.joined(separator: "\n") + "\n",
+            "src/z.py": "def refresh(sync_token):\n    return sync_token\n\nsync_token_v2 = page_cursor_next(1)\n"
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ContextService()
+        // The code's whole-name lines were once past the cap, and the name was
+        // said to be in code "only inside a longer name" with `sync_token_v2` listed.
+        let whole = try XCTUnwrap(service.promptSearch(query: "`sync_token` 을 바꿔 주세요", projectRoot: root))
+        XCTAssertTrue(whole.text.hasSuffix("""
+        `sync_token` 252곳(파일 2개):
+          src/z.py:1: def refresh(sync_token):
+          src/z.py:2: return sync_token
+          (그 밖: 문서 250곳)
+
+        """), whole.text)
+        // And a name the code has inside a longer one was said to be absent.
+        let longer = try XCTUnwrap(service.promptSearch(query: "`page_cursor` 를 찾아 주세요", projectRoot: root))
+        XCTAssertTrue(longer.text.hasSuffix("""
+        `page_cursor` 251곳(파일 2개, 코드에서는 더 긴 이름의 일부로만):
+          src/z.py:4: sync_token_v2 = page_cursor_next(1)
+          (그 밖: 문서 250곳)
+
+        """), longer.text)
+    }
+
     func testOnlyLettersDigitsAndUnderscoreContinueAName() {
         func alone(_ term: String, _ line: String) -> Bool { PromptSearch.standsAlone(term, in: Substring(line)) }
         XCTAssertTrue(alone("estimate", "x = estimate(1)"))

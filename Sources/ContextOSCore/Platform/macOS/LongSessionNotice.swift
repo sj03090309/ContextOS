@@ -18,6 +18,8 @@ public enum LongSessionNotice {
     /// single tool result line can be over 100 KB.
     static let tailBytes = 512 * 1024
     static let maximumSessions = 64
+    /// No request is this large. A bigger number is a damaged line, not a size.
+    static let maximumPromptTokens = 10_000_000
 
     /// Its presence turns the notice off.
     public static func flagURL() -> URL {
@@ -43,7 +45,8 @@ public enum LongSessionNotice {
     }
 
     /// The notice for this prompt, or nil. Said once per step: at 200K, then
-    /// at 400K and so on; after a compaction the steps start over.
+    /// at 400K and so on; after a compaction the steps start over. Said only
+    /// when the step could be recorded, or it would be said on every prompt.
     public static func lineOnce(hookInput: [String: Any], state: URL = stateURL(), flag: URL = flagURL(),
                                 now: Date = Date()) -> String? {
         guard isEnabled(flag: flag), HookClient(hookInput: hookInput) == .claudeCode,
@@ -53,13 +56,15 @@ public enum LongSessionNotice {
         let step = tokens / stepTokens
         var records = load(state)
         let told = records.first(where: { $0.session == session })?.step ?? 0
-        guard step != told else { return nil }
-        // Smaller than what was told: the conversation was compacted, so the
-        // next crossing is news again. Recorded without a notice.
+        // Well below what was told: the conversation was compacted, so the
+        // next crossing is news again; recorded without a notice. A size that
+        // only dips under the line it crossed (a request can be a little
+        // smaller than the one before) is not, or each dip would repeat it.
+        guard step > told || tokens <= told * stepTokens - stepTokens / 4 else { return nil }
         records.removeAll { $0.session == session }
         if step > 0 { records.append(Record(session: session, step: step, at: now.timeIntervalSince1970)) }
-        save(Array(records.suffix(maximumSessions)), to: state)
-        return step > told ? line(tokens: tokens) : nil
+        guard save(Array(records.suffix(maximumSessions)), to: state), step > told else { return nil }
+        return line(tokens: tokens)
     }
 
     public static func line(tokens: Int) -> String {
@@ -73,11 +78,13 @@ public enum LongSessionNotice {
     /// end holds none, or when a compaction came after it: the next request
     /// is then far smaller than the last one recorded.
     public static func lastPromptTokens(transcript: URL) -> Int? {
-        guard let handle = try? FileHandle(forReadingFrom: transcript) else { return nil }
+        // Only a file: a pipe or a device would never end.
+        guard isFile(transcript), let handle = try? FileHandle(forReadingFrom: transcript) else { return nil }
         defer { try? handle.close() }
         guard let end = try? handle.seekToEnd() else { return nil }
         let start = end > UInt64(tailBytes) ? end - UInt64(tailBytes) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.readToEnd() else { return nil }
+        guard (try? handle.seek(toOffset: start)) != nil,
+              let data = try? handle.read(upToCount: tailBytes) else { return nil }
         var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
         // A tail that starts mid-file starts mid-line.
         if start > 0, !lines.isEmpty { lines.removeFirst() }
@@ -87,12 +94,18 @@ public enum LongSessionNotice {
             // A subagent's requests are its own conversation.
             guard object["type"] as? String == "assistant", object["isSidechain"] as? Bool != true,
                   let usage = (object["message"] as? [String: Any])?["usage"] as? [String: Any] else { continue }
-            let total = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
+            let parts = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                .map { (usage[$0] as? NSNumber)?.intValue ?? 0 }
+            guard parts.allSatisfy({ (0...maximumPromptTokens).contains($0) }) else { return nil }
+            let total = parts.reduce(0, +)
             // An error placeholder carries zero usage: keep looking.
             if total > 0 { return total }
         }
         return nil
+    }
+
+    private static func isFile(_ url: URL) -> Bool {
+        (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
     }
 
     private struct Record: Codable {
@@ -102,16 +115,17 @@ public enum LongSessionNotice {
     }
 
     private static func load(_ url: URL) -> [Record] {
-        guard let data = try? Data(contentsOf: url), data.count <= 64 * 1024,
+        guard isFile(url), let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 64 * 1024,
+              let data = try? Data(contentsOf: url),
               let records = try? JSONDecoder().decode([Record].self, from: data) else { return [] }
         return records
     }
 
     /// Best effort: two sessions writing at once can lose one record, which
-    /// at worst repeats one notice.
-    private static func save(_ records: [Record], to url: URL) {
-        guard let data = try? JSONEncoder().encode(records) else { return }
+    /// at worst repeats one notice. False when nothing was written.
+    private static func save(_ records: [Record], to url: URL) -> Bool {
+        guard let data = try? JSONEncoder().encode(records) else { return false }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        return (try? data.write(to: url, options: .atomic)) != nil
     }
 }

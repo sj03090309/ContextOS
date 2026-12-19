@@ -200,8 +200,9 @@ public struct ConnectionManager: Sendable {
                 data = editor.data
             case .instruction:
                 let name = (mutation.file as NSString).lastPathComponent
-                let text = try SettingsTransaction.text(data, file: name)
                 // Already gone: nothing to write, and no empty file to create.
+                guard let current = data else { continue }
+                guard let text = Self.instructionText(current) else { throw SettingsSafetyError.invalid(name) }
                 guard let range = try Self.instructionRange(text) else { continue }
                 guard Self.ownsInstruction(text[range], recorded: mutation.after) else { throw SettingsSafetyError.conflict(name) }
                 data = Data(try Self.removingInstruction(text).utf8)
@@ -345,6 +346,13 @@ public struct ConnectionManager: Sendable {
         return a.lowerBound..<b.upperBound
     }
 
+    /// An instruction file's text, nil when it is not UTF-8. Decoded so that
+    /// a byte-order mark at its start stays in the text: `String(data:encoding:)`
+    /// drops it, and removing the block would take three bytes that are not ours.
+    static func instructionText(_ data: Data) -> String? {
+        String(data: data, encoding: .utf8) == nil ? nil : String(decoding: data, as: UTF8.self)
+    }
+
     /// `text` without its marked block and the line break written after it;
     /// every other byte stays.
     static func removingInstruction(_ text: String) throws -> String {
@@ -403,7 +411,7 @@ public struct ConnectionManager: Sendable {
         let data: Data?
         do { data = try snapshot.read(file) } catch { return .unreadable }
         guard let data else { return .absent }
-        guard let text = String(data: data, encoding: .utf8) else { return .unreadable }
+        guard let text = instructionText(data) else { return .unreadable }
         return instructionLeftover(text, recorded: recorded)
     }
 

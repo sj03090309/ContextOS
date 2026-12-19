@@ -77,6 +77,10 @@ final class SearchFollowUpTests: XCTestCase {
         // `cd -` is the previous folder, which may be anywhere.
         XCTAssertNil(names(#"cd -; grep -rn fooBar ."#))
         XCTAssertNil(names(#"cd - && grep -rn fooBar ."#))
+        // `pushd` moves like `cd`, and is not read as one.
+        XCTAssertNil(names(#"pushd /etc; grep -rn fooBar ."#))
+        XCTAssertNil(names(#"pushd src && grep -rn fooBar . && popd"#))
+        XCTAssertNil(names(#"grep -rn fooBar src; popd"#))
     }
 
     func testAFileListSearchIsNotFollowed() {

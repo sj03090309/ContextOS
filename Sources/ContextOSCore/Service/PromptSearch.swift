@@ -218,6 +218,12 @@ public enum PromptSearch {
         let needles = terms.map { Data($0.text.utf8) }
         let deadline = now().addingTimeInterval(timeLimit)
         var bytes = 0
+        // Lines kept per term: whole-name and longer-name lines, each counted
+        // apart for code and for documents. Under one shared cap a long
+        // document that sorts first filled the list, the code after it was
+        // never seen, and a name the code uses was reported as used only
+        // inside longer names, or as absent.
+        var kept = Array(repeating: [0, 0, 0, 0], count: terms.count)
         for path in paths {
             if now() > deadline || bytes > maxTotalBytes { break }
             result.searched += 1
@@ -226,19 +232,16 @@ public enum PromptSearch {
             let present = needles.indices.filter { data.range(of: needles[$0]) != nil }
             guard !present.isEmpty else { continue }
             let text = String(decoding: data, as: UTF8.self)
+            let document = isDocument(path) ? 1 : 0
             for (number, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 for index in present where line.contains(terms[index].text) {
-                    if !terms[index].isCode || standsAlone(terms[index].text, in: line) {
-                        result.counts[index] += 1
-                        if result.hits[index].count <= maxCodeHits * 2 {
-                            result.hits[index].append(Hit(path: path, line: number + 1, text: String(line)))
-                        }
-                    } else {
-                        result.partialCounts[index] += 1
-                        if result.partial[index].count <= maxCodeHits * 2 {
-                            result.partial[index].append(Hit(path: path, line: number + 1, text: String(line)))
-                        }
-                    }
+                    let whole = !terms[index].isCode || standsAlone(terms[index].text, in: line)
+                    if whole { result.counts[index] += 1 } else { result.partialCounts[index] += 1 }
+                    let slot = (whole ? 0 : 2) + document
+                    guard kept[index][slot] <= maxCodeHits * 2 else { continue }
+                    kept[index][slot] += 1
+                    let hit = Hit(path: path, line: number + 1, text: String(line))
+                    if whole { result.hits[index].append(hit) } else { result.partial[index].append(hit) }
                 }
             }
         }
@@ -339,9 +342,13 @@ public enum PromptSearch {
                 paths.insert(hit.path)
             }
             var grouped: [(path: String, lines: [Int])] = []
-            var imports = Set<String>(), documents = 0
+            var imports = Set<String>()
+            // Every code line is kept here (more than `maxCodeHits` was
+            // answered above), so the rest of the count is documents, also
+            // those past what was kept.
+            let documents = count - code.count
             for hit in hits where !listed.contains(hit) && !inBlock(hit) {
-                if isDocument(hit.path) { documents += 1; continue }
+                if isDocument(hit.path) { continue }
                 if isImport(hit.text) { imports.insert(hit.path); continue }
                 if let at = grouped.firstIndex(where: { $0.path == hit.path }) { grouped[at].lines.append(hit.line) }
                 else { grouped.append((hit.path, [hit.line])) }

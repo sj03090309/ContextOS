@@ -47,6 +47,25 @@ public struct AgentPaths: Equatable, Sendable {
         return target.isEmpty ? root : root + "/" + target
     }
 
+    /// The project-relative files that the paths written in `text` name when
+    /// read from the agent's folder: `src/util.py` typed in `backend` is
+    /// `backend/src/util.py` if that file exists. Empty at the root, where a
+    /// written path already reads as the index holds it.
+    func filesNamedFromHere(in text: String, projectRoot: URL) -> [String] {
+        guard !folder.isEmpty else { return [] }
+        return TextTokens.fileReferences(in: text).prefix(8).compactMap { reference in
+            let written = reference.hasPrefix("./") ? String(reference.dropFirst(2)) : reference
+            guard !written.hasPrefix("/"), !written.split(separator: "/").contains("..") else { return nil }
+            let path = folder + "/" + written
+            var isFolder: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: projectRoot.appendingPathComponent(path).path, isDirectory: &isFolder)
+            return exists && !isFolder.boolValue ? path : nil
+        }
+    }
+
+    /// Whether a project-relative path lies under the agent's folder.
+    func holds(_ path: String) -> Bool { !folder.isEmpty && path.hasPrefix(folder + "/") }
+
     /// The agent's folder and each folder above it, below the root.
     var foldersBelowRoot: [String] {
         var parts = folder.split(separator: "/"), found: [String] = []

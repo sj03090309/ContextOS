@@ -105,6 +105,38 @@ final class PromptHookSubfolderTests: XCTestCase {
         XCTAssertEqual(body.snippetName, "ship_order")
     }
 
+    func testAWrittenPathIsAlsoReadFromTheAgentsFolder() throws {
+        try write("src/util.py", "def root_helper():\n    return 1\n")
+        try write("backend/src/util.py", "def backend_helper():\n    return 2\n")
+        try write("frontend/src/util.py", "def frontend_helper():\n    return 3\n")
+        try write("tools/src/util.py", "def tools_helper():\n    return 4\n")
+        let service = ContextService(useGitSignals: false)
+        let head = "[ContextOS] 요청에 나온 이름이 있는 파일:\n"
+        // At the root the path is the root's file, as before.
+        let atRoot = try XCTUnwrap(service.promptContext(query: "src/util.py 를 고쳐줘", projectRoot: root))
+        XCTAssertEqual(atRoot.text, head + "- src/util.py\n")
+        // In `backend` it may be either: the one under the agent's folder first, the root's too.
+        let inside = try XCTUnwrap(service.promptContext(query: "src/util.py 를 고쳐줘", projectRoot: root, paths: standing(in: "backend")))
+        XCTAssertEqual(inside.text, head + "- src/util.py\n- \(absolute)/src/util.py\n")
+        XCTAssertEqual(inside.shownPaths, ["backend/src/util.py", "src/util.py"])
+        // A bare file name four files answer to names none of them at the root …
+        XCTAssertNil(try service.promptContext(query: "util.py 를 고쳐줘", projectRoot: root, paths: standing(in: "backend")))
+        // … but the one in the folder the agent stands in is that file.
+        let standingInIt = try XCTUnwrap(service.promptContext(query: "util.py 를 고쳐줘", projectRoot: root,
+                                                               paths: standing(in: "frontend/src")))
+        XCTAssertEqual(standingInIt.text, head + "- util.py\n")
+        // With three, all are named, and the two-file cap keeps the one under the agent's folder.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("src/util.py"))
+        let capped = try XCTUnwrap(service.promptContext(query: "util.py 를 고쳐줘", projectRoot: root, paths: standing(in: "frontend")))
+        XCTAssertEqual(capped.shownPaths.first, "frontend/src/util.py")
+        XCTAssertEqual(capped.shownPaths.count, 2)
+        // A path that leaves the folder, a folder, or a file that is not there adds nothing.
+        XCTAssertEqual(standing(in: "backend").filesNamedFromHere(in: "../src/util.py src missing/x.py /etc/hosts.txt", projectRoot: root), [])
+        XCTAssertEqual(standing(in: "backend").filesNamedFromHere(in: "./src/util.py 와 app/orders.py", projectRoot: root),
+                       ["backend/src/util.py", "backend/app/orders.py"])
+        XCTAssertEqual(AgentPaths.atRoot.filesNamedFromHere(in: "src/util.py", projectRoot: root), [])
+    }
+
     func testPromptSearchListsHitsFromTheAgentsFolder() throws {
         let service = ContextService(useGitSignals: false)
         let prompt = "`build_order` 가 할인을 두 번 빼고 cartTotal 은 개수를 돌려줘요"

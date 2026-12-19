@@ -115,9 +115,12 @@ public struct UsageWidgetView: View {
         if size == .medium { return 6 }
         return showsTime && size == .large ? 8 : 12
     }
-    /// Nothing to compare once the snapshot is old: its "today" may be another day.
+    /// Nothing to compare once the snapshot is old: its "today" may be another
+    /// day. Nor while the day is still being read: the app hides it then too,
+    /// a total that is not all there yet reads as a quiet day.
     private var dayComparison: WidgetDayComparison? {
-        old ? nil : WidgetDayComparison(today: snapshot.today, yesterday: snapshot.yesterday)
+        old || snapshot.health == "기록 집계 중" ? nil
+            : WidgetDayComparison(today: snapshot.today, yesterday: snapshot.yesterday)
     }
     private var old: Bool { snapshot.stale(at: now) }
     private var status: String {
@@ -271,7 +274,7 @@ public struct UsageWidgetView: View {
             rankRow(rank, points: 14)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("오늘 가장 많이 쓴 \(rankName) \(rank.name), \(rank.tokens) 토큰")
+        .accessibilityLabel("\(old ? "마지막 집계에서" : "오늘") 가장 많이 쓴 \(rankName) \(rank.name), \(rank.tokens) 토큰")
     }
     /// Seven unlabelled bars: the shape of the week beside today's figure.
     private var miniChart: some View {

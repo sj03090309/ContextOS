@@ -194,7 +194,15 @@ public struct ContextService: Sendable {
         if !Self.mayNameAFile(query: query, written: written, names: names, marked: marked, projectRoot: projectRoot) {
             return nil
         }
-        let ranked = try rankedContext(query: query, projectRoot: projectRoot, tokenBudget: Int.max)
+        // Below the root a written path may be meant from where the agent
+        // stands (`src/util.py` in `backend`), and the ranking reads paths
+        // from the root only, taking a root file of that name as the one
+        // meant. The file it names from the agent's folder is asked for as
+        // well; which of the two was meant is not guessed, both are listed.
+        let fromHere = paths.filesNamedFromHere(in: query, projectRoot: projectRoot)
+        let ranked = try rankedContext(query: fromHere.isEmpty ? query : query + "\n" + fromHere.joined(separator: " "),
+                                       projectRoot: projectRoot, tokenBudget: Int.max)
+        let namedFromHere = Set(fromHere.map { $0.lowercased() })
         // A CamelCase word that is the project's or a target's name is the
         // product being talked about unless the writer marked it as code.
         let products = Self.productNames(projectRoot: projectRoot, paths: ranked.index.files.map(\.relativePath))
@@ -240,7 +248,10 @@ public struct ContextService: Sendable {
                 definitions[symbol.name.lowercased(), default: []].append((file.path, symbol))
             }
         }
+        // The file a path names from the agent's folder is one file, however
+        // many others share its name.
         let named = Set(fileNamed.values.filter { $0.count <= ContextOptimizer.maxNamedDefinitions }.joined())
+            .union(candidates.map(\.path).filter { namedFromHere.contains($0.lowercased()) })
         var namedSymbols: [String: [Symbol]] = [:]
         for found in definitions.values {
             // Where a file spells the name as the prompt does (`formatDuration`),
@@ -258,7 +269,14 @@ public struct ContextService: Sendable {
         // implementation files defining a named symbol, then tests.
         let passed = candidates.filter { named.contains($0.path) || namedSymbols[$0.path] != nil }
         let others = passed.filter { !named.contains($0.path) }
-        let ordered = passed.filter { named.contains($0.path) } + others.filter { !isTest($0) } + others.filter(isTest)
+        // Of several files a name fits, the one the path names from the
+        // agent's folder comes first, then those under that folder: the cap
+        // below must not keep two from elsewhere and drop the nearest.
+        let namedFiles = passed.filter { named.contains($0.path) }
+        let nearest = namedFiles.filter { namedFromHere.contains($0.path.lowercased()) }
+        let near = namedFiles.filter { !namedFromHere.contains($0.path.lowercased()) && paths.holds($0.path) }
+        let far = namedFiles.filter { !namedFromHere.contains($0.path.lowercased()) && !paths.holds($0.path) }
+        let ordered = nearest + near + far + others.filter { !isTest($0) } + others.filter(isTest)
         // Drop files already injected on the previous prompt, then cap — so a
         // long session doesn't re-inject the same files every turn.
         let shown = ordered.filter { !excluding.contains($0.path) }.prefix(maxFiles)
