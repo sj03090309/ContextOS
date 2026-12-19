@@ -79,6 +79,34 @@ final class SearchFollowUpTests: XCTestCase {
         XCTAssertNil(names(#"cd - && grep -rn fooBar ."#))
     }
 
+    func testAFileListSearchIsNotFollowed() {
+        // `-l` asks which files hold the name, not what the name is.
+        for command in [
+            #"grep -l fooBar src/a.py"#,
+            #"grep -rl fooBar src"#,
+            #"grep -lr fooBar src"#,
+            #"grep -rln "fooBar" src | head"#,
+            #"grep -r --files-with-matches fooBar src"#,
+            #"rg -l fooBar src"#,
+            #"rg --files-with-matches fooBar"#,
+            #"git grep -l fooBar"#,
+            #"git grep --name-only fooBar"#
+        ] {
+            XCTAssertNil(names(command, output: "src/a.py\n"), command)
+            XCTAssertNil(names(command, output: ""), command)   // nor is its silence "found nowhere"
+        }
+        // Chained with another search, only that search's names are read, and
+        // the command is chained: printing nothing is not "found nowhere".
+        XCTAssertEqual(names(#"grep -rln "fooBar" tests | head; grep -n "def bazQux" src/a.py"#), ["bazQux"])
+        let chained = bash(#"grep -rl fooBar tests; grep -rn bazQux src"#, output: "")
+        XCTAssertEqual(chained?.names, ["bazQux"])
+        XCTAssertEqual(chained?.isEmpty, false)
+        // An `l` inside an option's value is not the flag; rg's `-L` follows links.
+        XCTAssertEqual(names(#"grep -rn --include=*.l -e fooBar src"#), ["fooBar"])
+        XCTAssertEqual(names(#"rg -n -tlua fooBar src"#), ["fooBar"])
+        XCTAssertEqual(names(#"rg -L fooBar src"#), ["fooBar"])
+    }
+
     func testAChainedCommandIsNeverReadAsAnEmptySearch() {
         let chained = bash(#"git status --short && grep -rn fooBar src"#, output: "")
         XCTAssertEqual(chained?.compound, true)

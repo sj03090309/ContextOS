@@ -20,7 +20,7 @@ public enum SearchFollowUp {
         public var names: [String]
         /// The output the agent already has, to skip a body it already shows.
         public var output: String
-        /// Non-empty output lines (hit lines, or files for `-l`).
+        /// Non-empty output lines (hit lines, or files from the Grep tool's file list).
         public var hitLines: Int
         /// The command also ran something other than the search (`git status
         /// && grep …`), so its output is not only hits.
@@ -247,11 +247,14 @@ public enum SearchFollowUp {
         "path-separator", "pre", "pre-glob", "engine", "ignore-file", "dfa-size-limit", "regex-size-limit"]
     /// Options that change what the output means: inverted, counted, quiet,
     /// files without a match, patterns from a file, rewritten matches, a pager.
-    private static let grepRejectedShort: Set<Character> = ["v", "c", "L", "q", "f", "O", "z"]
-    private static let rgRejectedShort: Set<Character> = ["v", "c", "q", "f", "r"]
+    /// A file list (`-l`) asks where a name is used, not what it is: of the 13
+    /// bodies replayed runs got for a name only such a search wrote, the next
+    /// call read none.
+    private static let grepRejectedShort: Set<Character> = ["v", "c", "l", "L", "q", "f", "O", "z"]
+    private static let rgRejectedShort: Set<Character> = ["v", "c", "l", "q", "f", "r"]
     private static let rejectedLong: Set<String> = [
-        "invert-match", "count", "count-matches", "files-without-match", "quiet", "silent", "file", "files",
-        "replace", "json", "and", "or", "not", "null-data", "open-files-in-pager", "type-list"]
+        "invert-match", "count", "count-matches", "files-with-matches", "name-only", "files-without-match", "quiet",
+        "silent", "file", "files", "replace", "json", "and", "or", "not", "null-data", "open-files-in-pager", "type-list"]
 
     /// One `grep`/`egrep`/`fgrep`/`rg`/`git grep` command's patterns.
     static func searchCommand(_ words: [String]) -> (patterns: [String], syntax: Syntax, locations: [String])? {

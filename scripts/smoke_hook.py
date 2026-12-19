@@ -289,6 +289,7 @@ with tempfile.TemporaryDirectory(prefix='contextos-hook-') as directory:
     # leave the project had that `cd` failed.
     assert followed(post(follow, 'f7', f'cd {follow}; grep -rn "build_order" src | head -20')) == body
     assert post(follow, 'f8', f'cd {follow}/src; grep -rn "build_order" .. | head -20') == b''
+    assert post(follow, 'f9', 'grep -rl "build_order" src') == b''             # which files, not what it is
     print(f'note: a PostToolUse hook that followed a search took {took_follow * 1000:.0f} ms')
 
     # (k) An agent standing below the project root (after `cd backend`, or in
