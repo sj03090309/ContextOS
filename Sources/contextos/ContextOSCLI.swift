@@ -129,17 +129,18 @@ struct RestoreSettings: ParsableCommand {
     }
 }
 
-/// "claude.ai 커넥터·안 쓴 스킬 설명 빼기" for Claude Code, managed apart from the
-/// connection. Preview first, like connect; only --apply writes, with a
+/// "claude.ai 커넥터·안 쓴 스킬 설명 빼기" for Claude Code (with unused synced
+/// claude.ai plugins and the desktop app's plugin-suggestion tools), managed
+/// apart from the connection. Preview first, like connect; only --apply writes, with a
 /// private backup. Transcripts are read for skill names and counts only.
 struct SlimCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "slim",
-        abstract: "Preview turning off claude.ai connectors and unused skill descriptions in Claude Code; off unless applied.")
+        abstract: "Preview turning off claude.ai connectors, unused skill descriptions, unused synced plugins and plugin-suggestion tools in Claude Code; off unless applied.")
     // Literals: the portable build has no settings code to read them from.
     @Option(help: "Claude Code (the only tool with this setting).") var agent: String = "Claude Code"
     @Flag(help: "Remove what ContextOS wrote.") var off = false
-    @Option(help: "Days of Claude Code transcripts to read for skill use, 1-365. Default 30.") var days: Int = 30
+    @Option(help: "Days of Claude Code transcripts to read for skill, plugin and tool use, 1-365. Default 30.") var days: Int = 30
     @Flag(help: "Apply the reviewed change, with a private local backup.") var apply = false
 
     func run() throws {
@@ -153,6 +154,8 @@ struct SlimCommand: ParsableCommand {
             var parts: [String] = []
             if state.connectorsOff { parts.append("커넥터 끔") }
             if !state.skills.isEmpty { parts.append("스킬 \(state.skills.count)개 이름만") }
+            if !state.plugins.isEmpty { parts.append("동기화 플러그인 \(state.plugins.count)개 끔") }
+            if !state.tools.isEmpty { parts.append("추천 도구 \(state.tools.count)개 뺌") }
             print("현재: 켜짐 · " + parts.joined(separator: ", "))
         } else {
             print("현재: 꺼짐")

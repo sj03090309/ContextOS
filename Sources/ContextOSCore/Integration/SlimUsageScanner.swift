@@ -1,9 +1,9 @@
 import Foundation
 import Darwin
 
-/// What Claude Code transcripts of the last N days say about skills and
-/// claude.ai connectors. Names and counts only: no prompt or tool text is
-/// kept, printed or stored.
+/// What Claude Code transcripts of the last N days say about skills,
+/// claude.ai connectors and tools. Names and counts only: no prompt or tool
+/// text is kept, printed or stored.
 struct SlimUsage: Equatable, Sendable {
     /// Skills in the most recent full listing of each project folder, with
     /// the skills added to it later in that project.
@@ -17,17 +17,21 @@ struct SlimUsage: Equatable, Sendable {
     var used: Set<String> = []
     /// `mcp__claude_ai_<Server>__*` calls per server ("Google Drive").
     var connectorCalls: [String: Int] = [:]
+    /// Calls per tool name, every `tool_use` block of main and subagent
+    /// threads ("Bash", "mcp__plugin_design_figma__search").
+    var toolCalls: [String: Int] = [:]
     /// Transcript files read.
     var transcripts = 0
-    /// More transcripts in the window than `maxFiles`: the rest were not
-    /// read, so a skill may look unused when it was used.
+    /// More transcripts in the window than `maxFiles` (or more distinct tool
+    /// names than `maxToolNames`): the rest were not read or counted, so a
+    /// skill, plugin or tool may look unused when it was used.
     var truncated = false
 }
 
 /// Streams `~/.claude/projects/*/*.jsonl` (main threads) and
 /// `*/<session>/subagents/**/*.jsonl` modified within the window. Each file is
-/// read in 1 MiB chunks and searched for a few byte patterns. Skill and slash
-/// command names are read from the bytes after a hit (any hit counts as a
+/// read in 1 MiB chunks and searched for a few byte patterns. Skill, slash
+/// command and tool names are read from the bytes after a hit (any hit counts as a
 /// use, so in doubt a skill keeps its text); only skill listings and lines
 /// that look like a connector tool call are decoded, and never a line over
 /// `maxLine`.
@@ -35,9 +39,10 @@ enum SlimUsageScanner {
     static let chunkSize = 1 << 20
     static let maxLine = 8 << 20
     static let maxFiles = 20_000
+    static let maxToolNames = 10_000
 
     enum Pattern: CaseIterable {
-        case listing, invoked, skill, command, connector
+        case listing, invoked, skill, command, connector, toolUse
         var bytes: [UInt8] {
             switch self {
             case .listing: Array(#""type":"skill_listing""#.utf8)
@@ -45,13 +50,14 @@ enum SlimUsageScanner {
             case .skill: Array(#""name":"Skill""#.utf8)
             case .command: Array("<command-name>".utf8)
             case .connector: Array(#""name":"mcp__claude_ai_"#.utf8)
+            case .toolUse: Array(#""type":"tool_use""#.utf8)
             }
         }
         /// A byte of the pattern that is rare in transcripts: `memchr` finds
         /// it at memory speed, where `memmem` stops at every quote.
         var anchor: Int {
             switch self {
-            case .listing, .invoked, .connector: bytes.firstIndex(of: 95)!  // _
+            case .listing, .invoked, .connector, .toolUse: bytes.firstIndex(of: 95)!  // _
             case .skill: 6  // :
             case .command: 0  // <
             }
@@ -85,6 +91,10 @@ enum SlimUsageScanner {
         for (file, project) in found.files {
             let read = scanFile(file, patterns: project == nil ? subagentPatterns : Pattern.allCases,
                                 names: { usage.used.insert($0) },
+                                tools: { name in
+                                    if usage.toolCalls[name] == nil, usage.toolCalls.count >= maxToolNames { usage.truncated = true }
+                                    else { usage.toolCalls[name, default: 0] += 1 }
+                                },
                                 lines: { record($0, project: project, usage: &usage, latest: &latest) })
             if read { usage.transcripts += 1 }
         }
@@ -162,9 +172,11 @@ enum SlimUsageScanner {
     }
 
     /// Reads `url` chunk by chunk: `names` gets skill and command names
-    /// found after a hit, `lines` each line to decode (once per line). False
-    /// when the file could not be opened.
-    static func scanFile(_ url: URL, patterns: [Pattern], names: (String) -> Void, lines: (Data) -> Void) -> Bool {
+    /// found after a hit, `tools` the name of each tool_use block, `lines`
+    /// each line to decode (once per line). False when the file could not be
+    /// opened.
+    static func scanFile(_ url: URL, patterns: [Pattern], names: (String) -> Void, tools: (String) -> Void = { _ in },
+                         lines: (Data) -> Void) -> Bool {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
@@ -184,7 +196,7 @@ enum SlimUsageScanner {
             if let last = pending.lastIndex(of: 10) {
                 var start = 0
                 if skipping, let end = pending.firstIndex(of: 10) { start = end + 1; skipping = false }
-                if start <= last { search(pending, start..<(last + 1), patterns, names: names, lines: lines) }
+                if start <= last { search(pending, start..<(last + 1), patterns, names: names, tools: tools, lines: lines) }
                 pending.removeSubrange(0...last)
             } else if pending.count > maxLine {
                 pending.removeAll(keepingCapacity: true)
@@ -196,7 +208,7 @@ enum SlimUsageScanner {
     }
 
     private static func search(_ bytes: [UInt8], _ region: Range<Int>, _ patterns: [Pattern],
-                               names: (String) -> Void, lines: (Data) -> Void) {
+                               names: (String) -> Void, tools: (String) -> Void, lines: (Data) -> Void) {
         var decode = Set<Range<Int>>()
         bytes.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -220,10 +232,12 @@ enum SlimUsageScanner {
                         // A tool_use block names its type just before its id and name.
                         let window = max(region.lowerBound, offset - 120)..<offset
                         if contains(buffer, window, Array(#""type":"tool_use""#.utf8)) { decode.insert(lineRange(base, region, offset, lineEnd)) }
+                    case .toolUse:
+                        if let name = toolName(buffer, after..<min(lineEnd, after + 400)) { tools(name) }
                     case .listing, .invoked:
                         decode.insert(lineRange(base, region, offset, lineEnd))
                     }
-                    from = pattern == .skill || pattern == .command ? after : lineEnd + 1
+                    from = [.skill, .command, .toolUse].contains(pattern) ? after : lineEnd + 1
                 }
             }
         }
@@ -253,6 +267,26 @@ enum SlimUsageScanner {
         while end < range.upperBound, end - begin <= 128, buffer[end] != 34, buffer[end] != 92 { end += 1 }
         guard end < range.upperBound, buffer[end] == 34 else { return nil }
         return commandLike(String(decoding: UnsafeBufferPointer(rebasing: buffer[begin..<end]), as: UTF8.self))
+    }
+
+    /// `"name":"<tool>"` within `range`, right after a block's
+    /// `"type":"tool_use"` (its id comes between) and before its `"input"`.
+    /// Up to 200 bytes, stopped at an escape: only the name is kept.
+    static func toolName(_ buffer: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> String? {
+        let key = Array(#""name":""#.utf8), input = Array(#""input":"#.utf8)
+        guard let base = buffer.baseAddress else { return nil }
+        var range = range
+        if range.count >= input.count,
+           let stop = input.withUnsafeBufferPointer({ memmem(base + range.lowerBound, range.count, $0.baseAddress, $0.count) }) {
+            range = range.lowerBound..<UnsafeRawPointer(base).distance(to: UnsafeRawPointer(stop))
+        }
+        guard range.count > key.count,
+              let hit = key.withUnsafeBufferPointer({ memmem(base + range.lowerBound, range.count, $0.baseAddress, $0.count) }) else { return nil }
+        let begin = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit)) + key.count
+        var end = begin
+        while end < range.upperBound, end - begin < 200, buffer[end] != 34, buffer[end] != 92, buffer[end] >= 32 { end += 1 }
+        guard end > begin else { return nil }
+        return String(decoding: UnsafeBufferPointer(rebasing: buffer[begin..<end]), as: UTF8.self)
     }
 
     /// The name before `</command-name>` within `range`.

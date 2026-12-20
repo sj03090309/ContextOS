@@ -73,6 +73,8 @@ final class SlimTests: XCTestCase {
             toolCall("mcp__other__thing")
         ])
         try transcript("-p1/s1/subagents/agent-1.jsonl", [skillCall("sub-used"), skillCall("docx")])
+        // The suggestion tools were used: the cases here are about connectors and skills.
+        try transcript("-p1/s2.jsonl", Slim.suggestionTools.map(toolCall))
         // Older than the window: neither its listing nor its calls count.
         try transcript("-p2/old.jsonl", [listing(["ancient"], at: "2026-10-01T00:00:00.000Z"), skillCall("alpha"),
                                          toolCall("mcp__claude_ai_Gmail__send")], age: 40)
@@ -100,7 +102,7 @@ final class SlimTests: XCTestCase {
     func testScanReadsNamesAndCountsOnlyWithinTheWindow() throws {
         try standardTranscripts()
         let usage = SlimUsageScanner.scan(home: home, days: 30, now: now)
-        XCTAssertEqual(usage.transcripts, 2)
+        XCTAssertEqual(usage.transcripts, 3)
         // The most recent listing of the project: a skill removed since is not offered.
         XCTAssertFalse(usage.offered.contains("removed-since"))
         XCTAssertFalse(usage.offered.contains("ancient"))
@@ -159,9 +161,9 @@ final class SlimTests: XCTestCase {
     /// skill is chosen; the connectors key is still offered.
     func testTooManyTranscriptsLeaveSkillsAlone() throws {
         try standardTranscripts()
-        let full = SlimUsageScanner.scan(home: home, days: 30, now: now, maxFiles: 2)
+        let full = SlimUsageScanner.scan(home: home, days: 30, now: now, maxFiles: 3)
         XCTAssertFalse(full.truncated)
-        XCTAssertEqual(full.transcripts, 2)
+        XCTAssertEqual(full.transcripts, 3)
         let cut = SlimUsageScanner.scan(home: home, days: 30, now: now, maxFiles: 1)
         XCTAssertTrue(cut.truncated)
         XCTAssertEqual(cut.transcripts, 1)

@@ -1209,7 +1209,7 @@ struct SlimToggle: View {
 
     static func detail(_ state: Slim.State?) -> String {
         guard state != nil else { return "Claude Code 설정(settings.json)을 안전하게 읽지 못해 바꿀 수 없어요." }
-        return "요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명을 빼요. 바꿀 내용을 먼저 보여 줘요."
+        return "요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명·동기화 플러그인·플러그인 추천 도구를 빼요. 바꿀 내용을 먼저 보여 줘요."
     }
 }
 

@@ -150,7 +150,9 @@ struct DashboardWordingTests {
         #expect(SlimToggle.isOn(Slim.State(skills: ["alpha"])))
         #expect(!SlimToggle.isOn(Slim.State(userConnectors: "true")))
         #expect(!SlimToggle.isOn(nil))
-        #expect(SlimToggle.detail(Slim.State()).hasPrefix("요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명을 빼요."))
+        #expect(SlimToggle.isOn(Slim.State(plugins: ["design"])))
+        #expect(SlimToggle.isOn(Slim.State(tools: ["SearchPlugins"])))
+        #expect(SlimToggle.detail(Slim.State()).hasPrefix("요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명·동기화 플러그인·플러그인 추천 도구를 빼요."))
         #expect(SlimToggle.detail(nil).contains("바꿀 수 없어요"))
     }
 
