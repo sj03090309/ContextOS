@@ -8,6 +8,10 @@ import Darwin
 struct SyncedPlugin: Equatable, Sendable {
     var name: String
     var skills: Set<String> = []
+    /// It brings agents, commands or hooks (folders or manifest keys). Their
+    /// use does not show reliably in transcripts (hooks run silently), so
+    /// such a plugin is never chosen.
+    var unseenUse = false
 }
 
 /// `~/.claude/plugins/synced/<bucket>/<folder>/.claude-plugin/plugin.json`,
@@ -16,21 +20,28 @@ struct SyncedPlugin: Equatable, Sendable {
 enum SyncedPlugins {
     static let maxFolders = 500
     static let maxManifest = 64 << 10
+    /// Parts whose use transcripts may not show.
+    static let unseenParts = ["agents", "commands", "hooks"]
 
     static func list(home: URL) -> [SyncedPlugin] {
-        var found: [String: Set<String>] = [:]
+        var found: [String: SyncedPlugin] = [:]
         var budget = maxFolders
         for bucket in folders(home.appendingPathComponent(".claude/plugins/synced")) {
             for folder in folders(bucket) {
                 guard budget > 0 else { break }
                 budget -= 1
                 guard realDirectory(folder.appendingPathComponent(".claude-plugin")),
-                      let name = manifestName(folder.appendingPathComponent(".claude-plugin/plugin.json")) else { continue }
+                      let manifest = manifest(folder.appendingPathComponent(".claude-plugin/plugin.json")) else { continue }
                 let skills = folders(folder.appendingPathComponent("skills")).map(\.lastPathComponent).filter(Slim.plainName)
-                found[name, default: []].formUnion(skills)
+                // Any entry by such a name counts, whatever it is.
+                let unseen = manifest.unseenUse || unseenParts.contains { exists(folder.appendingPathComponent($0)) }
+                var plugin = found[manifest.name] ?? SyncedPlugin(name: manifest.name)
+                plugin.skills.formUnion(skills)
+                plugin.unseenUse = plugin.unseenUse || unseen
+                found[manifest.name] = plugin
             }
         }
-        return found.map { SyncedPlugin(name: $0.key, skills: $0.value) }.sorted { $0.name < $1.name }
+        return found.values.sorted { $0.name < $1.name }
     }
 
     /// Folders in `url`, hidden ones and links left out.
@@ -43,14 +54,20 @@ enum SyncedPlugins {
         }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
+    private static func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
     private static func realDirectory(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
     }
 
-    /// The manifest's `name`, when it is a plain name; a link, a file over
-    /// `maxManifest` or anything else that is not one is skipped.
-    static func manifestName(_ url: URL) -> String? {
+    /// The manifest's `name`, when it is a plain name, and whether it names
+    /// agents, commands or hooks; a link, a file over `maxManifest` or
+    /// anything else that is not one is skipped.
+    static func manifest(_ url: URL) -> (name: String, unseenUse: Bool)? {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -67,6 +84,6 @@ enum SyncedPlugins {
         }
         guard let object = (try? JSONSerialization.jsonObject(with: Data(bytes[..<count]))) as? [String: Any],
               let name = object["name"] as? String, Slim.plainName(name) else { return nil }
-        return name
+        return (name, unseenParts.contains { object[$0] != nil })
     }
 }

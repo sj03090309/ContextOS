@@ -18,11 +18,13 @@ import Foundation
 ///   the user may start (their description says so) are never chosen.
 /// - `"enabledPlugins": {"<name>@synced": false}` for claude.ai plugins that
 ///   Claude Code syncs into `~/.claude/plugins/synced` when none of their
-///   skills was used and none of their MCP tools was called in the window.
+///   skills, agents, MCP resources or MCP tools was used in the window, and
+///   they bring no agents, commands or hooks.
 /// - `"permissions": {"deny": [...]}` for the plugin-suggestion tools the
 ///   desktop app's sessions load (`Slim.suggestionTools`) when none was
 ///   called in the window and the user's permissions do not name it yet.
 ///   A denied tool is not offered to the model at all.
+///   Both only when the transcripts cover the window (`slimCoverageGap`).
 ///
 /// Managed apart from the connection, with its own record and backups, the
 /// same way as the connection's entries: preview first, apply with a private
@@ -44,6 +46,8 @@ public enum Slim {
     public static let pluginsKey = "enabledPlugins"
     public static let permissionsKey = "permissions"
     public static let denyKey = "deny"
+    /// How many days Claude Code keeps transcripts (it deletes older ones).
+    public static let cleanupKey = "cleanupPeriodDays"
     public static let nameOnly = "name-only"
     /// `enabledPlugins` keys of plugins synced from claude.ai.
     public static let syncedSuffix = "@synced"
@@ -116,16 +120,21 @@ public enum Slim {
 
     /// Synced plugins with no use in the window: no skill of theirs used
     /// (`<plugin>:<skill>`, the plugin's name, or one of its skill names
-    /// alone) and no tool called under `mcp__plugin_<plugin>_`, compared
-    /// with every character but letters and digits taken as `_`, so in doubt
-    /// a plugin stays on. Not when `enabledPlugins` already names it.
-    static func selectPlugins(_ synced: [SyncedPlugin], used: Set<String>, toolCalls: [String: Int], existing: Set<String>) -> [String] {
+    /// alone), no agent of theirs run (`<plugin>:<agent>`), no MCP resource
+    /// read from `plugin:<plugin>:<server>` and no tool called under
+    /// `mcp__plugin_<plugin>_`, compared with every character but letters and
+    /// digits taken as `_`, so in doubt a plugin stays on. Never a plugin
+    /// with agents, commands or hooks, nor one `enabledPlugins` already names.
+    static func selectPlugins(_ synced: [SyncedPlugin], used: Set<String>, toolCalls: [String: Int], existing: Set<String>,
+                              agents: Set<String> = [], servers: Set<String> = []) -> [String] {
         let names = Set(used.map { $0.hasPrefix("/") ? String($0.dropFirst()) : $0 })
         let tools = toolCalls.keys.map(toolKey)
         return synced.filter { plugin in
             let prefix = toolKey("mcp__plugin_" + plugin.name + "_")
-            return plainName(plugin.name) && !existing.contains(plugin.name + syncedSuffix)
+            return plainName(plugin.name) && !plugin.unseenUse && !existing.contains(plugin.name + syncedSuffix)
                 && !names.contains { $0 == plugin.name || $0.hasPrefix(plugin.name + ":") || plugin.skills.contains($0) }
+                && !agents.contains { $0 == plugin.name || $0.hasPrefix(plugin.name + ":") }
+                && !servers.contains { $0 == "plugin:" + plugin.name || $0.hasPrefix("plugin:" + plugin.name + ":") }
                 && !tools.contains { $0.hasPrefix(prefix) }
         }.map(\.name).sorted()
     }
@@ -224,7 +233,11 @@ struct SlimPart: Codable, Equatable {
 
 /// What ContextOS wrote. The skill fields are kept flat as the first
 /// version wrote them; `plugins` and `tools` are absent in older records.
+/// Version 2 when it has `plugins` or `tools`: a binary that knows only
+/// version 1 then refuses the record instead of reading it without them
+/// (and leaving those entries in settings.json for good).
 struct SlimReceipt: Codable, Equatable {
+    static let versions = 1...2
     var version = 1
     var connectors: Bool
     var skills: [String]
@@ -259,6 +272,8 @@ struct SlimReceipt: Codable, Equatable {
     }
 
     var any: Bool { connectors || SlimList.allCases.contains { part($0) != nil } }
+    /// The version this record needs.
+    var neededVersion: Int { plugins != nil || tools != nil ? 2 : 1 }
 }
 
 /// What of a record a file still holds as written.
@@ -373,8 +388,9 @@ extension ConnectionManager {
         var chosen: [String] = []
         if overrides != nil, Self.object(overrides) == nil {
             warnings.append("settings.json의 \(Slim.overridesKey)가 객체가 아니어서 스킬은 그대로 둬요.")
-        } else if usage.truncated {
+        } else if usage.truncatedFiles {
             // Unread transcripts may hold a use: in doubt a skill keeps its text.
+            // (Too many tool names leaves skill uses complete: they are not capped.)
             warnings.append("최근 \(days)일 기록 파일이 너무 많아(\(maxFiles)개 넘음) 다 읽지 못해 스킬은 그대로 둬요. 기간을 줄여 다시 해 보세요.")
         } else if usage.transcripts == 0 || usage.offered.isEmpty {
             warnings.append("최근 \(days)일 Claude Code 기록에서 스킬 목록을 찾지 못해 스킬은 그대로 둬요.")
@@ -387,13 +403,16 @@ extension ConnectionManager {
                 warnings.append("최근 \(days)일에 안 쓴 스킬 \(chosen.count)개는 설명을 빼고 이름만 남겨요(이름으로는 계속 쓸 수 있어요): \(Slim.shortList(chosen))")
             }
         }
-        // Synced plugins and suggestion tools: only with every transcript of
-        // the window read, so a use is never missed.
+        // Synced plugins and suggestion tools: only when the transcripts
+        // cover the whole window and every one of them was read, so a use is
+        // never missed.
         var plugins: [String] = [], tools: [String] = []
-        let evidence = !usage.truncated && usage.transcripts > 0
-        if usage.truncated {
-            warnings.append("같은 이유로 동기화 플러그인과 플러그인 추천 도구도 그대로 둬요.")
+        let gap = Self.slimCoverageGap(usage, days: days, maxFiles: maxFiles,
+                                       cleanupDays: try editor.value([Slim.cleanupKey]))
+        if let gap {
+            warnings.append(gap + " 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요.")
         }
+        let evidence = gap == nil
         let synced = SyncedPlugins.list(home: home)
         let enabled = try editor.value([Slim.pluginsKey])
         if !synced.isEmpty, evidence {
@@ -401,7 +420,8 @@ extension ConnectionManager {
                 warnings.append("settings.json의 \(Slim.pluginsKey)가 객체가 아니어서 동기화 플러그인은 그대로 둬요.")
             } else {
                 plugins = Slim.selectPlugins(synced, used: usage.used, toolCalls: usage.toolCalls,
-                                             existing: Set((Self.object(enabled) ?? [:]).keys))
+                                             existing: Set((Self.object(enabled) ?? [:]).keys),
+                                             agents: usage.agents, servers: usage.resourceServers)
                 if !plugins.isEmpty {
                     warnings.append("안 쓰는 claude.ai 동기화 플러그인 \(plugins.count)개를 꺼요(\(days)일 동안 안 씀): \(Slim.shortList(plugins))")
                 }
@@ -435,6 +455,30 @@ extension ConnectionManager {
         return done([try snapshot.change(Self.slimReceiptPath, after: Self.encodeSlim(added.receipt)), settingsChange], warnings,
                     summary: Self.slimSummary(on: true, connectors: turnsConnectorsOff, skills: fresh(.skills),
                                               plugins: fresh(.plugins), tools: fresh(.tools)))
+    }
+
+    /// Why the transcripts may miss a use of a plugin or suggestion tool in
+    /// the window (the start of a sentence); nil when they cover it: every
+    /// file of the window read and every tool name counted, at least one,
+    /// Claude Code keeping transcripts at least `days` (`cleanupPeriodDays`,
+    /// when a number) and a transcript older than the window still on disk.
+    static func slimCoverageGap(_ usage: SlimUsage, days: Int, maxFiles: Int, cleanupDays: Data?) -> String? {
+        if usage.truncatedFiles { return "최근 \(days)일 기록 파일이 너무 많아(\(maxFiles)개 넘음) 다 읽지 못해" }
+        if usage.truncatedNames { return "최근 \(days)일 기록의 도구 이름이 너무 많아(\(SlimUsageScanner.maxToolNames)개 넘음) 다 세지 못해" }
+        if usage.transcripts == 0 { return "최근 \(days)일 Claude Code 기록이 없어" }
+        if let kept = cleanupNumber(cleanupDays), kept < Double(days) {
+            let shown = kept == kept.rounded() && abs(kept) < 1e9 ? String(Int(kept)) : String(kept)
+            return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(Slim.cleanupKey) \(shown)일)"
+        }
+        if !usage.olderSeen { return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(days)일보다 오래된 기록 파일이 없음)" }
+        return nil
+    }
+
+    /// `cleanupPeriodDays` when its value is a JSON number.
+    static func cleanupNumber(_ value: Data?) -> Double? {
+        guard let value, let text = String(data: value, encoding: .utf8),
+              let first = text.first, first == "-" || first.isASCII && first.isNumber else { return nil }
+        return Double(text)
     }
 
     /// `permissions` as rules to read: an empty set when absent, nil when it
@@ -602,7 +646,7 @@ extension ConnectionManager {
 
     private func slimReceipt(snapshot: inout SettingsSnapshot) throws -> SlimReceipt? {
         guard let data = try snapshot.read(Self.slimReceiptPath) else { return nil }
-        guard let receipt = try? JSONDecoder().decode(SlimReceipt.self, from: data), receipt.version == 1,
+        guard let receipt = try? JSONDecoder().decode(SlimReceipt.self, from: data), SlimReceipt.versions.contains(receipt.version),
               receipt.any,
               !(receipt.createdSkillOverrides && receipt.skillOverridesBefore != nil),
               SlimList.allCases.allSatisfy({ list in
@@ -657,7 +701,8 @@ extension ConnectionManager {
     }
 
     private static func encodeSlim(_ receipt: SlimReceipt?) throws -> Data? {
-        guard let receipt else { return nil }
+        guard var receipt else { return nil }
+        receipt.version = receipt.neededVersion
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(receipt)
@@ -827,6 +872,8 @@ extension ConnectionManager {
     /// `container` (the bytes of a JSON object or array) with `items` (member
     /// or element texts) added after its last one, in its own indentation,
     /// when that parses to `expected`; otherwise `expected` written fresh.
+    /// An empty one gets them inline right after its bracket (`{}` becomes
+    /// `{"a": false}`), so taking them out again leaves the bytes it had.
     static func appendingItems(_ items: [String], to container: Data, expected: Any) -> Data {
         func proves(_ data: Data) -> Bool {
             guard let parsed = (try? JSONSerialization.jsonObject(with: data)) as? NSObject,
@@ -837,15 +884,22 @@ extension ConnectionManager {
         let blank: [UInt8] = [9, 10, 13, 32]
         if let open = bytes.firstIndex(where: { !blank.contains($0) }), [123, 91].contains(bytes[open]),
            let close = bytes.lastIndex(of: bytes[open] == 123 ? 125 : 93), close > open,
-           let last = bytes[..<close].lastIndex(where: { !blank.contains($0) }), last > open,
-           let first = bytes[(open + 1)...].firstIndex(where: { !blank.contains($0) }) {
-            let lead = bytes[(open + 1)..<first]
-            let separator: String
-            if let newline = lead.lastIndex(of: 10) {
-                separator = ",\n" + String(decoding: bytes[(newline + 1)..<first], as: UTF8.self)
-            } else { separator = ", " }
-            let insertion = items.map { separator + $0 }.joined()
-            let candidate = Data(bytes[...last] + Array(insertion.utf8) + bytes[(last + 1)...])
+           let last = bytes[..<close].lastIndex(where: { !blank.contains($0) }) {
+            let at: Int, insertion: String
+            if last == open {
+                at = open
+                insertion = items.joined(separator: ", ")
+            } else {
+                let first = bytes[(open + 1)...].firstIndex(where: { !blank.contains($0) }) ?? last
+                let lead = bytes[(open + 1)..<first]
+                let separator: String
+                if let newline = lead.lastIndex(of: 10) {
+                    separator = ",\n" + String(decoding: bytes[(newline + 1)..<first], as: UTF8.self)
+                } else { separator = ", " }
+                at = last
+                insertion = items.map { separator + $0 }.joined()
+            }
+            let candidate = Data(bytes[...at] + Array(insertion.utf8) + bytes[(at + 1)...])
             if proves(candidate) { return candidate }
         }
         return (try? JSONSerialization.data(withJSONObject: expected, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? container

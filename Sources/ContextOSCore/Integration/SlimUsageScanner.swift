@@ -20,12 +20,22 @@ struct SlimUsage: Equatable, Sendable {
     /// Calls per tool name, every `tool_use` block of main and subagent
     /// threads ("Bash", "mcp__plugin_design_figma__search").
     var toolCalls: [String: Int] = [:]
+    /// `subagent_type` of Agent and Task calls ("design:researcher").
+    var agents: Set<String> = []
+    /// `server` of MCP resource tool calls ("plugin:design:figma").
+    var resourceServers: Set<String> = []
     /// Transcript files read.
     var transcripts = 0
-    /// More transcripts in the window than `maxFiles` (or more distinct tool
-    /// names than `maxToolNames`): the rest were not read or counted, so a
-    /// skill, plugin or tool may look unused when it was used.
-    var truncated = false
+    /// A transcript file modified before the window started was seen: the
+    /// history on disk reaches back past the window.
+    var olderSeen = false
+    /// More transcripts in the window than `maxFiles`: the rest were not
+    /// read, so a skill, plugin or tool may look unused when it was used.
+    var truncatedFiles = false
+    /// More distinct tool names (or agent types and resource servers) than
+    /// `maxToolNames`: the rest were not counted.
+    var truncatedNames = false
+    var truncated: Bool { truncatedFiles || truncatedNames }
 }
 
 /// Streams `~/.claude/projects/*/*.jsonl` (main threads) and
@@ -87,13 +97,20 @@ enum SlimUsageScanner {
         var latest: [String: Listings] = [:]
         var found = Found(budget: maxFiles)
         transcripts(home.appendingPathComponent(".claude/projects"), cutoff: cutoff, into: &found)
-        usage.truncated = found.truncated
+        usage.truncatedFiles = found.truncated
+        usage.olderSeen = found.olderSeen
         for (file, project) in found.files {
             let read = scanFile(file, patterns: project == nil ? subagentPatterns : Pattern.allCases,
                                 names: { usage.used.insert($0) },
                                 tools: { name in
-                                    if usage.toolCalls[name] == nil, usage.toolCalls.count >= maxToolNames { usage.truncated = true }
+                                    if usage.toolCalls[name] == nil, usage.toolCalls.count >= maxToolNames { usage.truncatedNames = true }
                                     else { usage.toolCalls[name, default: 0] += 1 }
+                                },
+                                refs: { tool, value in
+                                    let agent = agentTools.contains(tool)
+                                    guard !(agent ? usage.agents : usage.resourceServers).contains(value) else { return }
+                                    if usage.agents.count + usage.resourceServers.count >= maxToolNames { usage.truncatedNames = true }
+                                    else if agent { usage.agents.insert(value) } else { usage.resourceServers.insert(value) }
                                 },
                                 lines: { record($0, project: project, usage: &usage, latest: &latest) })
             if read { usage.transcripts += 1 }
@@ -131,12 +148,19 @@ enum SlimUsageScanner {
         values.isRegularFile == true && url.pathExtension == "jsonl" && (values.contentModificationDate ?? .distantPast) >= cutoff
     }
 
+    private static func olderTranscript(_ values: URLResourceValues, _ url: URL, cutoff: Date) -> Bool {
+        guard values.isRegularFile == true, url.pathExtension == "jsonl", let date = values.contentModificationDate else { return false }
+        return date < cutoff
+    }
+
     /// Transcripts to read, at most `budget` of them. `truncated` once one
     /// more was found: the walk stops there.
     struct Found {
         var files: [(URL, String?)] = []
         var budget: Int
         var truncated = false
+        /// A transcript older than the window was passed over.
+        var olderSeen = false
         /// False when the file did not fit (and the walk should stop).
         mutating func add(_ url: URL, _ project: String?) -> Bool {
             guard budget > 0 else { truncated = true; return false }
@@ -153,6 +177,8 @@ enum SlimUsageScanner {
                     guard found.add(entry, folder.lastPathComponent) else { return }
                 } else if values.isDirectory == true {
                     subagents(entry.appendingPathComponent("subagents"), depth: 3, cutoff: cutoff, into: &found)
+                } else if olderTranscript(values, entry, cutoff: cutoff) {
+                    found.olderSeen = true
                 }
                 if found.truncated { return }
             }
@@ -167,16 +193,19 @@ enum SlimUsageScanner {
             } else if values.isDirectory == true {
                 subagents(entry, depth: depth - 1, cutoff: cutoff, into: &found)
                 if found.truncated { return }
+            } else if olderTranscript(values, entry, cutoff: cutoff) {
+                found.olderSeen = true
             }
         }
     }
 
     /// Reads `url` chunk by chunk: `names` gets skill and command names
-    /// found after a hit, `tools` the name of each tool_use block, `lines`
+    /// found after a hit, `tools` the name of each tool_use block, `refs` the
+    /// tool and the input value that names a plugin (`refKeys`), `lines`
     /// each line to decode (once per line). False when the file could not be
     /// opened.
     static func scanFile(_ url: URL, patterns: [Pattern], names: (String) -> Void, tools: (String) -> Void = { _ in },
-                         lines: (Data) -> Void) -> Bool {
+                         refs: (String, String) -> Void = { _, _ in }, lines: (Data) -> Void) -> Bool {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
@@ -196,7 +225,7 @@ enum SlimUsageScanner {
             if let last = pending.lastIndex(of: 10) {
                 var start = 0
                 if skipping, let end = pending.firstIndex(of: 10) { start = end + 1; skipping = false }
-                if start <= last { search(pending, start..<(last + 1), patterns, names: names, tools: tools, lines: lines) }
+                if start <= last { search(pending, start..<(last + 1), patterns, names: names, tools: tools, refs: refs, lines: lines) }
                 pending.removeSubrange(0...last)
             } else if pending.count > maxLine {
                 pending.removeAll(keepingCapacity: true)
@@ -208,7 +237,8 @@ enum SlimUsageScanner {
     }
 
     private static func search(_ bytes: [UInt8], _ region: Range<Int>, _ patterns: [Pattern],
-                               names: (String) -> Void, tools: (String) -> Void, lines: (Data) -> Void) {
+                               names: (String) -> Void, tools: (String) -> Void, refs: (String, String) -> Void,
+                               lines: (Data) -> Void) {
         var decode = Set<Range<Int>>()
         bytes.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -233,7 +263,10 @@ enum SlimUsageScanner {
                         let window = max(region.lowerBound, offset - 120)..<offset
                         if contains(buffer, window, Array(#""type":"tool_use""#.utf8)) { decode.insert(lineRange(base, region, offset, lineEnd)) }
                     case .toolUse:
-                        if let name = toolName(buffer, after..<min(lineEnd, after + 400)) { tools(name) }
+                        if let name = toolName(buffer, after..<min(lineEnd, after + 400)) {
+                            tools(name)
+                            if let key = refKeys[name], let value = inputString(buffer, key: key, after..<lineEnd) { refs(name, value) }
+                        }
                     case .listing, .invoked:
                         decode.insert(lineRange(base, region, offset, lineEnd))
                     }
@@ -287,6 +320,50 @@ enum SlimUsageScanner {
         while end < range.upperBound, end - begin < 200, buffer[end] != 34, buffer[end] != 92, buffer[end] >= 32 { end += 1 }
         guard end > begin else { return nil }
         return String(decoding: UnsafeBufferPointer(rebasing: buffer[begin..<end]), as: UTF8.self)
+    }
+
+    /// Tools whose input names what a plugin brings: the agent type
+    /// (`"design:researcher"`) and the MCP server (`"plugin:design:figma"`).
+    static let agentTools: Set<String> = ["Agent", "Task"]
+    static let refKeys = ["Agent": "subagent_type", "Task": "subagent_type",
+                          "ReadMcpResourceTool": "server", "ListMcpResourcesTool": "server"]
+    /// How far into one call's input the value is looked for.
+    static let maxInput = 1 << 20
+
+    /// `"<key>":"<value>"` inside the `input` object of the tool_use block
+    /// whose name ends at `range.lowerBound`: the object is followed to its
+    /// closing brace (strings and escapes skipped), at most `maxInput` bytes,
+    /// and nothing past it is read. Up to 200 bytes of the value, stopped at
+    /// an escape. A key's raw bytes cannot occur inside a JSON string, so a
+    /// hit is a real key.
+    static func inputString(_ buffer: UnsafeBufferPointer<UInt8>, key: String, _ range: Range<Int>) -> String? {
+        let input = Array(#""input":"#.utf8), needle = Array(("\"" + key + "\":\"").utf8)
+        guard let base = buffer.baseAddress else { return nil }
+        let head = range.lowerBound..<min(range.upperBound, range.lowerBound + 400)
+        guard head.count >= input.count,
+              let hit = input.withUnsafeBufferPointer({ memmem(base + head.lowerBound, head.count, $0.baseAddress, $0.count) }) else { return nil }
+        var open = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit)) + input.count
+        while open < range.upperBound, [9, 10, 13, 32].contains(buffer[open]) { open += 1 }
+        guard open < range.upperBound, buffer[open] == 123 else { return nil }
+        let limit = min(range.upperBound, open + maxInput)
+        var end = open, depth = 0, inString = false
+        while end < limit {
+            let byte = buffer[end]
+            end += 1
+            if inString {
+                if byte == 92 { end += 1 } else if byte == 34 { inString = false }
+            } else if byte == 34 { inString = true }
+            else if byte == 123 || byte == 91 { depth += 1 }
+            else if byte == 125 || byte == 93 { depth -= 1; if depth == 0 { break } }
+        }
+        end = min(end, limit)
+        guard end - open > needle.count,
+              let found = needle.withUnsafeBufferPointer({ memmem(base + open, end - open, $0.baseAddress, $0.count) }) else { return nil }
+        let begin = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found)) + needle.count
+        var stop = begin
+        while stop < end, stop - begin < 200, buffer[stop] != 34, buffer[stop] != 92, buffer[stop] >= 32 { stop += 1 }
+        guard stop > begin else { return nil }
+        return String(decoding: UnsafeBufferPointer(rebasing: buffer[begin..<stop]), as: UTF8.self)
     }
 
     /// The name before `</command-name>` within `range`.

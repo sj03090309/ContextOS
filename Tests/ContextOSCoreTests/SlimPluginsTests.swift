@@ -55,6 +55,10 @@ final class SlimPluginsTests: XCTestCase {
     private func skillCall(_ skill: String) -> String {
         #"{"parentUuid":"a","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Skill","input":{"skill":""# + skill + #""}}]},"type":"assistant"}"#
     }
+    private func listing(_ names: [String]) -> String {
+        let list = String(decoding: try! JSONSerialization.data(withJSONObject: names), as: UTF8.self)
+        return #"{"parentUuid":null,"isSidechain":false,"attachment":{"type":"skill_listing","content":"- x: y","isInitial":true,"names":"# + list + #"},"type":"attachment","timestamp":"2026-12-10T00:00:00.000Z"}"#
+    }
     private func typed(_ command: String) -> String {
         #"{"parentUuid":"a","isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/"# + command + #"</command-name>"}}"#
     }
@@ -292,11 +296,98 @@ final class SlimPluginsTests: XCTestCase {
         try standardTranscripts()
         try transcript("-p4/s.jsonl", [toolCall("Bash")])
         let preview = try manager.previewSlim(on: true, days: 30, now: now, maxFiles: 1)
-        XCTAssertTrue(preview.warnings.joined().contains("동기화 플러그인과 플러그인 추천 도구도 그대로 둬요"), preview.warnings.joined())
+        XCTAssertTrue(preview.warnings.contains("최근 30일 기록 파일이 너무 많아(1개 넘음) 다 읽지 못해 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요."),
+                      preview.warnings.joined(separator: "\n"))
         XCTAssertEqual(preview.summary, "claude.ai 커넥터를 껐어요")
+        // After an unrelated skill warning the reason is still its own, never "같은 이유로".
+        try write(settings, #"{"skillOverrides": ["x"]}"#)
+        let shaped = try manager.previewSlim(on: true, days: 30, now: now, maxFiles: 1).warnings
+        XCTAssertTrue(shaped.contains { $0.contains("skillOverrides가 객체가 아니어서") }, shaped.joined(separator: "\n"))
+        XCTAssertTrue(shaped.contains("최근 30일 기록 파일이 너무 많아(1개 넘음) 다 읽지 못해 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요."),
+                      shaped.joined(separator: "\n"))
+        XCTAssertFalse(shaped.joined().contains("같은 이유로"), shaped.joined(separator: "\n"))
+        // Too many tool names is said as that.
+        var names = SlimUsage(transcripts: 3, olderSeen: true)
+        names.truncatedNames = true
+        XCTAssertEqual(ConnectionManager.slimCoverageGap(names, days: 30, maxFiles: 20_000, cleanupDays: nil),
+                       "최근 30일 기록의 도구 이름이 너무 많아(\(SlimUsageScanner.maxToolNames)개 넘음) 다 세지 못해")
         // No transcripts at all: nothing to go by either.
+        try write(settings, "{}\n")
         try FileManager.default.removeItem(at: url(".claude/projects"))
-        XCTAssertEqual(try manager.previewSlim(on: true, now: now).summary, "claude.ai 커넥터를 껐어요")
+        let none = try manager.previewSlim(on: true, now: now)
+        XCTAssertEqual(none.summary, "claude.ai 커넥터를 껐어요")
+        XCTAssertTrue(none.warnings.contains("최근 30일 Claude Code 기록이 없어 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요."),
+                      none.warnings.joined(separator: "\n"))
+    }
+
+    // MARK: - Coverage of the window
+
+    /// Plugins and suggestion tools are chosen only when the history on disk
+    /// reaches back past the window: Claude Code keeps transcripts at least
+    /// that long and one older than the window is still there. Skills keep
+    /// their own rule.
+    func testPluginsAndToolsNeedHistoryCoveringTheWindow() throws {
+        try standardPlugins()
+        try transcript("-p1/s1.jsonl", [listing(["alpha"]), skillCall("used-skill:thing"), toolCall("Bash")])
+        try write(settings, "{}\n")
+        let short = try manager.previewSlim(on: true, now: now)
+        XCTAssertTrue(short.warnings.contains("대화 기록이 최근 30일을 다 덮지 않아(30일보다 오래된 기록 파일이 없음) 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요."),
+                      short.warnings.joined(separator: "\n"))
+        XCTAssertEqual(short.summary, "claude.ai 커넥터를 끄고 스킬 1개 설명을 뺐어요")
+
+        // An older file now; a subagent's counts as well.
+        try transcript("-p1/s0/subagents/agent-0.jsonl", [toolCall("Bash")], age: 45)
+        XCTAssertTrue(SlimUsageScanner.scan(home: home, days: 30, now: now).olderSeen)
+        XCTAssertEqual(try manager.previewSlim(on: true, now: now).summary,
+                       "claude.ai 커넥터를 끄고 스킬 1개 설명을 빼고 동기화 플러그인 4개를 끄고 플러그인 추천 도구 3개를 뺐어요")
+
+        // Claude Code deletes transcripts after cleanupPeriodDays: shorter than the window is not enough.
+        try write(settings, "{\"cleanupPeriodDays\": 14}\n")
+        let kept = try manager.previewSlim(on: true, now: now)
+        XCTAssertTrue(kept.warnings.contains("대화 기록이 최근 30일을 다 덮지 않아(cleanupPeriodDays 14일) 동기화 플러그인과 플러그인 추천 도구는 그대로 둬요."),
+                      kept.warnings.joined(separator: "\n"))
+        XCTAssertEqual(kept.summary, "claude.ai 커넥터를 끄고 스킬 1개 설명을 뺐어요")
+        try write(settings, "{\"cleanupPeriodDays\": 30}\n")
+        XCTAssertTrue(try manager.previewSlim(on: true, now: now).summary?.contains("동기화 플러그인 4개") == true)
+        XCTAssertTrue(try manager.previewSlim(on: true, days: 40, now: now).warnings.contains { $0.contains("(cleanupPeriodDays 30일)") })
+        // Not a number: not read as one.
+        try write(settings, "{\"cleanupPeriodDays\": \"7\"}\n")
+        XCTAssertTrue(try manager.previewSlim(on: true, now: now).summary?.contains("동기화 플러그인 4개") == true)
+        XCTAssertNil(ConnectionManager.cleanupNumber(Data("true".utf8)))
+        XCTAssertEqual(ConnectionManager.cleanupNumber(Data("1e3".utf8)), 1000)
+        XCTAssertEqual(ConnectionManager.cleanupNumber(Data("-1".utf8)), -1)
+    }
+
+    // MARK: - The record's version
+
+    /// A record with plugins or tools is version 2, so a binary that reads
+    /// only version 1 refuses it instead of dropping those parts unseen. One
+    /// without them stays version 1. Both read; anything else is refused.
+    func testRecordVersionFollowsItsParts() throws {
+        try standardPlugins()
+        try standardTranscripts()
+        try write(settings, "{}\n")
+        try manager.apply(manager.previewSlim(on: true, now: now))
+        XCTAssertEqual(try receipt()?.version, 2)
+        let written = try JSONSerialization.jsonObject(with: XCTUnwrap(bytes(ConnectionManager.slimReceiptPath))) as? [String: Any]
+        XCTAssertEqual(written?["version"] as? Int, 2)
+        XCTAssertEqual(try manager.slimState().plugins, ["design", "github"])
+        try manager.apply(manager.previewSlim(on: false))
+
+        // Connectors only: version 1, as older binaries write and read it.
+        try FileManager.default.removeItem(at: url(".claude/plugins"))
+        try transcript("-p5/s.jsonl", Slim.suggestionTools.map(toolCall))
+        try manager.apply(manager.previewSlim(on: true, now: now))
+        XCTAssertNil(try receipt()?.plugins)
+        XCTAssertEqual(try receipt()?.version, 1)
+        XCTAssertEqual(try manager.slimState(), Slim.State(connectorsOff: true))
+
+        for version in [0, 3] {
+            var record = try XCTUnwrap(receipt())
+            record.version = version
+            try write(ConnectionManager.slimReceiptPath, try JSONEncoder().encode(record))
+            XCTAssertThrowsError(try manager.slimState(), "\(version)") { XCTAssertEqual($0 as? SettingsSafetyError, .invalid("관리 기록")) }
+        }
     }
 
     func testDamagedRecordPartsAreRefused() throws {
@@ -306,6 +397,119 @@ final class SlimPluginsTests: XCTestCase {
                      #""plugins":{"names":[],"created":true,"createdInner":false}"#] {
             try write(ConnectionManager.slimReceiptPath, #"{"version":1,"connectors":false,"skills":[],"createdSkillOverrides":false,"createdFile":false,"# + part + "}")
             XCTAssertThrowsError(try manager.previewSlim(on: false), part) { XCTAssertEqual($0 as? SettingsSafetyError, .invalid("관리 기록")) }
+        }
+    }
+
+    // MARK: - Uses transcripts show in other ways
+
+    /// A plugin's agent run through Agent or Task (`<plugin>:<agent>`) and an
+    /// MCP resource read from `plugin:<plugin>:<server>` count as its use.
+    /// Only the input of that call is read, up to its closing brace.
+    func testAgentAndResourceCallsCountAsPluginUse() throws {
+        let prompt = String(repeating: "p", count: 5_000)
+        try transcript("-p1/s1.jsonl", [
+            // The type after a long prompt with braces and an escaped look-alike key inside it.
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"d","prompt":"a } { [ \"subagent_type\":\"fake:x\" ] "# + prompt + #"","subagent_type":"design:researcher"}}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Task","input":{"subagent_type":"general-purpose","prompt":"SECRET"}}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"ReadMcpResourceTool","input":{"server":"plugin:github:github","uri":"SECRET://x"}}]}}"#,
+            // No type in this call: a key in the next block on the line is not its.
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"Agent","input":{"prompt":"q"}},{"type":"tool_use","id":"t5","name":"Other","input":{"subagent_type":"typed:x","server":"plugin:typed:s"}}]}}"#,
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t6","name":"ListMcpResourcesTool","input":{}}]}}"#
+        ])
+        let usage = SlimUsageScanner.scan(home: home, days: 30, now: now)
+        XCTAssertEqual(usage.agents, ["design:researcher", "general-purpose"])
+        XCTAssertEqual(usage.resourceServers, ["plugin:github:github"])
+        XCTAssertEqual(usage.toolCalls["Agent"], 2)
+
+        let plugins = [SyncedPlugin(name: "design"), SyncedPlugin(name: "github"), SyncedPlugin(name: "typed"),
+                       SyncedPlugin(name: "git")]
+        XCTAssertEqual(Slim.selectPlugins(plugins, used: [], toolCalls: usage.toolCalls, existing: [],
+                                          agents: usage.agents, servers: usage.resourceServers), ["git", "typed"])
+        XCTAssertEqual(Slim.selectPlugins(plugins, used: [], toolCalls: [:], existing: [], agents: ["typed"], servers: ["plugin:git"]),
+                       ["design", "github"])
+
+        // Through the preview: design and github stay on.
+        try standardPlugins()
+        try transcript("-p2/old.jsonl", [toolCall("Bash")], age: 40)
+        let preview = try manager.previewSlim(on: true, now: now)
+        XCTAssertTrue(preview.warnings.contains("안 쓰는 claude.ai 동기화 플러그인 3개를 꺼요(30일 동안 안 씀): typed, used-skill, used-tool"),
+                      preview.warnings.joined(separator: "\n"))
+        XCTAssertFalse(preview.warnings.joined().contains("SECRET"))
+    }
+
+    /// Agents, commands and hooks may be used without a trace in
+    /// transcripts (hooks run silently): such a plugin is never chosen,
+    /// whether its folder or its manifest brings them.
+    func testPluginsWithAgentsCommandsOrHooksStayOn() throws {
+        try synced("plain", name: "plain")
+        try synced("with-agents", name: "with-agents")
+        try write(".claude/plugins/synced/bucket-1/with-agents/agents/a.md", "x")
+        try synced("with-commands", name: "with-commands")
+        try write(".claude/plugins/synced/bucket-1/with-commands/commands/c.md", "x")
+        try synced("with-hooks", name: "with-hooks")
+        try write(".claude/plugins/synced/bucket-1/with-hooks/hooks/hooks.json", "{}")
+        // Declared in the manifest only.
+        for key in ["agents", "commands", "hooks"] {
+            try write(".claude/plugins/synced/bucket-1/m-\(key)/.claude-plugin/plugin.json", #"{"name":"m-"# + key + #"",""# + key + #"":"./x"}"#)
+        }
+        // One of two folders of a plugin is enough.
+        try synced("split-a", name: "split")
+        try synced("split-b", name: "split", bucket: "bucket-2")
+        try write(".claude/plugins/synced/bucket-2/split-b/hooks/hooks.json", "{}")
+
+        let listed = SyncedPlugins.list(home: home)
+        XCTAssertEqual(listed.filter(\.unseenUse).map(\.name),
+                       ["m-agents", "m-commands", "m-hooks", "split", "with-agents", "with-commands", "with-hooks"])
+        XCTAssertEqual(Slim.selectPlugins(listed, used: [], toolCalls: [:], existing: []), ["plain"])
+    }
+
+    // MARK: - Empty containers
+
+    func testItemsGoInsideAnEmptyContainerInline() throws {
+        XCTAssertEqual(ConnectionManager.appendingItems([#""a": false"#, #""b": false"#], to: Data("{}".utf8), expected: ["a": false, "b": false]),
+                       Data(#"{"a": false, "b": false}"#.utf8))
+        XCTAssertEqual(ConnectionManager.appendingItems([#""a": false"#], to: Data("{ \n }".utf8), expected: ["a": false]),
+                       Data("{\"a\": false \n }".utf8))
+        XCTAssertEqual(ConnectionManager.appendingItems([#""A""#, #""B""#], to: Data("[]".utf8), expected: ["A", "B"]),
+                       Data(#"["A", "B"]"#.utf8))
+        // Taking them out again leaves the bytes the container had.
+        for original in ["{\"x\": {}}", "{\"x\": { }}", "{\"x\": {\n  }}"] {
+            var editor = try JSONSettingsEditor(Data(original.utf8), file: "settings.json")
+            let inner = try XCTUnwrap(editor.value(["x"]))
+            try editor.set(["x"], to: ConnectionManager.appendingItems([#""a": false"#, #""b": false"#], to: inner, expected: ["a": false, "b": false]))
+            try editor.set(["x", "a"], to: nil)
+            try editor.set(["x", "b"], to: nil)
+            XCTAssertEqual(String(decoding: editor.data, as: UTF8.self), original)
+        }
+    }
+
+    /// Starting from an empty `enabledPlugins`, `permissions` or
+    /// `skillOverrides`: on, connect (the hooks change), off, then
+    /// restore-settings gives the original bytes back with these left out.
+    func testEmptyContainersComeBackThroughRestore() throws {
+        try standardPlugins()
+        try standardTranscripts()
+        try transcript("-p1/listing.jsonl", [listing(["alpha", "beta"])])
+        let shapes = [
+            ("{\n  \"enabledPlugins\": {},\n  \"theme\": \"dark\"\n}\n", #""enabledPlugins": {"design@synced": false, "github@synced": false}"#),
+            ("{\"permissions\": {}}\n", #""permissions": {"deny": ["SuggestPluginInstall", "SearchPlugins"]}"#),
+            ("{\"skillOverrides\": {}, \"theme\": \"dark\"}", #""skillOverrides": {"alpha": "name-only", "beta": "name-only"}"#),
+            ("{\"enabledPlugins\": { }, \"permissions\": {}, \"skillOverrides\": {\n  }}", #""enabledPlugins": {"design@synced": false, "github@synced": false }"#)
+        ]
+        for (original, inline) in shapes {
+            try? FileManager.default.removeItem(at: url(".contextos-backups"))
+            try write(".claude.json", "{}\n")
+            try write(settings, original)
+            try manager.apply(manager.previewSlim(on: true, now: now))
+            XCTAssertTrue(text(settings).contains(inline), text(settings))
+            try manager.apply(manager.previewConnect(.claudeCode))
+            XCTAssertNotNil(try json(settings)["hooks"])
+            try manager.apply(manager.previewSlim(on: false))
+            let undo = try manager.previewRestore(.claudeCode)
+            XCTAssertTrue(undo.warnings.joined().contains("빼 둔 채로 복구해요"), original + undo.warnings.joined())
+            try manager.apply(undo)
+            XCTAssertEqual(text(settings), original)
+            XCTAssertEqual(try manager.slimState(), Slim.State())
         }
     }
 
