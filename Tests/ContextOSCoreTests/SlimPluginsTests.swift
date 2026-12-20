@@ -350,6 +350,10 @@ final class SlimPluginsTests: XCTestCase {
         try write(settings, "{\"cleanupPeriodDays\": 30}\n")
         XCTAssertTrue(try manager.previewSlim(on: true, now: now).summary?.contains("동기화 플러그인 4개") == true)
         XCTAssertTrue(try manager.previewSlim(on: true, days: 40, now: now).warnings.contains { $0.contains("(cleanupPeriodDays 30일)") })
+        // Absent: Claude Code's default of 30 days, so a longer window is not covered.
+        try write(settings, "{}\n")
+        XCTAssertTrue(try manager.previewSlim(on: true, days: 40, now: now).warnings.contains { $0.contains("(cleanupPeriodDays 기본 30일)") })
+        XCTAssertTrue(try manager.previewSlim(on: true, now: now).summary?.contains("동기화 플러그인 4개") == true)
         // Not a number: not read as one.
         try write(settings, "{\"cleanupPeriodDays\": \"7\"}\n")
         XCTAssertTrue(try manager.previewSlim(on: true, now: now).summary?.contains("동기화 플러그인 4개") == true)
@@ -457,10 +461,22 @@ final class SlimPluginsTests: XCTestCase {
         try synced("split-b", name: "split", bucket: "bucket-2")
         try write(".claude/plugins/synced/bucket-2/split-b/hooks/hooks.json", "{}")
 
+        // Output styles and language servers work without a call either.
+        try synced("with-styles", name: "with-styles")
+        try write(".claude/plugins/synced/bucket-1/with-styles/output-styles/s.md", "x")
+        try synced("with-lsp", name: "with-lsp")
+        try write(".claude/plugins/synced/bucket-1/with-lsp/.lsp.json", "{}")
+        for key in ["outputStyles", "lspServers"] {
+            try write(".claude/plugins/synced/bucket-1/m-\(key)/.claude-plugin/plugin.json", #"{"name":"m-"# + key + #"",""# + key + #"":"./x"}"#)
+        }
+
         let listed = SyncedPlugins.list(home: home)
         XCTAssertEqual(listed.filter(\.unseenUse).map(\.name),
-                       ["m-agents", "m-commands", "m-hooks", "split", "with-agents", "with-commands", "with-hooks"])
+                       ["m-agents", "m-commands", "m-hooks", "m-lspServers", "m-outputStyles", "split", "with-agents", "with-commands",
+                        "with-hooks", "with-lsp", "with-styles"])
         XCTAssertEqual(Slim.selectPlugins(listed, used: [], toolCalls: [:], existing: []), ["plain"])
+        // A plugin server's prompt run as a slash command is a use of the plugin.
+        XCTAssertEqual(Slim.selectPlugins(listed, used: ["/mcp__plugin_plain_srv__prompt"], toolCalls: [:], existing: []), [])
     }
 
     // MARK: - Empty containers

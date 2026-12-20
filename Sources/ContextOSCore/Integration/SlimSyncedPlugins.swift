@@ -21,7 +21,9 @@ enum SyncedPlugins {
     static let maxFolders = 500
     static let maxManifest = 64 << 10
     /// Parts whose use transcripts may not show.
-    static let unseenParts = ["agents", "commands", "hooks"]
+    static let unseenParts = ["agents", "commands", "hooks", "output-styles", ".lsp.json"]
+    /// Manifest keys for such parts.
+    static let unseenKeys = ["agents", "commands", "hooks", "outputStyles", "lspServers"]
 
     static func list(home: URL) -> [SyncedPlugin] {
         var found: [String: SyncedPlugin] = [:]
@@ -84,6 +86,6 @@ enum SyncedPlugins {
         }
         guard let object = (try? JSONSerialization.jsonObject(with: Data(bytes[..<count]))) as? [String: Any],
               let name = object["name"] as? String, Slim.plainName(name) else { return nil }
-        return (name, unseenParts.contains { object[$0] != nil })
+        return (name, unseenKeys.contains { object[$0] != nil })
     }
 }

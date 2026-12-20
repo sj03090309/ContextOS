@@ -136,6 +136,7 @@ public enum Slim {
                 && !agents.contains { $0 == plugin.name || $0.hasPrefix(plugin.name + ":") }
                 && !servers.contains { $0 == "plugin:" + plugin.name || $0.hasPrefix("plugin:" + plugin.name + ":") }
                 && !tools.contains { $0.hasPrefix(prefix) }
+                && !names.contains { toolKey($0).hasPrefix(prefix) }
         }.map(\.name).sorted()
     }
 
@@ -460,8 +461,9 @@ extension ConnectionManager {
     /// Why the transcripts may miss a use of a plugin or suggestion tool in
     /// the window (the start of a sentence); nil when they cover it: every
     /// file of the window read and every tool name counted, at least one,
-    /// Claude Code keeping transcripts at least `days` (`cleanupPeriodDays`,
-    /// when a number) and a transcript older than the window still on disk.
+    /// Claude Code keeping transcripts at least `days` (`cleanupPeriodDays`
+    /// when a number, its default 30 days when absent) and a transcript older
+    /// than the window still on disk.
     static func slimCoverageGap(_ usage: SlimUsage, days: Int, maxFiles: Int, cleanupDays: Data?) -> String? {
         if usage.truncatedFiles { return "최근 \(days)일 기록 파일이 너무 많아(\(maxFiles)개 넘음) 다 읽지 못해" }
         if usage.truncatedNames { return "최근 \(days)일 기록의 도구 이름이 너무 많아(\(SlimUsageScanner.maxToolNames)개 넘음) 다 세지 못해" }
@@ -470,9 +472,15 @@ extension ConnectionManager {
             let shown = kept == kept.rounded() && abs(kept) < 1e9 ? String(Int(kept)) : String(kept)
             return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(Slim.cleanupKey) \(shown)일)"
         }
+        if cleanupDays == nil, defaultCleanupDays < days {
+            return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(Slim.cleanupKey) 기본 \(defaultCleanupDays)일)"
+        }
         if !usage.olderSeen { return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(days)일보다 오래된 기록 파일이 없음)" }
         return nil
     }
+
+    /// How long Claude Code keeps transcripts when `cleanupPeriodDays` is absent.
+    static let defaultCleanupDays = 30
 
     /// `cleanupPeriodDays` when its value is a JSON number.
     static func cleanupNumber(_ value: Data?) -> Double? {
