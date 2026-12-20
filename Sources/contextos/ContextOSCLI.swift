@@ -9,7 +9,7 @@ struct ContextOS: ParsableCommand {
         commandName: "contextos",
         abstract: "Local context manager for Claude Code and Codex.",
         version: ContextOSVersion.current,
-        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, Context.self, Watch.self, Hook.self, Usage.self, Doctor.self, Contract.self,
+        subcommands: [Connect.self, Disconnect.self, RestoreSettings.self, SlimCommand.self, Context.self, Watch.self, Hook.self, Usage.self, Doctor.self, Contract.self,
                       IndexBuild.self],
         defaultSubcommand: Connect.self
     )
@@ -88,7 +88,8 @@ struct Connect: ParsableCommand {
         guard preview.hasChanges else { print("변경할 설정이 없습니다."); return }
         if apply {
             _ = try manager.apply(preview)
-            print("✓ 적용 완료 · 변경 전 백업은 이 컴퓨터의 ~/.contextos-backups에만 보관됩니다.")
+            guard !preview.files.isEmpty else { print("✓ 설정 파일은 그대로 두고 관리 기록만 정리했습니다."); return }
+            print("✓ 적용 완료" + (preview.summary.map { ": \($0)" } ?? "") + " · 변경 전 백업은 이 컴퓨터의 ~/.contextos-backups에만 보관됩니다.")
             print("도구를 다시 시작하면 설정이 적용됩니다.")
         } else {
             print("설정은 변경하지 않았습니다. 적용하려면 같은 명령에 --apply를 추가하세요.")
@@ -122,6 +123,41 @@ struct RestoreSettings: ParsableCommand {
         guard let selected = ManagedAgent(rawValue: agent) else { throw ValidationError("Claude Code 또는 Codex를 지정해 주세요.") }
         let manager = try Connect.manager()
         try Connect.present(manager.previewRestore(selected), manager: manager, apply: apply)
+        #else
+        try RuntimeSupport.require(.settingsChanges)
+        #endif
+    }
+}
+
+/// "claude.ai 커넥터·안 쓴 스킬 설명 빼기" for Claude Code, managed apart from the
+/// connection. Preview first, like connect; only --apply writes, with a
+/// private backup. Transcripts are read for skill names and counts only.
+struct SlimCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "slim",
+        abstract: "Preview turning off claude.ai connectors and unused skill descriptions in Claude Code; off unless applied.")
+    // Literals: the portable build has no settings code to read them from.
+    @Option(help: "Claude Code (the only tool with this setting).") var agent: String = "Claude Code"
+    @Flag(help: "Remove what ContextOS wrote.") var off = false
+    @Option(help: "Days of Claude Code transcripts to read for skill use, 1-365. Default 30.") var days: Int = 30
+    @Flag(help: "Apply the reviewed change, with a private local backup.") var apply = false
+
+    func run() throws {
+        #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+        guard ManagedAgent(rawValue: agent) == .claudeCode else { throw ValidationError("이 설정은 Claude Code에만 있어요.") }
+        guard Slim.dayRange.contains(days) else { throw ValidationError(SlimError.days.localizedDescription) }
+        // Writes only settings.json and its own record: no binary path needed.
+        let manager = ConnectionManager(mcpBinaryPath: "", cliBinaryPath: "")
+        let state = try manager.slimState()
+        if state.isOn {
+            var parts: [String] = []
+            if state.connectorsOff { parts.append("커넥터 끔") }
+            if !state.skills.isEmpty { parts.append("스킬 \(state.skills.count)개 이름만") }
+            print("현재: 켜짐 · " + parts.joined(separator: ", "))
+        } else {
+            print("현재: 꺼짐")
+        }
+        try Connect.present(manager.previewSlim(on: !off, days: days), manager: manager, apply: apply)
         #else
         try RuntimeSupport.require(.settingsChanges)
         #endif

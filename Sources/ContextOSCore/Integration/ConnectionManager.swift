@@ -23,6 +23,12 @@ public struct ConnectionPreview: Identifiable, Sendable {
     public var hasChanges: Bool { changes.contains { $0.before != $0.after } }
     let home: URL
     let changes: [SettingsChange]
+    /// Whose backups these are, when not the connection's: a separately
+    /// managed setting keeps its own, so restore-settings never picks them.
+    var backupLabel: String? = nil
+    /// What applying it changes, in a few words, when the action alone does
+    /// not say (Slim). nil when no settings file changes.
+    public var summary: String? = nil
 }
 
 private struct OwnedMutation: Codable, Sendable {
@@ -52,7 +58,7 @@ public struct ConnectionManager: Sendable {
         self.mcpBinaryPath = mcpBinaryPath
         self.cliBinaryPath = cliBinaryPath
     }
-    private var transaction: SettingsTransaction { SettingsTransaction(home: home) }
+    var transaction: SettingsTransaction { SettingsTransaction(home: home) }
     private func receiptPath(_ agent: ManagedAgent) -> String { ".contextos-backups/owners/\(agent.key).json" }
 
     public func previewConnect(_ agent: ManagedAgent) throws -> ConnectionPreview {
@@ -225,36 +231,54 @@ public struct ConnectionManager: Sendable {
         }
         var changes = try edited.sorted(by: { $0.key < $1.key }).map { try snapshot.change($0.key, after: $0.value) }
         changes.append(try snapshot.change(receiptPath(agent), after: nil))
-        return preview(agent, action: "disconnect", changes: changes)
+        return preview(agent, action: "disconnect", changes: changes, warnings: slimKeptNote(agent))
     }
 
     public func previewRestore(_ agent: ManagedAgent) throws -> ConnectionPreview {
         let allowed = Set(agent.files + [receiptPath(agent)])
         let backup = try transaction.latestBackup(agent: agent.rawValue, allowedPaths: allowed)
         var changes: [SettingsChange] = []
+        var slimNotes: [String] = []
         for old in backup.changes {
             guard allowed.contains(old.relativePath) else { throw SettingsSafetyError.invalid("백업") }
             let current = try transaction.read(old.relativePath)
             if current == old.before { continue }
-            guard current == old.after else { throw SettingsSafetyError.conflict((old.relativePath as NSString).lastPathComponent) }
+            guard current == old.after else {
+                // Claude Code's settings.json that differs only by the
+                // separately managed Slim entries, added or taken out since:
+                // restored with them as they are now.
+                if agent == .claudeCode, let through = try slimThroughRestore(current: current, backup: old, date: backup.date) {
+                    changes += through.changes
+                    if !through.changes.isEmpty {
+                        switch through {
+                        case .kept: slimNotes.append("‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’는 켜진 채로 둬요.")
+                        case .removed: slimNotes.append("백업 뒤에 끈 ‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’ 항목은 빼 둔 채로 복구해요.")
+                        }
+                    }
+                    continue
+                }
+                throw SettingsSafetyError.conflict((old.relativePath as NSString).lastPathComponent)
+            }
             changes.append(SettingsChange(relativePath: old.relativePath, before: current, after: old.before, permissions: old.permissions))
         }
-        return preview(agent, action: "restore", changes: changes,
-                       warnings: [backup.committed
-                           ? "최근 연결·해제 직전의 설정을 복구합니다. 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."
-                           : "중단된 설정 변경의 백업을 복구합니다. 일부만 적용된 파일도 원래 상태로 복원하며, 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."])
+        var warnings = [backup.committed
+            ? "최근 연결·해제 직전의 설정을 복구합니다. 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."
+            : "중단된 설정 변경의 백업을 복구합니다. 일부만 적용된 파일도 원래 상태로 복원하며, 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."]
+        warnings += slimNotes
+        return preview(agent, action: "restore", changes: changes, warnings: warnings)
     }
 
     @discardableResult
     public func apply(_ preview: ConnectionPreview) throws -> URL? {
         guard preview.home == home else { throw SettingsSafetyError.invalid("미리보기") }
-        return try transaction.apply(preview.changes, agent: preview.agent.rawValue, action: preview.action)
+        return try transaction.apply(preview.changes, agent: preview.backupLabel ?? preview.agent.rawValue, action: preview.action)
     }
 
-    private func preview(_ agent: ManagedAgent, action: String, changes: [SettingsChange], warnings: [String] = []) -> ConnectionPreview {
-        ConnectionPreview(id: UUID(), agent: agent, action: action,
-                          files: changes.filter { $0.before != $0.after && !$0.relativePath.hasPrefix(".contextos-backups/") }.map(\.relativePath),
-                          warnings: warnings, home: home, changes: changes)
+    func preview(_ agent: ManagedAgent, action: String, changes: [SettingsChange], warnings: [String] = [],
+                 backupLabel: String? = nil, summary: String? = nil) -> ConnectionPreview {
+        let files = changes.filter { $0.before != $0.after && !$0.relativePath.hasPrefix(".contextos-backups/") }.map(\.relativePath)
+        return ConnectionPreview(id: UUID(), agent: agent, action: action, files: files, warnings: warnings, home: home,
+                                 changes: changes, backupLabel: backupLabel, summary: files.isEmpty ? nil : summary)
     }
 
     private static func encodeReceipt(_ owner: ConnectionReceipt) throws -> Data {

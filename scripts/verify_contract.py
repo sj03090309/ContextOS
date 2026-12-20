@@ -95,6 +95,9 @@ def main():
                 event = dict(event, cwd=str(project), session_id="contract")
                 result = run(cli, ["hook"], env, stdin=json.dumps(event))
                 assert result.returncode == 0 and result.stdout == "", (event, result.stdout, result.stderr)
+            # Slim is previewed without writing anything (checked below).
+            preview = run(cli, ["slim", "--agent", "Claude Code"], env)
+            assert preview.returncode == 0 and "현재: 꺼짐" in preview.stdout, preview.stderr
         if args.preparation:
             for message in messages[3:]:
                 result = message["result"]
@@ -104,6 +107,7 @@ def main():
                 ["connect", "--agent", "Codex", "--apply"],
                 ["disconnect", "--agent", "Codex", "--apply"],
                 ["restore-settings", "--agent", "Codex", "--apply"],
+                ["slim", "--agent", "Claude Code", "--apply"],
                 ["context", "login", "--path", str(project)],
                 ["watch", str(project)],
                 ["hook"]

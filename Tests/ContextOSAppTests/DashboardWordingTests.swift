@@ -131,6 +131,27 @@ struct DashboardWordingTests {
                 == .init(text: "바꿀 설정이 없어요.", sticky: false, awaitsCall: false))
         let disconnect = DashboardModel.appliedNotice(agent: "Claude Code", action: "disconnect", hasChanges: true)
         #expect(disconnect.sticky && !disconnect.awaitsCall)
+        for action in [ConnectionManager.slimAction, ConnectionManager.slimOffAction] {
+            let notice = DashboardModel.appliedNotice(agent: "Claude Code", action: action, hasChanges: true, summary: "스킬 2개 설명을 뺐어요")
+            #expect(notice.text == "스킬 2개 설명을 뺐어요 · 새로 여는 Claude Code 세션부터 반영돼요.")
+            #expect(notice.sticky && !notice.awaitsCall)
+            // Only the record changed: no settings file, nothing to restart.
+            let recordOnly = DashboardModel.appliedNotice(agent: "Claude Code", action: action, hasChanges: true)
+            #expect(recordOnly.text.hasPrefix("바꿀 설정이 없어요.") && !recordOnly.sticky)
+        }
+        // Its preview spins beside its own switch, not on the Claude Code connection row.
+        #expect(DashboardModel.slimPreparing != ManagedAgent.claudeCode.rawValue)
+    }
+
+    @Test("Slim is on only while ContextOS's entries are there, and off when settings cannot be read")
+    func slimSwitch() {
+        #expect(!SlimToggle.isOn(Slim.State()))
+        #expect(SlimToggle.isOn(Slim.State(connectorsOff: true)))
+        #expect(SlimToggle.isOn(Slim.State(skills: ["alpha"])))
+        #expect(!SlimToggle.isOn(Slim.State(userConnectors: "true")))
+        #expect(!SlimToggle.isOn(nil))
+        #expect(SlimToggle.detail(Slim.State()).hasPrefix("요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명을 빼요."))
+        #expect(SlimToggle.detail(nil).contains("바꿀 수 없어요"))
     }
 
     @Test("The popover explains itself only when there is something to do")

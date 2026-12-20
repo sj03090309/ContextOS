@@ -15,7 +15,7 @@ args=parser.parse_args()
 binary=args.binary.resolve()
 with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     home=pathlib.Path(directory)
-    env=dict(os.environ,CFFIXED_USER_HOME=str(home))
+    env=dict(os.environ,CFFIXED_USER_HOME=str(home),HOME=str(home))
     def run(*arguments,success=True):
         result=subprocess.run([str(binary),*arguments],env=env,capture_output=True,text=True,timeout=30)
         assert (result.returncode==0)==success,(arguments,result.stdout,result.stderr)
@@ -69,6 +69,67 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
     assert '# keep my comments' in (home/'.codex/config.toml').read_text()
     assert '/keep/other-hook' in (home/'.codex/hooks.json').read_text()
     assert (home/'.claude/CLAUDE.md').read_bytes()==rules and not (home/'.codex/AGENTS.md').exists()
+    # Slim (claude.ai connectors and unused skill descriptions), managed apart
+    # from the connection: preview writes nothing and never shows prompt text,
+    # apply then off is byte-exact, connect/disconnect/restore-settings work
+    # while it is on, and a key the user set is never changed.
+    settings=home/'.claude/settings.json'
+    connected_settings=settings.read_bytes()
+    session=home/'.claude/projects/-work/session.jsonl'
+    session.parent.mkdir(parents=True)
+    session.write_text('\n'.join([
+        json.dumps({'type':'attachment','timestamp':'2026-12-10T00:00:00Z','attachment':{'type':'skill_listing','content':'DUMMY_PRIVATE_VALUE','names':['unused-skill','used-skill','plugin:other']}},separators=(',',':')),
+        json.dumps({'type':'user','message':{'role':'user','content':'DUMMY_PRIVATE_VALUE prompt'}},separators=(',',':')),
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Skill","input":{"skill":"used-skill"}}]}}',
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"mcp__claude_ai_Vercel__list_projects","input":{}}]}}'])+'\n')
+    def slim(*arguments,success=True):
+        return run('slim','--agent','Claude Code',*arguments,success=success).stdout
+    def overrides():
+        return json.loads(settings.read_text()).get('skillOverrides')
+    before=snapshot()
+    preview=slim()
+    assert '현재: 꺼짐' in preview and 'Vercel 1회' in preview and 'unused-skill' in preview and 'used-skill,' not in preview,preview
+    assert 'plugin:other' not in preview and snapshot()==before,preview
+    slim('--apply')
+    on=settings.read_bytes()
+    assert json.loads(on)['disableClaudeAiConnectors'] is True and overrides()=={'unused-skill':'name-only'}
+    again=slim()
+    assert '현재: 켜짐' in again and '변경할 설정이 없습니다' in again,again
+    # Restore-settings while on: the connection is already as restored.
+    assert '변경할 설정이 없습니다' in run('restore-settings','--agent','Claude Code','--apply').stdout
+    slim('--off','--apply')
+    assert settings.read_bytes()==connected_settings
+    # Disconnect, turn on, restore the connection: it comes back with these entries kept.
+    run('disconnect','--agent','Claude Code','--apply')
+    slim('--apply')
+    restored=run('restore-settings','--agent','Claude Code','--apply').stdout
+    assert '켜진 채로 둬요' in restored,restored
+    assert settings.read_bytes()==on,settings.read_text()
+    kept=run('disconnect','--agent','Claude Code','--apply').stdout
+    assert '그대로 둬요' in kept and overrides()=={'unused-skill':'name-only'},kept
+    run('connect','--agent','Claude Code','--apply')
+    slim('--off','--apply')
+    assert json.loads(settings.read_text())==json.loads(connected_settings)
+    # Turned off after connecting while on: restore goes back to before that
+    # connect with these entries left out, and connect brings it back.
+    undone=run('restore-settings','--agent','Claude Code','--apply').stdout
+    assert '빼 둔 채로 복구해요' in undone,undone
+    restored_json=json.loads(settings.read_text())
+    assert 'disableClaudeAiConnectors' not in restored_json and 'skillOverrides' not in restored_json,restored_json
+    assert restored_json!=json.loads(connected_settings),restored_json
+    run('connect','--agent','Claude Code','--apply')
+    assert json.loads(settings.read_text())==json.loads(connected_settings)
+    # A connectors key the user set stays as it is; skills are still offered.
+    user=json.loads(connected_settings); user['disableClaudeAiConnectors']=False
+    settings.write_text(json.dumps(user))
+    mine=settings.read_bytes()
+    assert '그대로 둬요' in slim('--apply')
+    assert json.loads(settings.read_text())['disableClaudeAiConnectors'] is False and overrides()=={'unused-skill':'name-only'}
+    slim('--off','--apply')
+    assert settings.read_bytes()==mine
+    run('slim','--agent','Codex',success=False)
+    run('slim','--agent','Claude Code','--days','0',success=False)
+    settings.write_bytes(connected_settings)
     # A block an earlier connect wrote and recorded: applying again removes
     # exactly it, shows that in the preview, and restore puts it back.
     block='<!-- ContextOS:begin -->\nwritten by an earlier connect\n<!-- ContextOS:end -->'
@@ -98,6 +159,8 @@ with tempfile.TemporaryDirectory(prefix='contextos-cli-home-') as directory:
         assert (home/file).read_bytes()==kept
     (home/'.claude/settings.json').write_text('{"secret":"DUMMY_PRIVATE_VALUE",')
     before=snapshot()
+    run('slim','--agent','Claude Code','--apply',success=False)
+    assert snapshot()==before
     run('connect','--agent','Claude Code','--apply',success=False)
     assert snapshot()==before
-print('CLI smoke passed: preview/cancel, Claude hook events and matchers, connect repetition, disconnect, restore, Codex hooks.json, instruction files untouched and an earlier block removed, malformed settings; temporary home only.')
+print('CLI smoke passed: preview/cancel, Claude hook events and matchers, connect repetition, disconnect, restore, Codex hooks.json, instruction files untouched and an earlier block removed, slim on/off byte-exact beside the connection and never over a user key, malformed settings; temporary home only.')

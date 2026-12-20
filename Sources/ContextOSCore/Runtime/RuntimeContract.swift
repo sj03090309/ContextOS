@@ -9,7 +9,7 @@ public enum RuntimeContract {
     /// (no JSON-RPC batches, optional fields only), so a process resumed by hot
     /// reload needs no record of which revision its client negotiated.
     public static let mcpSupportedProtocolVersions = [mcpProtocolVersion, "2024-11-05"]
-    public static let cliCommands = ["connect", "disconnect", "restore-settings", "context", "watch", "hook", "usage", "doctor", "contract"]
+    public static let cliCommands = ["connect", "disconnect", "restore-settings", "slim", "context", "watch", "hook", "usage", "doctor", "contract"]
 
     /// One hook event `connect` registers the `"<path> hook"` line under.
     public struct HookRegistration: Sendable, Equatable {

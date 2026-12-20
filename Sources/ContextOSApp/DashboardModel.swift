@@ -804,6 +804,25 @@ final class DashboardModel: ObservableObject {
     func disconnect(agent name: String, in ui: DashboardUIState) { prepareConnection(agent: name, action: "disconnect", in: ui) }
     func restoreSettings(agent name: String, in ui: DashboardUIState) { prepareConnection(agent: name, action: "restore", in: ui) }
 
+    /// Claude Code's "claude.ai 커넥터·안 쓴 스킬 설명 빼기": shown as a preview like a
+    /// connection (transcripts are read off the main thread), written only
+    /// when it is applied.
+    func setSlim(_ on: Bool, in ui: DashboardUIState) {
+        prepareConnection(agent: ManagedAgent.claudeCode.rawValue,
+                          action: on ? ConnectionManager.slimAction : ConnectionManager.slimOffAction, in: ui)
+    }
+
+    /// `DashboardUIState.preparingAgent` while the Slim preview is read, so
+    /// its own switch shows the progress, not the Claude Code connection row.
+    nonisolated static let slimPreparing = "Claude Code · Slim"
+
+    /// Read-only; nil when settings.json cannot be read safely.
+    nonisolated static func slimState() async -> Slim.State? {
+        await Task.detached(priority: .userInitiated) {
+            try? ConnectionManager(mcpBinaryPath: "", cliBinaryPath: "").slimState()
+        }.value
+    }
+
     private static func connectionManager() -> ConnectionManager? {
         guard let executable = Bundle.main.executableURL, let binaries = RuntimeBinaries.resolve(executable: executable) else { return nil }
         return ConnectionManager(mcpBinaryPath: binaries.mcp.path, cliBinaryPath: binaries.cli.path)
@@ -813,11 +832,14 @@ final class DashboardModel: ObservableObject {
         guard !connectionBusy else { return }
         guard let agent = ManagedAgent(rawValue: name) else { ui.showNotice("설정 관리는 Claude Code·Codex만 지원해요."); return }
         guard let manager = Self.connectionManager() else { ui.showNotice("연결에 필요한 실행 파일을 찾지 못했어요. 앱을 다시 설치해 주세요."); return }
-        ui.prepareConnection(agent: name) {
+        let slim = action == ConnectionManager.slimAction || action == ConnectionManager.slimOffAction
+        ui.prepareConnection(agent: slim ? Self.slimPreparing : name) {
             try await Task.detached(priority: .userInitiated) {
                 switch action {
                 case "disconnect": return try manager.previewDisconnect(agent)
                 case "restore": return try manager.previewRestore(agent)
+                case ConnectionManager.slimAction: return try manager.previewSlim(on: true)
+                case ConnectionManager.slimOffAction: return try manager.previewSlim(on: false)
                 default: return try manager.previewConnect(agent)
                 }
             }.value
@@ -833,7 +855,7 @@ final class DashboardModel: ObservableObject {
             do {
                 _ = try await Task.detached(priority: .userInitiated) { try manager.apply(preview) }.value
                 notice = Self.appliedNotice(agent: preview.agent.rawValue, action: preview.action,
-                                            hasChanges: preview.hasChanges)
+                                            hasChanges: preview.hasChanges, summary: preview.summary)
                 refreshAgentPresence()
                 refreshSlow(includeWeek: false, priority: .userInitiated)
             } catch { notice = AppliedNotice(text: error.localizedDescription, sticky: false, awaitsCall: false) }
@@ -855,10 +877,16 @@ final class DashboardModel: ObservableObject {
     }
 
     /// What to say after a settings change was written. A change only takes
-    /// effect once the tool restarts, so that request stays on screen.
-    nonisolated static func appliedNotice(agent: String, action: String, hasChanges: Bool) -> AppliedNotice {
+    /// effect once the tool restarts, so that request stays on screen. Slim
+    /// says what its preview changed (`summary`); without one no settings
+    /// file changed, only its record.
+    nonisolated static func appliedNotice(agent: String, action: String, hasChanges: Bool,
+                                          summary: String? = nil) -> AppliedNotice {
         guard hasChanges else { return AppliedNotice(text: "바꿀 설정이 없어요.", sticky: false, awaitsCall: false) }
         switch action {
+        case ConnectionManager.slimAction, ConnectionManager.slimOffAction:
+            guard let summary else { return AppliedNotice(text: "바꿀 설정이 없어요. 남은 관리 기록만 지웠어요.", sticky: false, awaitsCall: false) }
+            return AppliedNotice(text: "\(summary) · 새로 여는 \(agent) 세션부터 반영돼요.", sticky: true, awaitsCall: false)
         case "disconnect":
             return AppliedNotice(text: "\(agent) 연결을 해제했어요 · \(agent)를 다시 시작하면 반영돼요.",
                                  sticky: true, awaitsCall: false)

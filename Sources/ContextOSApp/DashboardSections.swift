@@ -1170,6 +1170,49 @@ struct LargeReadToggle: View {
     }
 }
 
+/// Claude Code's "claude.ai 커넥터·안 쓴 스킬 설명 빼기", off until the user turns it
+/// on. Flipping it opens the same preview as a connection; the switch follows
+/// the file, so it only moves once the change is applied.
+struct SlimToggle: View {
+    @EnvironmentObject var model: DashboardModel
+    @EnvironmentObject var ui: DashboardUIState
+    var compact = false
+    @State private var state: Slim.State? = Slim.State()
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Toggle("claude.ai 커넥터·안 쓴 스킬 설명 빼기 (Claude Code)", isOn: Binding(get: { Self.isOn(state) }, set: { on in
+                    model.setSlim(on, in: ui)
+                }))
+                .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+                .disabled(!loaded || state == nil || model.connectionBusy || ui.preparingAgent != nil)
+                // Reading the transcripts can take a few seconds.
+                if ui.preparingAgent == DashboardModel.slimPreparing { ProgressView().controlSize(.small) }
+            }
+            Text(Self.detail(state))
+                .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // Read again when a preview closes (applied or not) and on showing.
+        .task(id: ui.connectionPreview == nil) {
+            state = await DashboardModel.slimState()
+            loaded = true
+        }
+    }
+
+    static func isOn(_ state: Slim.State?) -> Bool { state?.isOn == true }
+
+    static func detail(_ state: Slim.State?) -> String {
+        guard state != nil else { return "Claude Code 설정(settings.json)을 안전하게 읽지 못해 바꿀 수 없어요." }
+        return "요청마다 실리는 claude.ai 커넥터와 최근 30일 안 쓴 스킬 설명을 빼요. 바꿀 내용을 먼저 보여 줘요."
+    }
+}
+
 /// The long-conversation notice switch, on until the user turns it off.
 struct LongSessionNoticeToggle: View {
     var compact = false

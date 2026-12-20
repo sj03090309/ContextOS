@@ -82,6 +82,7 @@ struct MainDashboardView: View {
             LogCollectionToggle()
             LargeReadToggle()
             LongSessionNoticeToggle()
+            SlimToggle()
         }
     }
 

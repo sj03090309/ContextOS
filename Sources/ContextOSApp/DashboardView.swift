@@ -336,6 +336,7 @@ struct DashboardView: View {
                     LogCollectionToggle(compact: true)
                     LargeReadToggle(compact: true)
                     LongSessionNoticeToggle(compact: true)
+                    SlimToggle(compact: true)
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)

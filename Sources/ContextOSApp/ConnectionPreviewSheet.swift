@@ -9,6 +9,8 @@ struct ConnectionPreviewSheet: View {
         switch preview.action {
         case "disconnect": return "연결 해제"
         case "restore": return "설정 백업 복구"
+        case ConnectionManager.slimAction: return "claude.ai 커넥터·안 쓴 스킬 설명 빼기 켜기"
+        case ConnectionManager.slimOffAction: return "claude.ai 커넥터·안 쓴 스킬 설명 빼기 끄기"
         default: return "연결 설정"
         }
     }
