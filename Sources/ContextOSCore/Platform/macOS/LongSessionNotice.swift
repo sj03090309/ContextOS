@@ -1,7 +1,7 @@
 import Foundation
 
-/// One line to the user, never to the model, when a Claude Code conversation
-/// has grown so long that every request re-sends a large context.
+/// One line to the user, never to the model, when a Claude Code or Codex
+/// conversation has grown so long that every request re-sends a large context.
 ///
 /// Over 21 days of sessions on one Mac (2026-11-28 to 12-18, 15,700 requests)
 /// re-reading the accumulated conversation was 66% of the cost, and requests
@@ -9,8 +9,11 @@ import Foundation
 /// cost. No hint can reach that: only the user clearing or compacting does.
 /// The line goes out as the hook's `systemMessage`, which Claude Code shows
 /// to the user and does not send to the model (checked 2026-12-19), so the
-/// notice itself costs no tokens. On unless the user turns it off; anything
-/// unexpected means no notice.
+/// notice itself costs no tokens. Codex (0.172.0) shows the same field as a
+/// dimmed `↳ Hook ·` line and does not send it to the model either
+/// (`codex-rs` `HookUniversalOutputWire`, `tui/src/history_cell/hook_cell.rs`),
+/// and has the same `/clear` and `/compact`. On unless the user turns it off;
+/// anything unexpected means no notice.
 public enum LongSessionNotice {
     /// The first notice, and the distance to each later one.
     public static let stepTokens = 200_000
@@ -49,10 +52,13 @@ public enum LongSessionNotice {
     /// when the step could be recorded, or it would be said on every prompt.
     public static func lineOnce(hookInput: [String: Any], state: URL = stateURL(), flag: URL = flagURL(),
                                 now: Date = Date()) -> String? {
-        guard isEnabled(flag: flag), HookClient(hookInput: hookInput) == .claudeCode,
+        guard isEnabled(flag: flag),
               let session = hookInput["session_id"] as? String, !session.isEmpty, session.count <= 128,
-              let path = hookInput["transcript_path"] as? String,
-              let tokens = lastPromptTokens(transcript: URL(fileURLWithPath: path)) else { return nil }
+              let path = hookInput["transcript_path"] as? String else { return nil }
+        let transcript = URL(fileURLWithPath: path)
+        let client = HookClient(hookInput: hookInput)
+        guard let tokens = client == .codex ? lastCodexPromptTokens(rollout: transcript) : lastPromptTokens(transcript: transcript)
+        else { return nil }
         let step = tokens / stepTokens
         var records = load(state)
         let told = records.first(where: { $0.session == session })?.step ?? 0
@@ -102,6 +108,37 @@ public enum LongSessionNotice {
             if total > 0 { return total }
         }
         return nil
+    }
+
+    /// The same for a Codex rollout: the input of the latest request, from the
+    /// last `token_count` event (`info.last_token_usage.input_tokens`, which
+    /// includes cached input). Nil after a compaction, or without one.
+    public static func lastCodexPromptTokens(rollout: URL) -> Int? {
+        guard let lines = tailLines(rollout) else { return nil }
+        for line in lines.reversed() {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let type = object["type"] as? String else { continue }
+            let payload = object["payload"] as? [String: Any]
+            if type == "compacted" || (type == "event_msg" && payload?["type"] as? String == "context_compacted") { return nil }
+            guard type == "event_msg", payload?["type"] as? String == "token_count",
+                  let usage = (payload?["info"] as? [String: Any])?["last_token_usage"] as? [String: Any],
+                  let input = (usage["input_tokens"] as? NSNumber)?.intValue else { continue }
+            guard (0...maximumPromptTokens).contains(input) else { return nil }
+            if input > 0 { return input }
+        }
+        return nil
+    }
+
+    /// Whole lines in the last `tailBytes` of a regular file.
+    private static func tailLines(_ url: URL) -> [Data.SubSequence]? {
+        guard isFile(url), let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd() else { return nil }
+        let start = end > UInt64(tailBytes) ? end - UInt64(tailBytes) : 0
+        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.read(upToCount: tailBytes) else { return nil }
+        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
+        if start > 0, !lines.isEmpty { lines.removeFirst() }
+        return lines
     }
 
     private static func isFile(_ url: URL) -> Bool {

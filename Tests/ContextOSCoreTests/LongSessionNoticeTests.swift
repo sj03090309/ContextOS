@@ -164,5 +164,34 @@ final class LongSessionNoticeTests: XCTestCase {
         // None of the silent paths used up the notice.
         XCTAssertNotNil(notice())
     }
+
+    private func tokenCount(_ input: Int) -> String {
+        #"{"timestamp":"2026-12-21T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9000000},"last_token_usage":{"input_tokens":\#(input),"cached_input_tokens":\#(input - 1000),"output_tokens":300,"total_tokens":\#(input + 300)},"model_context_window":272000},"rate_limits":null}}"#
+    }
+
+    /// Codex keeps its conversation in a rollout file; the latest request's
+    /// input is the last `token_count` event, cached input included.
+    func testCodexRolloutGivesTheLastRequest() throws {
+        let rollout = folder.appendingPathComponent("rollout-2026-12-21T00-00-00-abc.jsonl")
+        func write(_ lines: [String]) throws { try (lines.joined(separator: "\n") + "\n").write(to: rollout, atomically: true, encoding: .utf8) }
+        let codex: [String: Any] = ["hook_event_name": "UserPromptSubmit", "session_id": "codex-1", "turn_id": "t9",
+                                    "transcript_path": rollout.path, "cwd": folder.path, "prompt": "다음", "model": "gpt-x"]
+        try write([tokenCount(120_000), #"{"type":"response_item","payload":{"type":"message"}}"#, tokenCount(215_000),
+                   #"{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}"#, "not json"])
+        XCTAssertEqual(LongSessionNotice.lastCodexPromptTokens(rollout: rollout), 215_000)
+        let line = LongSessionNotice.lineOnce(hookInput: codex, state: state, flag: flag)
+        XCTAssertEqual(line, LongSessionNotice.line(tokens: 215_000))
+        XCTAssertNil(LongSessionNotice.lineOnce(hookInput: codex, state: state, flag: flag), "said once per step")
+        // After a compaction the last size is unknown until the next request.
+        try write([tokenCount(380_000), #"{"type":"compacted","payload":{"message":"summary"}}"#])
+        XCTAssertNil(LongSessionNotice.lastCodexPromptTokens(rollout: rollout))
+        try write([tokenCount(380_000), #"{"type":"event_msg","payload":{"type":"context_compacted"}}"#])
+        XCTAssertNil(LongSessionNotice.lastCodexPromptTokens(rollout: rollout))
+        // A Claude Code transcript read as Codex's (or the reverse) gives nothing.
+        try self.write([assistant(read: 250_000)])
+        XCTAssertNil(LongSessionNotice.lastCodexPromptTokens(rollout: transcript))
+        try write([tokenCount(250_000)])
+        XCTAssertNil(LongSessionNotice.lastPromptTokens(transcript: rollout))
+    }
 }
 #endif
