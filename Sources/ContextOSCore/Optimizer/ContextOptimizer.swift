@@ -309,7 +309,7 @@ public struct ContextOptimizer: Sendable {
         }
 
         // 2. Import-graph expansion from the seed hits.
-        let adjacency = buildAdjacency(files: files, importsByFile: importsByFile)
+        let adjacency = buildAdjacency(files: files, importsByFile: importsByFile, scopes: snapshot.moduleScopes)
         let seeds = scores // snapshot before propagation
         // A neighbour keeps only its strongest link. Summing every link let hub
         // files imported by many weak matches (exceptions.py, numbers.py)
@@ -392,13 +392,15 @@ public struct ContextOptimizer: Sendable {
 
     // MARK: - Import graph
 
-    /// Undirected adjacency from resolved import edges. Modules resolve to files
-    /// by matching their last path/dot component against file name stems.
+    /// Undirected adjacency from resolved import edges, resolved by the same
+    /// rules as delivery: relative paths, tsconfig/jsconfig aliases, workspace
+    /// packages and go.mod module paths, else a unique file name stem.
     private func buildAdjacency(
         files: [IndexedFile],
-        importsByFile: [Int64: [ImportEdge]]
+        importsByFile: [Int64: [ImportEdge]],
+        scopes: ModuleScopes
     ) -> [Int64: Set<Int64>] {
-        let modules = ProjectModuleResolver(paths: files.map(\.relativePath))
+        let modules = ProjectModuleResolver(paths: files.map(\.relativePath), scopes: scopes)
         let ids = Dictionary(uniqueKeysWithValues: files.compactMap { file in file.id.map { (file.relativePath, $0) } })
         var adjacency: [Int64: Set<Int64>] = [:]
         for file in files {

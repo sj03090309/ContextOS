@@ -26,6 +26,26 @@ extension ModuleConfiguration {
             layers[path] = parsed
             return parsed
         }
+        // Workspace packages first: a tsconfig may extend one by its name.
+        scopes.workspaces = loadWorkspaces(access: access, paths: paths, indexed: indexed)
+        /// The layers `start` extends, nearest first: the last `extends` entry
+        /// and its own bases, then the entry before it, as TypeScript merges
+        /// them. At most `maximumExtends` layers; a cycle is followed once.
+        func bases(of start: TypeScriptLayer, at startPath: String) -> [TypeScriptLayer] {
+            var result: [TypeScriptLayer] = []
+            var visited: Set<String> = [startPath]
+            func visit(_ current: TypeScriptLayer) {
+                for entry in current.extends.reversed() {
+                    guard result.count < maximumExtends,
+                          let target = extendsPath(entry, from: current.directory, workspaces: scopes.workspaces),
+                          visited.insert(target).inserted, let parent = layer(target), !parent.invalid else { continue }
+                    result.append(parent)
+                    visit(parent)
+                }
+            }
+            visit(start)
+            return result
+        }
         var typeScriptCount = 0, goCount = 0
         for path in candidates {
             let directory = (path as NSString).deletingLastPathComponent
@@ -41,17 +61,23 @@ extension ModuleConfiguration {
             // tsconfig.json wins over jsconfig.json in the same directory.
             guard typeScriptCount < maximumScopes, scopes.typeScript[directory] == nil, let own = layer(path) else { continue }
             guard !own.invalid else { scopes.typeScript[directory] = ModuleConfiguration(); typeScriptCount += 1; continue }
-            var parents: [TypeScriptLayer] = []
-            var visited: Set<String> = [path]
-            var next = own.extends.last.flatMap { extendsPath($0, from: own.directory) }
-            while let target = next, parents.count < maximumExtends, visited.insert(target).inserted, let parent = layer(target), !parent.invalid {
-                parents.append(parent)
-                next = parent.extends.last.flatMap { extendsPath($0, from: parent.directory) }
+            var configuration = own.resolved(over: bases(of: own, at: path))
+            // A solution-style config (`"files": []` with `references`, as in
+            // Vite's templates) leaves the aliases to the configs it refers to
+            // beside it. Configs in other directories govern their own files.
+            if configuration == ModuleConfiguration(), !own.references.isEmpty {
+                var referenced: [ModuleConfiguration] = []
+                for reference in own.references.prefix(maximumReferences) {
+                    guard let target = normalize(reference, in: directory), target.hasSuffix(".json"), target != path,
+                          (target as NSString).deletingLastPathComponent == directory,
+                          let sibling = layer(target), !sibling.invalid else { continue }
+                    referenced.append(sibling.resolved(over: bases(of: sibling, at: target)))
+                }
+                configuration = agreed(referenced)
             }
-            scopes.typeScript[directory] = own.resolved(over: parents)
+            scopes.typeScript[directory] = configuration
             typeScriptCount += 1
         }
-        scopes.workspaces = loadWorkspaces(access: access, paths: paths, indexed: indexed)
         return scopes
     }
 
@@ -88,10 +114,30 @@ extension ModuleConfiguration {
 
     static let maximumScopes = 64
     static let maximumExtends = 8
+    static let maximumReferences = 8
 
-    /// A relative `extends` as a project-relative file; `.json` is implied.
-    private static func extendsPath(_ value: String, from directory: String) -> String? {
-        guard let path = normalize(value, in: directory), !path.isEmpty else { return nil }
-        return path.hasSuffix(".json") ? path : path + ".json"
+    /// An `extends` entry as a project-relative file; `.json` is implied. A
+    /// package name resolves only to a workspace package of this project
+    /// (`@acme/tsconfig` → its `tsconfig.json`, `@acme/tsconfig/base` → its
+    /// `base.json`); packages installed under `node_modules` are not read.
+    private static func extendsPath(_ value: String, from directory: String, workspaces: WorkspacePackages) -> String? {
+        if value.hasPrefix("./") || value.hasPrefix("../") {
+            guard let path = normalize(value, in: directory), !path.isEmpty else { return nil }
+            return path.hasSuffix(".json") ? path : path + ".json"
+        }
+        guard !value.hasPrefix("/"), !value.hasPrefix("."), case let (_, package?, subpath)? = workspaces.package(for: value) else { return nil }
+        let file = subpath.isEmpty ? "tsconfig.json" : subpath.hasSuffix(".json") ? subpath : subpath + ".json"
+        return normalize(file, in: package.directory)
+    }
+}
+
+extension ModuleScopes {
+    /// The module settings of an indexed project, for ranking. Empty when the
+    /// project cannot be opened through the no-follow access layer.
+    static func load(projectRoot: URL, files: [IndexedFile]) -> ModuleScopes {
+        guard let access = try? ProjectFileAccess(root: projectRoot) else { return ModuleScopes() }
+        let paths = files.map(\.relativePath)
+        let indexed = Set(paths)
+        return ModuleConfiguration.loadScopes(access: access, paths: paths) { indexed.contains($0) }
     }
 }

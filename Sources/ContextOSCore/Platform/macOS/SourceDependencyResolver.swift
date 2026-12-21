@@ -10,15 +10,19 @@ final class SourceDependencyResolver {
 
     let files: [String: IndexedFile]
     // The project's tsconfig/jsconfig/go.mod files are read at most once per resolver.
-    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys), scopes: access.map { access in
+    // Ranking may have read them already for the same query.
+    private lazy var modules = ProjectModuleResolver(paths: Array(files.keys), scopes: preloadedScopes ?? access.map { access in
         ModuleConfiguration.loadScopes(access: access, paths: Array(files.keys)) { self.files[$0] != nil }
     } ?? ModuleScopes())
+    private let preloadedScopes: ModuleScopes?
     let store: IndexStore
     let access: ProjectFileAccess?
     let wantsTests: Bool
 
-    init(files: [String: IndexedFile], store: IndexStore, access: ProjectFileAccess? = nil, wantsTests: Bool) {
+    init(files: [String: IndexedFile], store: IndexStore, access: ProjectFileAccess? = nil,
+         moduleScopes: ModuleScopes? = nil, wantsTests: Bool) {
         self.files = files; self.store = store; self.access = access; self.wantsTests = wantsTests
+        preloadedScopes = moduleScopes
     }
 
     private static let jsFrom = try! NSRegularExpression(pattern: #"^\s*(import|export)\s+([\s\S]*?)\s+from\s*['"]([^'"]+)['"]"#)

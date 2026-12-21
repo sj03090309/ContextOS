@@ -64,8 +64,11 @@ struct ModuleConfiguration: Sendable, Equatable {
         var baseURL: String?
         /// `paths` as written: their targets depend on the effective baseUrl.
         var paths: [String: Any]?
-        /// `extends` entries that are relative paths (package names are skipped).
+        /// `extends` entries as written, in order: relative paths and package
+        /// names (`@acme/tsconfig/base.json`). Later entries take precedence.
         var extends: [String] = []
+        /// `references[].path` entries as written.
+        var references: [String] = []
         /// An absolute or out-of-root `baseUrl` makes the whole config unusable.
         var invalid = false
 
@@ -75,7 +78,8 @@ struct ModuleConfiguration: Sendable, Equatable {
                   let root = object as? [String: Any] else { return nil }
             self.directory = directory
             let declared: [String] = (root["extends"] as? String).map { [$0] } ?? (root["extends"] as? [String] ?? [])
-            extends = declared.filter { $0.hasPrefix("./") || $0.hasPrefix("../") }
+            extends = declared.filter { !$0.isEmpty }
+            references = (root["references"] as? [Any] ?? []).compactMap { ($0 as? [String: Any])?["path"] as? String }
             guard let options = root["compilerOptions"] as? [String: Any] else { return }
             if let base = options["baseUrl"] as? String {
                 guard let normalized = ModuleConfiguration.normalize(base, in: directory) else { invalid = true; return }
@@ -102,6 +106,28 @@ struct ModuleConfiguration: Sendable, Equatable {
             }
             return configuration
         }
+    }
+
+    /// The configurations a solution-style tsconfig refers to in its own
+    /// directory (Vite's `tsconfig.app.json` and `tsconfig.node.json`), as one.
+    /// Which file a referenced config governs depends on its `include`, which
+    /// is not read, so only what they agree on is kept: an alias declared with
+    /// different targets, or differing baseUrls, resolve to nothing.
+    static func agreed(_ configurations: [ModuleConfiguration]) -> ModuleConfiguration {
+        var result = ModuleConfiguration()
+        let bases = Set(configurations.compactMap(\.baseURL))
+        if bases.count == 1 { result.baseURL = bases.first }
+        var targets: [String: [String]] = [:], conflicting = Set<String>(), order: [String] = []
+        for alias in configurations.flatMap(\.aliases) {
+            if let known = targets[alias.key] {
+                if known != alias.targets { conflicting.insert(alias.key) }
+            } else {
+                targets[alias.key] = alias.targets
+                order.append(alias.key)
+            }
+        }
+        result.aliases = order.filter { !conflicting.contains($0) }.map { PathAlias(key: $0, targets: targets[$0]!) }
+        return result
     }
 
     /// The `module` directive of a go.mod file.

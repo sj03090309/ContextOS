@@ -168,8 +168,11 @@ public struct ContextService: Sendable {
         let relativeQuery = query.replacingOccurrences(of: projectRoot.standardizedFileURL.path + "/", with: "")
         var refined = useRefiner ? refiner.refine(TextTokens.withoutFileReferences(relativeQuery), vocabulary: vocabulary) : nil
         refined?.original = query
-        let snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
+        var snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
                                      importsByFile: try store.importsByFile())
+        // Read once: ranking links files through aliases, delivery reuses them.
+        let scopes = ModuleScopes.load(projectRoot: projectRoot, files: files)
+        snapshot.moduleScopes = scopes
         var selection = optimizer.selectContext(
             query: relativeQuery, from: snapshot, tokenBudget: tokenBudget,
             signals: pendingSignals?.value ?? .empty, overrideTerms: refined?.terms,
@@ -178,7 +181,7 @@ public struct ContextService: Sendable {
         )
         selection.query = query
         selection.refinement = refined
-        return RankedContext(selection: selection, index: .init(store: store, files: files))
+        return RankedContext(selection: selection, index: .init(store: store, files: files, moduleScopes: scopes))
     }
 
     public func relevantContext(query: String, projectRoot: URL, tokenBudget: Int) throws -> ContextSelection {
@@ -494,12 +497,16 @@ public struct ContextService: Sendable {
         guard !signals.changedPaths.isEmpty else { return nil }
         try ensureIndexed(projectRoot: projectRoot)
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
-        var selection = try optimizer.selectContext(
-            query: "", from: store, tokenBudget: Int.max, signals: signals
-        )
+        let files = try store.allFiles()
+        var snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
+                                     importsByFile: try store.importsByFile())
+        let scopes = ModuleScopes.load(projectRoot: projectRoot, files: files)
+        snapshot.moduleScopes = scopes
+        var selection = optimizer.selectContext(query: "", from: snapshot, tokenBudget: Int.max, signals: signals)
         guard !selection.included.isEmpty else { return nil }
         selection.tokenBudget = max(0, tokenBudget)
-        let assembled = assembleBundle(selection, projectRoot: projectRoot, memory: nil)
+        let assembled = assembleBundle(selection, projectRoot: projectRoot, memory: nil,
+                                       index: .init(store: store, files: files, moduleScopes: scopes))
         return (assembled.selection, assembled.bundle)
     }
 

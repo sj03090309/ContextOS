@@ -49,6 +49,7 @@ final class ContextBundleBuilder {
     struct Index {
         let store: IndexStore
         let files: [IndexedFile]
+        var moduleScopes: ModuleScopes?
     }
 
     init(service: ContextService, selection: ContextSelection, projectRoot: URL, memory: SessionMemory?,
@@ -57,7 +58,7 @@ final class ContextBundleBuilder {
         access = try ProjectFileAccess(root: projectRoot)
         store = try index?.store ?? Indexer.openStore(forProjectRoot: projectRoot)
         let files = Dictionary(uniqueKeysWithValues: try (index?.files ?? store.allFiles()).map { ($0.relativePath, $0) })
-        resolver = SourceDependencyResolver(files: files, store: store, access: access,
+        resolver = SourceDependencyResolver(files: files, store: store, access: access, moduleScopes: index?.moduleScopes,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
         let rawQuery = TextTokens.withoutFileReferences(selection.query)
         queryNames = Set(rawQuery.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
