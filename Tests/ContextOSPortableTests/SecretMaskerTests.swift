@@ -26,6 +26,10 @@ enum FakeSecrets {
     static let googleOAuth = "ya" + "29." + String(repeating: "a0Bc", count: 7)
     static let stripeWebhook = "wh" + "sec_" + String(repeating: "Ab1", count: 10)
     static let slackWebhook = "https://hooks" + ".slack.com/services/" + "T0123ABCD/B0123ABCD/" + String(repeating: "aB3", count: 8)
+    /// OpenAI's older and service-account key shapes.
+    static let openAILegacy = "sk-" + String(repeating: "aB3d", count: 5) + "T3Blbk" + "FJ" + String(repeating: "Zy9x", count: 5)
+    static let openAIService = "sk-" + "svcacct-" + String(repeating: "Q_8", count: 10)
+    static let openAIAdmin = "sk-" + "admin-" + String(repeating: "Q_8", count: 10)
     static let jwt = "ey" + "J" + String(repeating: "hbGci", count: 3) + ".ey" + "J" + String(repeating: "zdWIi", count: 3) + "." + String(repeating: "sig_4-", count: 3)
     /// Token shapes added after the first set; each is masked as one value.
     static let more = [gitlab, npm, huggingFace, sendGrid, shopify, digitalOcean, pypi, googleOAuth, stripeWebhook, slackWebhook, jwt]
@@ -231,5 +235,51 @@ final class SecretMaskerTests: XCTestCase {
         XCTAssertEqual(SecretMasker.mask(mixed).text, SecretMasker.mask(mixed).text)
         XCTAssertEqual(SecretMasker.mask(mixed).count, 2)
         XCTAssertEqual(SecretMasker.mask(SecretMasker.mask(mixed).text).count, 0)
+    }
+
+    func testOpenAIOlderAndServiceKeysAreMasked() {
+        for secret in [FakeSecrets.openAILegacy, FakeSecrets.openAIService, FakeSecrets.openAIAdmin] {
+            let result = SecretMasker.mask("OPENAI_API_KEY=\(secret)\nnext()")
+            XCTAssertEqual(result.text, "OPENAI_API_KEY=\(marker)\nnext()", String(secret.prefix(8)))
+            XCTAssertEqual(result.count, 1)
+        }
+        // "sk-" with the wrong length or without the OpenAI marker stays.
+        let lookalike = "sk-" + String(repeating: "aB3d", count: 5) + "T3BlbkFX" + String(repeating: "Zy9x", count: 5)
+        XCTAssertEqual(SecretMasker.mask("let id = \"\(lookalike)\"").count, 0)
+        XCTAssertEqual(SecretMasker.mask("css: .sk-button, task-list").count, 0)
+    }
+
+    func testURLPasswordIsMaskedAndUserAndHostStay() {
+        let password = "s3cr" + "Et!9x"
+        let cases = [
+            ("DATABASE_URL=postgres://app:\(password)@db.internal:5432/shop", "DATABASE_URL=postgres://app:\(marker)@db.internal:5432/shop"),
+            ("url = \"mongodb+srv://svc:\(password)@cluster0.example.net/x\"", "url = \"mongodb+srv://svc:\(marker)@cluster0.example.net/x\""),
+            ("git clone https://bot:\(password)@github.com/org/repo.git", "git clone https://bot:\(marker)@github.com/org/repo.git"),
+            ("a: redis://:\(password)@cache:6379", "a: redis://:\(marker)@cache:6379"),
+        ]
+        for (input, expected) in cases {
+            let result = SecretMasker.mask(input + "\nnext()")
+            XCTAssertEqual(result.text, expected + "\nnext()")
+            XCTAssertEqual(result.count, 1)
+        }
+    }
+
+    func testURLPlaceholdersAndOrdinaryURLsStay() {
+        let kept = [
+            "postgres://postgres:postgres@localhost:5432/dev",
+            "mysql://root:password@127.0.0.1/app",
+            "amqp://guest:guest@rabbit:5672",
+            "f\"postgresql://{user}:{password}@{host}/db\"",
+            "`postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}`",
+            "fmt.Sprintf(\"postgres://%s:%s@%s\", u, p, h)",
+            "postgres://user:<password>@host/db",
+            "redis://default:****@cache",
+            "https://example.com:8443/path?a=b@c",
+            "ssh://git@github.com:22/org/repo",
+            "git@github.com:org/repo.git",
+            "http://localhost:3000/@user/profile",
+            "mailto:someone@example.com",
+        ]
+        for line in kept { XCTAssertEqual(SecretMasker.mask(line).count, 0, line) }
     }
 }

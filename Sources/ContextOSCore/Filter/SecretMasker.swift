@@ -2,7 +2,8 @@ import Foundation
 
 /// Masks high-confidence secret values in project text before it reaches an
 /// agent or the local usage log: PEM private key bodies, a few well-known
-/// token shapes, and AWS secret access keys assigned to a name that says so.
+/// token shapes, AWS secret access keys assigned to a name that says so, and
+/// the password of a `scheme://user:password@host` URL.
 /// Line count and surrounding code are kept. Generic
 /// `password = ...` guesses are deliberately absent; this is not complete
 /// secret detection.
@@ -17,18 +18,19 @@ public enum SecretMasker {
     /// candidate prefix is returned untouched, before any regex work.
     public static func mask(_ text: String) -> (text: String, count: Int) {
         let hit = text.utf8.withContiguousStorageIfAvailable(candidates) ?? Array(text.utf8).withUnsafeBufferPointer(candidates)
-        guard hit.pem || hit.token || hit.named else { return (text, 0) }
+        guard hit.pem || hit.token || hit.named || hit.url else { return (text, 0) }
         var result = text, count = 0
         if hit.pem { count += maskPEM(&result) }
         if hit.token { count += maskTokens(&result) }
         if hit.named { count += maskNamedValues(&result) }
+        if hit.url { count += maskURLPasswords(&result) }
         return count == 0 ? (text, 0) : (result, count)
     }
 
     public static func masked(_ text: String) -> String { mask(text).text }
 
     // Every pattern below needs one of these literal prefixes.
-    private static func candidates(_ b: UnsafeBufferPointer<UInt8>) -> (pem: Bool, token: Bool, named: Bool) {
+    private static func candidates(_ b: UnsafeBufferPointer<UInt8>) -> (pem: Bool, token: Bool, named: Bool, url: Bool) {
         func has(_ literal: StaticString, _ i: Int) -> Bool {
             let n = literal.utf8CodeUnitCount
             return i + n <= b.count && literal.withUTF8Buffer { l in (0..<n).allSatisfy { b[i + $0] == l[$0] } }
@@ -41,8 +43,24 @@ public enum SecretMasker {
         func secretWord(_ i: Int) -> Bool {
             i + 6 <= b.count && "secret".utf8.enumerated().allSatisfy { b[i + $0.offset] | 0x20 == $0.element }
         }
-        var pem = false, token = false, named = false, i = 0
-        while i < b.count && !(pem && token && named) {
+        // `://`, then `:` and `@` before the URL's first `/`, space or quote.
+        func userinfo(_ i: Int) -> Bool {
+            guard has("://", i) else { return false }
+            var j = i + 3, colon = false
+            while j < b.count && j < i + 512 {
+                switch b[j] {
+                case UInt8(ascii: ":"): colon = true
+                case UInt8(ascii: "@"): return colon
+                case UInt8(ascii: "/"), UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"),
+                     UInt8(ascii: "\""), UInt8(ascii: "'"), UInt8(ascii: "`"), UInt8(ascii: "<"), UInt8(ascii: ">"): return false
+                default: break
+                }
+                j += 1
+            }
+            return false
+        }
+        var pem = false, token = false, named = false, url = false, i = 0
+        while i < b.count && !(pem && token && named && url) {
             switch b[i] {
             case UInt8(ascii: "P"): pem = pem || has("PRIVATE KEY", i)
             case UInt8(ascii: "A"): token = token || has("AKIA", i) || has("ASIA", i) || has("AIza", i)
@@ -50,7 +68,8 @@ public enum SecretMasker {
                 || (byte(i + 1, in: "h") && byte(i + 2, in: "pousr") && byte(i + 3, in: "_"))
             case UInt8(ascii: "x"): token = token || (has("xox", i) && byte(i + 3, in: "abprs") && byte(i + 4, in: "-"))
             case UInt8(ascii: "s"):
-                token = token || has("sk-ant-", i) || has("sk-proj-", i)
+                token = token || has("sk-ant-", i) || has("sk-proj-", i) || has("sk-svcacct-", i) || has("sk-admin-", i)
+                    || (has("sk-", i) && has("T3BlbkFJ", i + 23))
                     || has("shpat_", i) || has("shpca_", i) || has("shppa_", i) || has("shpss_", i)
                 named = named || secretWord(i)
             case UInt8(ascii: "S"): token = token || has("SG.", i); named = named || secretWord(i)
@@ -62,16 +81,19 @@ public enum SecretMasker {
             case UInt8(ascii: "w"): token = token || has("whsec_", i)
             case UInt8(ascii: "e"): token = token || has("eyJ", i)
             case UInt8(ascii: "_"): token = token || has("_live_", i)
+            case UInt8(ascii: ":"): url = url || userinfo(i)
             default: break
             }
             i += 1
         }
-        return (pem, token, named)
+        return (pem, token, named, url)
     }
 
     private static let token = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])(?:" + [
         "(?:AKIA|ASIA)[A-Z0-9]{16}", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{22,}",
-        "xox[abprs]-[A-Za-z0-9-]{10,}", "sk-ant-[A-Za-z0-9_-]{20,}", "sk-proj-[A-Za-z0-9_-]{20,}",
+        "xox[abprs]-[A-Za-z0-9-]{10,}", "sk-ant-[A-Za-z0-9_-]{20,}", "sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}",
+        // OpenAI's older keys: no named prefix, but "T3BlbkFJ" (base64 "OpenAI") in the middle.
+        "sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}",
         "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_[A-Za-z0-9]{20,}",
         "glpat-[A-Za-z0-9_-]{20,}", "npm_[A-Za-z0-9]{36}", "hf_[A-Za-z0-9]{34,}",
         #"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"#, "shp(?:at|ca|pa|ss)_[a-f0-9]{32}",
@@ -108,6 +130,33 @@ public enum SecretMasker {
         // (another variable's name) does not.
         let ranges = namedValue.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { $0.range(at: 1) }
             .filter { ns.substring(with: $0).contains { $0.isNumber || $0 == "/" || $0 == "+" } }
+        guard !ranges.isEmpty else { return 0 }
+        let out = NSMutableString(string: ns)
+        for range in ranges.reversed() { out.replaceCharacters(in: range, with: marker) }
+        text = out as String
+        return ranges.count
+    }
+
+    /// `postgres://app:s3cr3t@db:5432/x` or Redis's `redis://:s3cr3t@cache`:
+    /// group 2 is the password, group 1 the (possibly empty) user. The user
+    /// name and host stay, so the agent still sees where the URL points.
+    private static let urlPassword = try! NSRegularExpression(pattern:
+        #"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s/:@'"`<>]*):([^\s/@'"`<>]+)@"#)
+    /// Values a URL in code or docs holds in place of a password: a template
+    /// or format slot (`${DB_PASSWORD}`, `{password}`, `%s`, `<password>`), a
+    /// mask, or a stock local-development word. Hiding them would hide the
+    /// variable an agent needs, not a secret.
+    private static let placeholderPassword = try! NSRegularExpression(pattern:
+        #"^(?:[$%{<\[*].*|.*\$\{.*|(?i:pass(?:word|wd)?|pwd|secret|changeme|example|test|dummy|user(?:name)?|admin|root|postgres|mysql|redis|guest|x{3,}))$"#)
+
+    private static func maskURLPasswords(_ text: inout String) -> Int {
+        let ns = text as NSString
+        let ranges = urlPassword.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match -> NSRange? in
+            let user = ns.substring(with: match.range(at: 1)), password = ns.substring(with: match.range(at: 2))
+            let whole = NSRange(location: 0, length: (password as NSString).length)
+            guard password != user, placeholderPassword.firstMatch(in: password, range: whole) == nil else { return nil }
+            return match.range(at: 2)
+        }
         guard !ranges.isEmpty else { return 0 }
         let out = NSMutableString(string: ns)
         for range in ranges.reversed() { out.replaceCharacters(in: range, with: marker) }
