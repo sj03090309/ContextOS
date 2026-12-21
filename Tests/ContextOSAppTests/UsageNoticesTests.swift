@@ -99,6 +99,20 @@ struct UsageNoticesTests {
         #expect(PromptHookFact.note(agent: "Claude Code", registered: true, configured: true) == nil)
         let never = PromptHookFact.of(agent: "Codex", registered: false, configured: false, hintsToday: 0, toolsWithHook: 0)
         #expect(never.value == "꺼짐 · 연결하면 훅이 추가돼요" && never.tone == .plain)
+        // Codex's config.toml says whether /hooks approved the hooks.
+        #expect(PromptHookFact.note(agent: "Codex", registered: true, configured: true, approval: .approved) == nil)
+        let pending = PromptHookFact.of(agent: "Codex", registered: true, configured: true, hintsToday: 3, toolsWithHook: 2,
+                                        approval: .needsApproval(events: ["UserPromptSubmit", "Stop"], changed: false))
+        #expect(pending.value == "훅 등록됨 · 승인 필요" && pending.tone == .warn)
+        #expect(pending.help.contains("/hooks"))
+        #expect(PromptHookFact.note(agent: "Codex", registered: true, configured: true,
+                                    approval: .needsApproval(events: ["Stop"], changed: true))?.contains("다시 승인") == true)
+        let turnedOff = PromptHookFact.of(agent: "Codex", registered: true, configured: true, hintsToday: 0, toolsWithHook: 1,
+                                    approval: .disabled(events: ["Stop"]))
+        #expect(turnedOff.value == "훅 등록됨 · Codex에서 꺼짐" && turnedOff.tone == .warn)
+        let approved = PromptHookFact.of(agent: "Codex", registered: true, configured: true, hintsToday: 0, toolsWithHook: 1,
+                                         approval: .approved)
+        #expect(approved.value == "✓ 훅 등록됨" && approved.tone == .good)
     }
 
     @Test("A Claude Code connection without the search hook asks to apply the connection again")

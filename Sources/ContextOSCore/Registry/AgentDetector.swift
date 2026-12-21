@@ -23,12 +23,16 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
     /// holds the block an older ContextOS wrote: applying the connection
     /// again removes it.
     public var leftoverInstruction: Bool
+    /// Codex only: whether Codex will run the registered ContextOS hooks,
+    /// read from the approvals `/hooks` stores in `config.toml`.
+    public var hookApproval: CodexHookApproval?
     public var id: String { name }
 
     public init(name: String, present: Bool, detail: String? = nil,
                 connection: ContextOSConnectionStatus = .unsupported,
                 usage: LocalUsageStatus = .unavailable, promptHook: Bool? = nil,
-                missingHookEvents: [String] = [], leftoverInstruction: Bool = false) {
+                missingHookEvents: [String] = [], leftoverInstruction: Bool = false,
+                hookApproval: CodexHookApproval? = nil) {
         self.name = name
         self.present = present
         self.detail = detail
@@ -37,6 +41,7 @@ public struct DetectedAgent: Sendable, Identifiable, Equatable {
         self.promptHook = promptHook
         self.missingHookEvents = missingHookEvents
         self.leftoverInstruction = leftoverInstruction
+        self.hookApproval = hookApproval
     }
 }
 
@@ -148,15 +153,20 @@ public enum AgentDetector {
         for (name, paths, connection, agentUsage) in checks
         where paths.contains(where: { exists($0, home: home) }) {
             // Codex's hooks.json has Claude Code's hook layout. Registered is
-            // not yet running: Codex asks the user to approve it in /hooks.
-            let hook: Bool? = name == "Codex"
-                ? (try? Data(contentsOf: home.appendingPathComponent(".codex/hooks.json")))
-                    .map(ConnectionManager.registersPromptHook(settings:)) ?? false
-                : nil
+            // not yet running: Codex asks the user to approve it in /hooks,
+            // and records the approval in config.toml.
+            let hooksFile = home.appendingPathComponent(".codex/hooks.json")
+            let hooksData = name == "Codex" ? try? Data(contentsOf: hooksFile) : nil
+            let hook: Bool? = name == "Codex" ? hooksData.map(ConnectionManager.registersPromptHook(settings:)) ?? false : nil
+            let approval: CodexHookApproval? = hook == true ? hooksData.map {
+                CodexHookTrust.approval(hooksData: $0, hooksPath: hooksFile.path,
+                                        configText: try? String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8))
+            } : nil
             agents.append(DetectedAgent(name: name, present: true, connection: connection, usage: agentUsage,
                                         promptHook: hook,
                                         leftoverInstruction: name == "Codex"
-                                            && ConnectionManager.hasLeftoverInstruction(.codex, home: home)))
+                                            && ConnectionManager.hasLeftoverInstruction(.codex, home: home),
+                                        hookApproval: approval))
         }
 
         return agents.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

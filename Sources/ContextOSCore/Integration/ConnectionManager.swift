@@ -524,6 +524,9 @@ public struct ConnectionManager: Sendable {
         return false
     }
 
+    /// Whether a hook entry is one ContextOS registered, in any of its forms.
+    static func isContextOSHook(_ entry: [String: Any]) -> Bool { hookSignature(entry) != nil }
+
     /// A ContextOS hook in any form it has been registered as: `<binary> hook`,
     /// the earlier `command` + `args: ["hook"]`, or that entry after a settings
     /// rewrite dropped `args`. Normalized so these compare equal.

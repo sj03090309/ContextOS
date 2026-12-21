@@ -829,12 +829,17 @@ struct PromptHookFact: Equatable {
     /// agent's instruction file: applying again removes it.
     static func of(agent: String, registered: Bool?, configured: Bool,
                    hintsToday: Int, toolsWithHook: Int, missing: [String] = [],
-                   leftoverInstruction: Bool = false) -> PromptHookFact {
+                   leftoverInstruction: Bool = false, approval: CodexHookApproval? = nil) -> PromptHookFact {
         let codex = agent == "Codex"
         let settingsFile = codex ? "Codex hooks.json" : "Claude Code 설정"
         let leftover = "\(codex ? "AGENTS.md" : "CLAUDE.md")에 예전 연결이 넣은 ContextOS 지침 블록이 남아 있어요. "
             + "모든 요청에 실리는 글이라, '연결'에서 다시 적용하면 지워요."
         switch registered {
+        case .some(true) where approval?.blocksHook == true:
+            // Registered but skipped: Codex runs it only once approved.
+            return PromptHookFact(
+                value: approval?.isDisabled == true ? "훅 등록됨 · Codex에서 꺼짐" : "훅 등록됨 · 승인 필요", tone: .warn,
+                help: note(agent: agent, registered: true, configured: configured, approval: approval) ?? "")
         case .some(true) where !missing.isEmpty || leftoverInstruction:
             var reasons: [String] = []
             if !missing.isEmpty {
@@ -869,11 +874,21 @@ struct PromptHookFact: Equatable {
     }
 
     /// Codex runs a newly registered hook only after the user approves it in
-    /// /hooks. The app cannot see that approval — hook hints are recorded
-    /// without the tool that ran them — so the reminder stays while registered.
-    static func note(agent: String, registered: Bool?, configured: Bool) -> String? {
+    /// /hooks, and runs it no more once it changes. The approval is read from
+    /// Codex's config.toml; when it cannot be read the reminder stays.
+    static func note(agent: String, registered: Bool?, configured: Bool, approval: CodexHookApproval? = nil) -> String? {
         guard agent == "Codex", configured, registered == true else { return nil }
-        return "Codex에서 /hooks를 열어 ContextOS 훅을 승인해야 실행돼요."
+        switch approval {
+        case .approved: return nil
+        case .needsApproval(_, changed: true):
+            return "ContextOS 훅이 바뀌어 Codex가 실행하지 않고 있어요. Codex에서 /hooks를 열어 다시 승인해 주세요."
+        case .needsApproval:
+            return "Codex가 아직 ContextOS 훅을 실행하지 않아요. Codex에서 /hooks를 열어 ContextOS 훅 두 개(요청 시작·응답 끝)를 승인해 주세요."
+        case .disabled:
+            return "Codex /hooks에서 ContextOS 훅이 꺼져 있어 실행되지 않아요. 쓰려면 /hooks에서 다시 켜 주세요."
+        case .unknown, nil:
+            return "Codex에서 /hooks를 열어 ContextOS 훅을 승인해야 실행돼요."
+        }
     }
 }
 
@@ -948,7 +963,7 @@ private struct AgentCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let note = PromptHookFact.note(agent: agent.name, registered: agent.promptHook,
-                                              configured: agent.connection.isConfigured) {
+                                              configured: agent.connection.isConfigured, approval: agent.hookApproval) {
                 Label(note, systemImage: "hand.raised")
                     .font(.system(size: DashboardFont.footnote))
                     .foregroundStyle(.secondary)
@@ -987,9 +1002,10 @@ private struct AgentCard: View {
         let hookFact = PromptHookFact.of(agent: agent.name, registered: agent.promptHook,
                                          configured: agent.connection.isConfigured,
                                          hintsToday: model.contextUse.today.hints,
-                                         toolsWithHook: model.agents.filter { $0.promptHook == true }.count,
+                                         toolsWithHook: model.agents.filter { $0.promptHook == true && $0.hookApproval?.blocksHook != true }.count,
                                          missing: agent.missingHookEvents,
-                                         leftoverInstruction: agent.leftoverInstruction)
+                                         leftoverInstruction: agent.leftoverInstruction,
+                                         approval: agent.hookApproval)
         return fact("요청 때 파일 안내", hookFact.value, tone: hookFact.tone)
             .help(hookFact.help)
     }
