@@ -1236,12 +1236,12 @@ struct LongSessionNoticeToggle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("대화가 길어지면 알림 (Claude Code)", isOn: Binding(get: { enabled }, set: { on in
+            Toggle("대화가 길어지면 알림 (Claude Code·Codex)", isOn: Binding(get: { enabled }, set: { on in
                 try? LongSessionNotice.setEnabled(on)
                 enabled = LongSessionNotice.isEnabled()
             }))
             .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
-            Text("한 대화가 20만 토큰을 넘으면 Claude Code 화면에 한 줄로 알려 줘요(이후 20만마다 한 번). AI에게는 전달되지 않아 토큰이 들지 않아요.")
+            Text("한 대화가 20만 토큰을 넘으면 Claude Code·Codex 화면에 한 줄로 알려 줘요(이후 20만마다 한 번). AI에게는 전달되지 않아 토큰이 들지 않아요. Codex는 /hooks에서 훅을 승인해야 나와요.")
                 .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
