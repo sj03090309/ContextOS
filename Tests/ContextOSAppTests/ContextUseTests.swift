@@ -56,6 +56,41 @@ struct ContextUseTests {
         #expect(ContextUse.Figures().memoryLine == nil)
     }
 
+    @Test("Deliveries made without a request are listed, and count as working that day")
+    func automatic() {
+        let use = ContextUse.make(rows: [
+            row("2026-12-05", "/a", ToolCallCount.readOutline, calls: 1),
+            row("2026-12-05", "/a", ToolCallCount.searchFollowUp, calls: 2),
+            row("2026-12-05", "/a", ToolCallCount.memoryNote, calls: 3),
+        ], clientRows: [], now: now, calendar: calendar)
+        #expect(use.today.calls == 0 && use.today.hints == 0 && use.today.deliveredOnItsOwn)
+        #expect(use.today.automaticLine == "자동으로 도움 · 큰 파일 목차 1회 · 검색 뒤 정의 2회 · 메모 전달 3회")
+        // Hints have their own figure, so they do not make the line.
+        let hinted = ContextUse.Figures(hints: 4)
+        #expect(hinted.deliveredOnItsOwn && hinted.automaticLine == nil)
+        #expect(!ContextUse.Figures(calls: 2).deliveredOnItsOwn)
+        let old = now.addingTimeInterval(-3 * 86_400)
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .unknown,
+                                       lastCall: old, deliveredToday: true, now: now) == .active)
+        #expect(ContextHealth.evaluate(configured: true, agentsKnown: true, runtime: .mismatched,
+                                       lastCall: old, deliveredToday: true, now: now) == .attention)
+    }
+
+    @Test("A delivery from an earlier day does not keep the status working")
+    func automaticRollsOver() {
+        let model = DashboardModel(startServices: false)
+        let today = Date()
+        let day = TimeKeys.localDay(today.timeIntervalSince1970)
+        model.agents = [.init(name: "Claude Code", present: true,
+                              connection: .configured(path: "/fixture/settings.json"))]
+        model.contextUse = ContextUse.make(rows: [row(day, "/a", ToolCallCount.searchFollowUp, calls: 1)],
+                                           clientRows: [], now: today)
+        model.updateHealth(now: today)
+        #expect(model.health == .active)
+        model.updateHealth(now: today.addingTimeInterval(2 * 86_400))
+        #expect(model.health != .active)
+    }
+
     @Test("Agents keep their own today, week and last call")
     func clients() {
         let last = now.timeIntervalSince1970 - 300

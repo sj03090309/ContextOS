@@ -744,9 +744,12 @@ final class DashboardModel: ObservableObject {
     // MARK: - ContextOS status
 
     func updateHealth(now: Date = Date()) {
+        // Read by day key, so yesterday's figures do not carry over midnight.
+        let today = contextUse.byDay[TimeKeys.localDay(now.timeIntervalSince1970)]
         let next = ContextHealth.evaluate(configured: agents.contains { $0.connection.isConfigured },
                                           agentsKnown: agentsKnown, runtime: runtimeCheck,
-                                          lastCall: contextUse.lastCall, now: now)
+                                          lastCall: contextUse.lastCall,
+                                          deliveredToday: today?.deliveredOnItsOwn == true, now: now)
         if next != health { health = next }
     }
 

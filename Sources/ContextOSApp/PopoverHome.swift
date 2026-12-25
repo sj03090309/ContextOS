@@ -167,13 +167,18 @@ struct PopoverHome: View {
                     tile("\(today.receiptSent)", "/\(today.reads)", ContextTerms.receipt)
                         .help(ContextTerms.receiptExplanation(sent: today.receiptSent, reads: today.reads))
                 }
+                if let line = today.automaticLine {
+                    Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(ContextTerms.automaticScope)
+                }
                 Text("요청에 나온 파일·함수 위치를 알려 주고, AI가 이미 받은 코드는 다시 안 보내요")
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if today.incomplete > 0 {
                     Text("\(ContextTerms.incomplete) \(today.incomplete)회 · 필요한 코드를 일부 못 보냈어요")
                         .font(.system(size: 12)).foregroundStyle(Brand.caution)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if today.isEmpty {
+                } else if today.isEmpty && !today.deliveredOnItsOwn {
                     Text("오늘 기록된 ContextOS 호출이 아직 없어요")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }

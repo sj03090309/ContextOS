@@ -27,6 +27,19 @@ struct ContextUse: Equatable, Sendable {
         var isEmpty: Bool { hints == 0 && calls == 0 }
         var hasMemory: Bool { remembered > 0 || recalled > 0 || notesShown > 0 }
 
+        /// Something went out without the agent asking: a file hint, an outline
+        /// before a large read, a definition after a search, saved notes.
+        var deliveredOnItsOwn: Bool { hints > 0 || outlines > 0 || followUps > 0 || notesShown > 0 }
+
+        /// What went out on its own besides file hints, which have their own
+        /// figure; nil when there was nothing.
+        var automaticLine: String? {
+            let parts = [("큰 파일 목차", outlines), ("검색 뒤 정의", followUps), ("메모 전달", notesShown)]
+                .filter { $0.1 > 0 }
+                .map { "\($0.0) \($0.1.formatted())회" }
+            return parts.isEmpty ? nil : "자동으로 도움 · " + parts.joined(separator: " · ")
+        }
+
         /// One line for the memory counters, or nil before any memory use.
         var memoryLine: String? {
             guard hasMemory else { return nil }
@@ -129,6 +142,8 @@ enum ContextTerms {
     /// What the "파일 안내" count covers: the prompt hook of every tool that
     /// has one, together, since a hint is recorded without its tool.
     static let hintsScope = "Claude Code와 Codex의 프롬프트 훅이 보낸 파일 안내를 합친 횟수예요. 도구별로는 나누지 않아요."
+    /// What the automatic line covers.
+    static let automaticScope = "AI가 요청하지 않아도 ContextOS가 한 일이에요: 큰 파일을 통째로 읽기 전에 함수 목차를 먼저 주고, 검색 결과 옆에 정의를 붙이고, 저장한 메모를 함께 보낸 횟수예요."
 
     /// What "n/m" under `receipt` counts.
     static func receiptExplanation(sent: Int, reads: Int) -> String {
@@ -166,9 +181,10 @@ enum RuntimeCheck: Equatable, Sendable {
 enum ContextHealth: Equatable, Sendable {
     /// Not known yet (first read pending).
     case unknown
-    /// An agent called a ContextOS tool in the last day.
+    /// An agent called a ContextOS tool in the last day, or ContextOS
+    /// delivered something on its own today.
     case active
-    /// Connected, but no tool call in the last day.
+    /// Connected, but neither of those.
     case idle
     /// Connected, and no call on record yet: the normal state right after
     /// connecting, before the tool is restarted and used. Not a warning.
@@ -179,9 +195,10 @@ enum ContextHealth: Equatable, Sendable {
     static let activeWindow: TimeInterval = 86_400
 
     static func evaluate(configured: Bool, agentsKnown: Bool, runtime: RuntimeCheck,
-                         lastCall: Date?, now: Date = Date()) -> ContextHealth {
+                         lastCall: Date?, deliveredToday: Bool = false, now: Date = Date()) -> ContextHealth {
         if runtime == .mismatched { return .attention }
         if let lastCall, now.timeIntervalSince(lastCall) < activeWindow { return .active }
+        if deliveredToday { return .active }
         guard agentsKnown else { return .unknown }
         guard configured else { return .attention }
         return lastCall == nil ? .awaitingFirstCall : .idle

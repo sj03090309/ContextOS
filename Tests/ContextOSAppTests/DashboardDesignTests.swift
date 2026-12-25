@@ -373,6 +373,21 @@ struct DashboardDesignTests {
                 }
             }
         }
+        // A day with deliveries but no hint and no tool call.
+        model.contextUse = ContextUse.make(rows: [
+            ToolCallDayRow(day: fixtureDay, project: "/fixture", tool: ToolCallCount.readOutline, totals: .init(calls: 1)),
+            ToolCallDayRow(day: fixtureDay, project: "/fixture", tool: ToolCallCount.searchFollowUp, totals: .init(calls: 1)),
+        ], clientRows: [ClientCallRow(day: "2026-01-01", client: "Codex", calls: 1,
+                                      lastCall: fixtureTime - 3 * 86_400)])
+        ui.page = .overview; ui.panelHeight = 520
+        for scheme in [ColorScheme.dark, .light] {
+            let view = DashboardView(workTime: time)
+                .environmentObject(model).environmentObject(ui)
+                .environment(\.colorScheme, scheme)
+                .transaction { $0.animation = nil; $0.disablesAnimations = true }
+            try renderNative(view, height: 520, scheme: scheme)
+                .write(to: directory.appendingPathComponent("automatic-only-\(scheme == .dark ? "dark" : "light").png"))
+        }
         for state in ["loading", "missing", "zero", "long"] {
             var snapshot = ConcurrentUsageSnapshot()
             if state != "loading" {
