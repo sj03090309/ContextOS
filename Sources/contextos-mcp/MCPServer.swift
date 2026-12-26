@@ -194,10 +194,20 @@ final class MCPServer {
             reply(id: id, result: toolResult(error.localizedDescription, isError: true))
         } catch let error as ToolError {
             reply(id: id, result: toolResult(error.description, isError: true))
+        } catch let error where Self.isIndexBusy(error) {
+            // Passes by itself, so the agent is told to ask again.
+            reply(id: id, result: toolResult(String(describing: error), isError: true))
         } catch {
             log("tool request failed")
             reply(id: id, result: toolResult("Unable to process this project request.", isError: true))
         }
+    }
+
+    private static func isIndexBusy(_ error: Error) -> Bool {
+        #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
+        if case IndexStoreError.busy = error { return true }
+        #endif
+        return false
     }
 
     #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD

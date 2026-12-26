@@ -161,6 +161,11 @@ final class AuditHooksMCPServiceTests: XCTestCase {
         XCTAssertNil(ContextService.deliveryEvent(query: "q", projectRoot: root, fullTokens: 10, deliveredTokens: 10, contextScore: 1, fileCount: 1))
         XCTAssertEqual(ContextService.deliveryEvent(query: "q", projectRoot: root, fullTokens: 10, deliveredTokens: 4,
                                                     contextScore: 1, fileCount: 1, omitted: 2)?.savedTokens, 6)
+        // An incomplete answer has no baseline (0), and still shows as a delivery.
+        let incomplete = ContextService.deliveryEvent(query: "q", projectRoot: root, fullTokens: 0, deliveredTokens: 10,
+                                                      contextScore: 1, fileCount: 1, omitted: 2)
+        XCTAssertEqual(incomplete?.omitted, 2)
+        XCTAssertEqual(incomplete?.savedTokens, 0)
     }
 
     // MARK: - The outline heading

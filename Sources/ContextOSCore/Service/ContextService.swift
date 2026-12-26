@@ -172,15 +172,15 @@ public struct ContextService: Sendable {
         let pendingSignals = useGitSignals ? Deferred { [git] in git.signals(projectRoot) } : nil
         try ensureIndexed(projectRoot: projectRoot)
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
-        let files = try store.allFiles()
+        // One read transaction: another process may be committing an index.
+        var snapshot = try store.snapshot()
+        let files = snapshot.files
 
         let vocabulary = try store.symbolNames() + files.map(\.relativePath)
         let relativeQuery = Self.relativeToRoot(query, projectRoot: projectRoot)
         var refined = useRefiner ? refiner.refine(TextTokens.withoutFileReferences(relativeQuery), vocabulary: vocabulary) : nil
         refined?.original = query
         if let maxTerms, let terms = refined?.terms { refined?.terms = Array(terms.prefix(maxTerms)) }
-        var snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
-                                     importsByFile: try store.importsByFile())
         // Read once: ranking links files through aliases, delivery reuses them.
         let scopes = ModuleScopes.load(projectRoot: projectRoot, files: files)
         snapshot.moduleScopes = scopes
@@ -553,9 +553,8 @@ public struct ContextService: Sendable {
         guard !signals.changedPaths.isEmpty else { return nil }
         try ensureIndexed(projectRoot: projectRoot)
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
-        let files = try store.allFiles()
-        var snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
-                                     importsByFile: try store.importsByFile())
+        var snapshot = try store.snapshot()
+        let files = snapshot.files
         let scopes = ModuleScopes.load(projectRoot: projectRoot, files: files)
         snapshot.moduleScopes = scopes
         var selection = optimizer.selectContext(query: "", from: snapshot, tokenBudget: Int.max, signals: signals)
@@ -645,12 +644,15 @@ public struct ContextService: Sendable {
         fileCount: Int,
         omitted: Int = 0
     ) -> UsageEvent? {
-        guard fullTokens > deliveredTokens else { return nil }   // nothing saved (e.g. all deduped)
+        // Nothing saved (e.g. all deduped) is not worth a row; an answer that
+        // left required code out is, so "recent deliveries" shows it. It
+        // counts as no saving.
+        guard fullTokens > deliveredTokens || omitted > 0 else { return nil }
         return UsageEvent(
             project: projectRoot.path,
             query: query,
             selectedTokens: deliveredTokens,
-            fullTokens: fullTokens,
+            fullTokens: max(fullTokens, deliveredTokens),
             contextScore: contextScore,
             fileCount: fileCount,
             omitted: omitted
