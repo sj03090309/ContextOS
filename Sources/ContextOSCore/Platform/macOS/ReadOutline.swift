@@ -50,9 +50,13 @@ public enum ReadOutline {
         for file in files where FileManager.default.fileExists(atPath: file.path) {
             guard let data = try? Data(contentsOf: file),
                   let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
-            let permissions = settings["permissions"] as? [String: Any]
+            // A shape this version cannot read may hold a rule: count it as one.
+            guard let value = settings["permissions"], !(value is NSNull) else { continue }
+            guard let permissions = value as? [String: Any] else { return true }
             for key in ["deny", "ask"] {
-                if (permissions?[key] as? [String])?.contains(where: { $0.hasPrefix("Read") }) == true { return true }
+                guard let value = permissions[key], !(value is NSNull) else { continue }
+                guard let rules = value as? [Any] else { return true }
+                if rules.contains(where: { ($0 as? String)?.hasPrefix("Read") == true }) { return true }
             }
         }
         return false
@@ -111,7 +115,7 @@ public enum ReadOutline {
             .filter { $0.kind != .variable }
             .sorted { $0.line < $1.line }
         guard symbols.count >= 3 else { return nil }
-        let lineCount = source.utf8.reduce(into: source.hasSuffix("\n") ? 0 : 1) { if $1 == 10 { $0 += 1 } }
+        let lineCount = source.utf8.reduce(into: source.utf8.last == 10 ? 0 : 1) { if $1 == 10 { $0 += 1 } }
         var lines = symbols.prefix(maxEntries).map { "L\($0.line)-\($0.endLine) \($0.name)" }
         if symbols.count > maxEntries { lines.append("… 외 \(symbols.count - maxEntries)개") }
         let text = """

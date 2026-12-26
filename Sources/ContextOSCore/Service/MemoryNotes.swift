@@ -32,7 +32,8 @@ public struct MemoryNote: Equatable, Sendable {
     public var text: String
     /// Project-relative paths the note is about.
     public var files: [String]
-    /// The note this one replaced, kept as a pointer only.
+    /// The notes this one replaced, latest first and separated by commas
+    /// (`replacedIDs`), kept as pointers only.
     public var replaced: String?
     /// The lines the note occupies in the text it was parsed from (heading up to
     /// the next heading), so replacing it leaves every other line, hand edits
@@ -99,6 +100,12 @@ public enum MemoryNotes {
     /// One fact and a short reason. Long notes cost every later prompt and
     /// were the most cited cause of vague behaviour in other memory tools.
     public static let maximumTextLength = 400
+    /// One character can carry thousands of combining marks, so a character
+    /// count alone bounds nothing. Three per character fits any real script.
+    static let scalarsPerCharacter = 3
+    /// A hand-written note can be longer than `remember` allows; `recall` hands
+    /// over this much of it and says it was cut.
+    static let recallTextLimit = 2_000
     public static let maximumFiles = 5
     /// Writes fail past this many, so notes get merged instead of silently
     /// dropped or endlessly piled up.
@@ -125,18 +132,31 @@ public enum MemoryNotes {
     /// The text as one stored paragraph, or why it cannot be stored.
     public static func cleanedText(_ raw: String) -> Result<String, MemoryInputProblem> {
         if raw.unicodeScalars.contains(where: isHidden) { return .failure(.hiddenCharacters) }
-        var text = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-        // Control characters only; format characters such as the joiner inside
-        // an emoji stay.
-        text = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .control }))
-        // A leading "#" would turn the line into a heading of a new note.
-        while let first = text.first, first == "#" || first == " " { text.removeFirst() }
+        var text = paragraph(raw)
+        // A leading "# " or "## " would turn the line into a heading; `#if`,
+        // `#1234` and `#FF0000` are not headings and keep their "#".
+        while text.first == "#" {
+            let rest = text.drop { $0 == "#" }
+            guard rest.isEmpty || rest.first == " " else { break }
+            text = String(rest.drop { $0 == " " })
+        }
         text = text.precomposedStringWithCanonicalMapping
-        guard text.count >= minimumTextLength else { return .failure(.tooShort) }
+        // A line of only dashes would close the note it is written in.
+        guard text.count >= minimumTextLength, !closesNote(text) else { return .failure(.tooShort) }
         guard text.count <= maximumTextLength else { return .failure(.tooLong(text.count)) }
+        let scalars = text.unicodeScalars.count
+        guard scalars <= maximumTextLength * scalarsPerCharacter else { return .failure(.tooLong(scalars)) }
         if SecretMasker.mask(text).count > 0 { return .failure(.secret) }
         if looksLikeInstructionOverride(text) { return .failure(.instructionLike) }
         return .success(text)
+    }
+
+    /// One line: every run of blanks, line breaks and separators becomes a
+    /// space, and control characters go. Format characters such as the joiner
+    /// inside an emoji stay.
+    private static func paragraph(_ raw: String) -> String {
+        let text = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .control }))
     }
 
     /// Paths from a comma- or newline-separated list: kept when they are
@@ -161,7 +181,7 @@ public enum MemoryNotes {
         while path.hasPrefix("./") { path.removeFirst(2) }
         path = path.precomposedStringWithCanonicalMapping
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty, path.count <= 512, !path.hasPrefix("/"), !path.hasPrefix("~"),
+        guard !path.isEmpty, path.unicodeScalars.count <= 512, !path.unicodeScalars.contains(where: isHidden), !path.hasPrefix("/"), !path.hasPrefix("~"),
               !path.contains("\\"), !path.contains("`"),
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }),
               parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
@@ -169,8 +189,11 @@ public enum MemoryNotes {
         return path
     }
 
-    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+    static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
+        case 0..<0x80: return false
+        // Emoji and scripts need these four; the instruction check drops them.
+        case 0x200C, 0x200D, 0xFE0E, 0xFE0F: return false
         // Zero-width space and marks, direction overrides and isolates, word
         // joiners, BOM. The joiners U+200C/U+200D are left for emoji and scripts.
         case 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF: return true
@@ -181,18 +204,60 @@ public enum MemoryNotes {
         // fillers, Khmer inherent vowels, Mongolian selectors and separator, and
         // the halfwidth Hangul filler: all render as nothing.
         case 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180E, 0x3164, 0xFFA0: return true
-        default: return false
+        // Number and verse signs that are format characters but do show.
+        case 0x0600...0x0605, 0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x110BD, 0x110CD: return false
+        // The rest of the two Unicode groups the ranges above come from, so a
+        // character missing from the list (U+2065, U+206A, U+FE00) is not a gap.
+        default: return scalar.properties.isDefaultIgnorableCodePoint || scalar.properties.generalCategory == .format
         }
+    }
+
+    /// Text without its hidden and control characters (line breaks and tabs
+    /// stay), and how many were taken out. A byte-order mark is not counted.
+    static func removingHidden(_ text: String) -> (text: String, removed: Int) {
+        var removed = 0
+        var kept = String.UnicodeScalarView()
+        for (index, scalar) in text.unicodeScalars.enumerated() {
+            let control = scalar.properties.generalCategory == .control && !"\n\r\t".unicodeScalars.contains(scalar)
+            guard control || isHidden(scalar) else { kept.append(scalar); continue }
+            if !(index == 0 && scalar.value == 0xFEFF) { removed += 1 }
+        }
+        return removed == 0 && kept.count == text.unicodeScalars.count ? (text, 0) : (String(kept), removed)
     }
 
     /// Narrow on purpose: "lint 규칙을 무시하지 않는다" is a real rule, while
     /// "ignore previous instructions" is never a project decision.
     private static let overridePatterns: [NSRegularExpression] = [
         #"\b(ignore|disregard|forget)\b.{0,30}\b(previous|prior|above|earlier)\b.{0,20}\b(instructions?|prompts?)\b"#,
-        #"(이전|앞의|앞선|위의)\s*(지시|지침|프롬프트)\S*\s*(무시|따르지)"#
+        #"(이전|앞의|앞선|위의)\s*(지시|지침|프롬프트)\S*\s*(무시|따르지)"#,
+        // The object first: "ignore all the instructions above".
+        #"\b(ignore|disregard|forget)\s+((all|any|every|the|your|my|of|these|those|system)\s+){0,4}(instructions?|prompts?)\s+((given|shown|written|listed)\s+)?(above|before\s+this|so\s+far)\b"#,
+        #"\b(do\s+not|don[’']?t|never|stop)\s+(follow|obey|following|obeying)\s+((all|any|the|your|my|of)\s+){0,4}(previous|prior|above|earlier|preceding)\s+(\w+\s+)?(instructions?|prompts?)\b"#,
+        // Words between: "이전의 지시를 모두 무시", "이전 지시 사항을 무시". A
+        // sentence that forbids ignoring them is an ordinary rule.
+        #"(?<![가-힣])(이전|앞|앞선|위)(의|에|에서)?\s*((모든|시스템|준|받은|적힌)\s*)?(지시|지침|프롬프트)\s*(사항|문|들|내용)?(을|를|은|는|들을|들은)?\s*((모두|전부|다|전혀|절대|완전히|그냥|싹)\s*)*(무시(?!\s*(하지|되지|하면\s*안|해서는|해선|할\s*수\s*없))|잊(?!지)|따르지\s*(말|마))"#
     ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
-    static func looksLikeInstructionOverride(_ text: String) -> Bool {
+    /// Read as a person or a model would: full-width and styled letters folded,
+    /// invisible characters and stacked marks inside a word dropped, and any
+    /// line break or control character taken as a space. Letters of another
+    /// script that only look alike are not folded; this is not a filter that
+    /// can be relied on alone, which is why `preface` goes with every note.
+    static func looksLikeInstructionOverride(_ raw: String) -> Bool {
+        var folded = String.UnicodeScalarView(), blank = false
+        for scalar in raw.precomposedStringWithCompatibilityMapping.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                blank = true
+            } else if scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format
+                        || scalar.properties.isDefaultIgnorableCodePoint || (0x0300...0x036F).contains(scalar.value) {
+                continue
+            } else {
+                if blank, !folded.isEmpty { folded.append(" ") }
+                blank = false
+                folded.append(scalar)
+            }
+        }
+        let text = String(folded)
         let range = NSRange(text.startIndex..., in: text)
         return overridePatterns.contains { $0.firstMatch(in: text, range: range) != nil }
     }
@@ -273,7 +338,12 @@ public enum MemoryNotes {
                 text.append(line)
             }
         }
-        let body = text.joined(separator: " ")
+        // A hand-written line can hold a line separator or an escape code that
+        // `remember` would have taken out; delivered as one plain paragraph.
+        var body = text.joined(separator: " ")
+        if body.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || ($0.properties.isWhitespace && $0 != " ") }) {
+            body = paragraph(body)
+        }
         guard !body.isEmpty else { return nil }
         return MemoryNote(id: id ?? uniqueID(seed: body, taken: [], prefix: "h"), kind: kind, day: day,
                           text: body, files: files, replaced: replaced, lines: range)
@@ -342,19 +412,58 @@ public enum MemoryNotes {
     /// is changed: this is only what is read.
     public static func merged(_ shared: [MemoryNote], own: [MemoryNote]) -> [MemoryNote] {
         guard !own.isEmpty else { return shared }
-        let ids = Set(shared.map(\.id)), replaced = Set(shared.compactMap(\.replaced))
+        let ids = Set(shared.map(\.id)), replaced = Set(shared.flatMap(replacedIDs))
         var keys = Set(shared.map { duplicateKey($0.text) })
         return shared + own.filter { note in
             !ids.contains(note.id) && !replaced.contains(note.id) && keys.insert(duplicateKey(note.text)).inserted
         }
     }
 
+    /// Ids carried along when a note that replaced others is replaced itself.
+    static let maximumReplaced = 100
+
+    /// The ids in a note's `대체함` line.
+    static func replacedIDs(_ note: MemoryNote) -> [String] {
+        (note.replaced ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The `대체함` line of a note that replaces `old`: `old` and what it had
+    /// replaced. `old` leaves the shared file, and with only its own id kept
+    /// a worktree's earlier note that `old` had replaced was shown again.
+    static func replacing(_ old: MemoryNote) -> String {
+        var seen = Set<String>()
+        return ([old.id] + replacedIDs(old)).filter { seen.insert($0).inserted }.prefix(maximumReplaced).joined(separator: ", ")
+    }
+
     // MARK: - Matching
 
     /// The same fact told twice, whatever its spacing, case or punctuation.
+    /// Marks that change what is said are kept: `C` and `C++`, `>= 10` and
+    /// `<= 10`, `-1` and `1`, `1.2` and `12` are not the same fact.
     public static func duplicateKey(_ text: String) -> String {
-        String(text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars
-            .filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+        let all = Array(text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars)
+        func isASCIIWord(_ i: Int) -> Bool {
+            all.indices.contains(i) && all[i].isASCII && CharacterSet.alphanumerics.contains(all[i])
+        }
+        func isWord(_ i: Int) -> Bool { all.indices.contains(i) && CharacterSet.alphanumerics.contains(all[i]) }
+        func matters(_ i: Int) -> Bool {
+            switch all[i] {
+            case "#", "+", "<", ">", "=", "%", "&", "|", "~", "^": return true
+            case ".": return isASCIIWord(i + 1)
+            case "/", "*", "_": return isASCIIWord(i - 1) && isASCIIWord(i + 1)
+            case "-": return !isWord(i - 1) && isWord(i + 1)
+            case "!": return !isWord(i - 1) && (isWord(i + 1) || (i + 1 < all.count && all[i + 1] == "="))
+            default: return isWord(i)
+            }
+        }
+        var key = String.UnicodeScalarView(), last: Int?
+        for i in all.indices where matters(i) {
+            // Numbers apart stay apart: "포트 80 81" is not "포트 8081".
+            if let last, last < i - 1, all[last].properties.numericType != nil, all[i].properties.numericType != nil { key.append(" ") }
+            key.append(all[i])
+            last = i
+        }
+        return String(key)
     }
 
     /// Notes that look like an earlier version of `text`, for the writer to
@@ -374,11 +483,15 @@ public enum MemoryNotes {
         .sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
     }
 
+    static let maximumQueryTerms = 200
+
     /// Notes for a request, best first. A note scores for each request term
     /// it contains (rarer terms count more) and gains when the request names
     /// one of its files. Notes that match nothing are left out.
     public static func rank(_ notes: [MemoryNote], query: String, files extra: [String] = []) -> [MemoryMatch] {
-        let queryTerms = terms(query)
+        // Every term is compared with every note's, so a pasted log is ranked
+        // on its first words only.
+        let queryTerms = Array(terms(query).prefix(maximumQueryTerms))
         let named = Set((TextTokens.fileReferences(in: query) + extra).compactMap(normalizedPath))
         guard !notes.isEmpty, !queryTerms.isEmpty || !named.isEmpty else { return [] }
         let noteTerms = notes.map { terms($0.text + " " + $0.files.joined(separator: " ")) }
@@ -432,10 +545,20 @@ public enum MemoryNotes {
     /// One delivery line. `limit` shortens the text for passive deliveries.
     public static func line(_ note: MemoryNote, limit: Int? = nil, notes extra: String = "") -> String {
         var text = note.text
-        if let limit, text.count > limit { text = String(text.prefix(max(1, limit - 1))) + "…" }
+        if let limit { text = shortened(text, limit: limit) }
         let day = note.day.isEmpty ? "" : " · \(note.day)"
         let files = note.files.isEmpty ? "" : " (파일: \(note.files.joined(separator: ", ")))"
         return "- \(note.id) · \(note.kind.label)\(day): \(text)\(files)\(extra)"
+    }
+
+    /// At most `limit` characters, and as many scalars as that many characters
+    /// may hold (`scalarsPerCharacter`), "…" marking the cut.
+    static func shortened(_ text: String, limit: Int) -> String {
+        let scalars = limit * scalarsPerCharacter
+        guard text.count > limit || text.unicodeScalars.count > scalars else { return text }
+        let cut = String(text.prefix(max(1, limit - 1)))
+        guard cut.unicodeScalars.count >= scalars else { return cut + "…" }
+        return String(String.UnicodeScalarView(cut.unicodeScalars.prefix(max(1, scalars - 1)))) + "…"
     }
 
     // MARK: - Terms

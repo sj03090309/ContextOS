@@ -87,12 +87,15 @@ final class PromptHookSubfolderTests: XCTestCase {
     func testFileHintAndFunctionBodyNameTheFileFromTheAgentsFolder() throws {
         let service = ContextService(useGitSignals: false)
         let prompt = "orders.py 의 ship_order 를 고쳐줘"
+        func body(_ path: String) -> String {
+            "\n\(path) L8-9 `ship_order`:\n8: def ship_order(order):\n9:     return order\n"
+        }
         let atRoot = try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root))
-        XCTAssertEqual(atRoot.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- backend/app/orders.py  L8 ship_order\n")
+        XCTAssertEqual(atRoot.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- backend/app/orders.py  L8 ship_order\n" + body("backend/app/orders.py"))
         let inside = try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root, paths: standing(in: "backend")))
-        XCTAssertEqual(inside.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- app/orders.py  L8 ship_order\n")
+        XCTAssertEqual(inside.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- app/orders.py  L8 ship_order\n" + body("app/orders.py"))
         let outside = try XCTUnwrap(service.promptContext(query: prompt, projectRoot: root, paths: standing(in: "frontend")))
-        XCTAssertEqual(outside.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- \(absolute)/backend/app/orders.py  L8 ship_order\n")
+        XCTAssertEqual(outside.text, "[ContextOS] 요청에 나온 이름이 있는 파일:\n- \(absolute)/backend/app/orders.py  L8 ship_order\n" + body("\(absolute)/backend/app/orders.py"))
         // What the session is remembered to have been shown stays project-relative.
         for result in [atRoot, inside, outside] {
             XCTAssertEqual(result.shownPaths, ["backend/app/orders.py"])

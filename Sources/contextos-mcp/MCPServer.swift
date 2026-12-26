@@ -69,7 +69,8 @@ final class MCPServer {
     private func handle(_ message: [String: Any]) -> HandshakeEvent? {
         let id = message["id"]           // absent → notification (no reply)
         let validID = id == nil || id is NSNull || id is String
-            || (id is NSNumber && CFGetTypeID(id as! NSNumber) != CFBooleanGetTypeID())
+            // `-1e999` is read as minus infinity, which cannot be written back.
+            || (id is NSNumber && CFGetTypeID(id as! NSNumber) != CFBooleanGetTypeID() && (id as! NSNumber).doubleValue.isFinite)
         guard message["jsonrpc"] as? String == "2.0",
               let method = message["method"] as? String, !method.isEmpty, validID else {
             replyError(id: validID ? (id ?? NSNull()) : NSNull(), code: -32600, message: "Invalid Request")
@@ -151,14 +152,15 @@ final class MCPServer {
             try RuntimeSupport.require(.projectFiles)
             #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
             let result: [String: Any]
+            var savings: UsageEvent?
             var count = ToolCallCount(tool: name, project: try projectRoot(from: args).path, client: clientLabel)
             switch name {
             case "index_project":
                 result = toolResult(try toolIndexProject(args))
             case "get_relevant_context":
-                result = try contextResult(args, planOnly: true, count: &count)
+                result = try contextResult(args, planOnly: true, count: &count, savings: &savings)
             case "read_optimized":
-                result = try contextResult(args, planOnly: false, count: &count)
+                result = try contextResult(args, planOnly: false, count: &count, savings: &savings)
             case "project_stats":
                 result = toolResult(try toolProjectStats(args))
             case "get_project_rules":
@@ -181,6 +183,8 @@ final class MCPServer {
             reply(id: id, result: result)
             // Counted only for a call that succeeded, and after its reply, so
             // the local counters can never fail, change or delay an answer.
+            guard result["isError"] as? Bool != true else { return }
+            if let savings { UsageStore.record(savings) }
             UsageStore.recordToolCall(count)
             if count.memoryDelivered {
                 UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.memoryNote, project: count.project))
@@ -212,7 +216,8 @@ final class MCPServer {
         return lines.joined(separator: "\n")
     }
 
-    private func contextResult(_ args: [String: Any], planOnly: Bool, count: inout ToolCallCount) throws -> [String: Any] {
+    private func contextResult(_ args: [String: Any], planOnly: Bool, count: inout ToolCallCount,
+                               savings: inout UsageEvent?) throws -> [String: Any] {
         guard let query = string(args, "query"), !query.isEmpty else { throw ToolError.missing("query") }
         let suppliedReceipt = planOnly ? nil : string(args, "receipt")
         count.receiptSent = suppliedReceipt?.isEmpty == false
@@ -280,7 +285,7 @@ final class MCPServer {
             if extra.kind == .memory { count.memoryDelivered = true }
         }
         count.incomplete = !selection.omissions.isEmpty
-        service.recordDelivery(query: query, projectRoot: root, fullTokens: full, deliveredTokens: cost,
+        savings = ContextService.deliveryEvent(query: query, projectRoot: root, fullTokens: full, deliveredTokens: cost,
             contextScore: selection.contextScore, fileCount: selection.included.count,
             omitted: selection.omissions.count)
         var result = request.result(text, status: selection.omissions.isEmpty ? "ok" : "incomplete", estimatedTokens: cost)
@@ -318,7 +323,11 @@ final class MCPServer {
 
     private func toolProjectRules(_ args: [String: Any]) throws -> String {
         let root = try projectRoot(from: args)
-        guard let rules = service.projectRules(projectRoot: root) else {
+        let answer: String?
+        do { answer = try service.projectRulesAnswer(projectRoot: root) } catch {
+            throw ToolError.rejected("규칙 파일을 확인하지 못했습니다. 폴더가 없거나 읽을 수 없습니다: \(root.path)")
+        }
+        guard let rules = answer else {
             return "No project rule files found (looked for: \(ContextService.ruleFileCandidates.joined(separator: ", "))). "
                  + "Create .contextos/rules.md to add project-specific rules."
         }
@@ -352,6 +361,9 @@ final class MCPServer {
             try ProjectRootPolicy.check(requested: root, workingDirectory: cwd, explicit: supplied != nil)
         } catch let violation as ProjectRootPolicy.Violation {
             throw ToolError.rejected(violation.localizedDescription)
+        }
+        if supplied != nil, let reason = ContextService.refusalToOpen(root, workingDirectory: cwd) {
+            throw ToolError.rejected(reason)
         }
         return root
     }
@@ -414,7 +426,8 @@ final class MCPServer {
     }
 
     private func send(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else {
+        // A value JSON cannot hold raises an exception `try?` does not catch.
+        guard JSONSerialization.isValidJSONObject(object), let data = try? JSONSerialization.data(withJSONObject: object) else {
             log("failed to serialize response")
             return
         }

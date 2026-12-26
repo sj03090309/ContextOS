@@ -166,6 +166,9 @@ public enum PromptSearch {
         var total: Int
         /// Files searched but not readable now (changed, removed, swapped for a link).
         var unread = 0
+        /// Project files the index leaves out because they cannot be read as
+        /// UTF-8 text: a name defined in one is not absent.
+        var unindexed = 0
         /// Per term, lines where a code term is only part of a longer name
         /// (`estimate` in `estimateTokens`): used when `hits` has no code line.
         var partial: [[Hit]] = []
@@ -233,6 +236,9 @@ public enum PromptSearch {
             guard !present.isEmpty else { continue }
             let text = String(decoding: data, as: UTF8.self)
             let document = isDocument(path) ? 1 : 0
+            // Matched as written, shown masked: a key's body line is only
+            // recognised while its `BEGIN` line is still in the text.
+            let shown = text.maskedSourceLines()
             for (number, line) in text.sourceLines().enumerated() {
                 for index in present where line.contains(terms[index].text) {
                     let whole = !terms[index].isCode || standsAlone(terms[index].text, in: line)
@@ -240,7 +246,7 @@ public enum PromptSearch {
                     let slot = (whole ? 0 : 2) + document
                     guard kept[index][slot] <= maxCodeHits * 2 else { continue }
                     kept[index][slot] += 1
-                    let hit = Hit(path: path, line: number + 1, text: String(line))
+                    let hit = Hit(path: path, line: number + 1, text: String(shown[number]))
                     if whole { result.hits[index].append(hit) } else { result.partial[index].append(hit) }
                 }
             }
@@ -289,9 +295,10 @@ public enum PromptSearch {
     /// the agent would otherwise run to learn it is new. `definitions` holds
     /// `path:line` keys where the index defines a term. Listed paths are
     /// written as `agent` can open them; the returned set stays project-relative.
+    /// `answered` holds the positions of the terms the text says something about.
     static func text(terms: [Term], result: Result, definitions: Set<String>, blocks: [Block] = [],
-                     paths agent: AgentPaths = .atRoot) -> (text: String, paths: Set<String>)? {
-        var out: [String] = [], paths = Set<String>()
+                     paths agent: AgentPaths = .atRoot) -> (text: String, paths: Set<String>, answered: [Int])? {
+        var out: [String] = [], paths = Set<String>(), answered: [Int] = []
         var full = false, cut = false, names = false, phrases = false
         for (index, term) in terms.enumerated() {
             let label = term.isCode ? "`\(term.text)`" : "\"\(term.text)\""
@@ -301,8 +308,9 @@ public enum PromptSearch {
                 // Absent is worth saying for a name only; a phrase may live in
                 // a file the index does not hold (HTML, YAML).
                 if count == 0, term.isCode, isIdentifier(term.text), result.searched == result.total, result.unread == 0 {
-                    out.append("\(label): 색인된 파일에 없음")
+                    out.append("\(label): 색인된 파일에 없음" + (result.unindexed > 0 ? "(아래 읽지 못한 파일은 확인하지 못함)" : ""))
                     names = true
+                    answered.append(index)
                 }
                 continue
             }
@@ -313,12 +321,14 @@ public enum PromptSearch {
             let where_ = notes.isEmpty ? "" : "(\(notes.joined(separator: ", ")))"
             if code.count > maxCodeHits {
                 out.append("\(label) \(count)곳\(where_): 너무 흔해 목록 생략")
+                answered.append(index)
                 continue
             }
             // Past the length cap only the one-line answers above are added:
             // each still replaces a grep, and a later name's "없음" was lost
             // behind an 11-line list.
             if full { cut = true; continue }
+            answered.append(index)
             func rank(_ hit: Hit) -> Int {
                 if definitions.contains("\(hit.path):\(hit.line)") { return 0 }
                 if isComment(hit.text, path: hit.path) { return 3 }
@@ -337,7 +347,8 @@ public enum PromptSearch {
                 paths.insert(hit.path)
             }
             for hit in listed {
-                let line = SecretMasker.masked(String(hit.text.trimmingCharacters(in: .whitespaces).prefix(lineCharacters)))
+                // Masked before the cut: half a token no longer looks like one.
+                let line = String(SecretMasker.masked(hit.text.trimmingCharacters(in: .whitespaces)).prefix(lineCharacters))
                 out.append("  \(agent.shown(hit.path)):\(hit.line): \(line)")
                 paths.insert(hit.path)
             }
@@ -370,12 +381,14 @@ public enum PromptSearch {
         // What the agent would have run: a name is matched as a whole word
         // (`grep -w`), a quoted phrase anywhere in a line.
         let same = names && phrases ? "이름은 grep -rnw, 문구는 grep -rn과 같음" : names ? "grep -rnw와 같음" : "grep -rn과 같음"
-        var header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개에서 찾은 결과(\(same)):"
+        var header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개에서 찾은 결과"
+            + (result.unindexed > 0 ? ":" : "(\(same)):")
         if result.searched < result.total {
             header = "[ContextOS] 요청에 나온 이름·문구를 색인된 파일 \(result.total)개 중 \(result.searched)개에서만 찾은 결과(시간 상한, 불완전):"
         }
         if cut { out.append("(길이 상한으로 나머지 이름은 생략)") }
-        return (([header] + out).joined(separator: "\n") + "\n", paths)
+        if result.unindexed > 0 { out.append("(읽지 못한 파일 \(result.unindexed)개는 빼고 찾음: UTF-8이 아니거나 읽을 수 없음)") }
+        return (([header] + out).joined(separator: "\n") + "\n", paths, answered)
     }
 }
 
@@ -384,19 +397,23 @@ extension ContextService {
     /// searchable literal or nothing worth saying was found. `excluding`
     /// holds the `PromptSearch.key`s of terms already searched this session.
     /// `shown` are the lines the hint carries anyway (the named function's
-    /// body): the list points at them instead of repeating them.
+    /// body): the list points at them instead of repeating them. The returned
+    /// keys are those of the terms the text answered in full: one left out by
+    /// the length cap, or searched only until the time limit, is not among
+    /// them and is searched again when a later prompt writes it.
     public func promptSearch(query: String, projectRoot: URL, excluding: Set<String> = [], shown: [PromptSearch.Block] = [],
                              paths agent: AgentPaths = .atRoot)
         throws -> (terms: [String], keys: [String], paths: Set<String>, text: String)? {
         // No literal at all: answer before the index is checked.
         guard !PromptSearch.terms(in: query).isEmpty else { return nil }
-        _ = try ensureIndexed(projectRoot: projectRoot)
+        let unindexed = try indexer.index(projectRoot: projectRoot).filesSkipped
         let store = try Indexer.openStore(forProjectRoot: projectRoot)
         let paths = try store.allFiles().map(\.relativePath).sorted()
         let products = Self.productNames(projectRoot: projectRoot, paths: paths)
         let terms = PromptSearch.terms(in: query, productNames: products).filter { !excluding.contains(PromptSearch.key($0.text)) }
         guard !terms.isEmpty else { return nil }
-        let result = PromptSearch.search(terms, paths: paths, projectRoot: projectRoot)
+        var result = PromptSearch.search(terms, paths: paths, projectRoot: projectRoot)
+        result.unindexed = unindexed
         let hitPaths = Set((0..<terms.count).flatMap { result.listed($0).hits }.map(\.path))
         let symbols = (try? store.symbols(forPaths: Array(hitPaths))) ?? [:]
         var definitions = Set<String>()
@@ -405,6 +422,7 @@ extension ContextService {
         }
         guard let made = PromptSearch.text(terms: terms, result: result, definitions: definitions, blocks: shown,
                                            paths: agent) else { return nil }
-        return (terms.map(\.text), terms.map { PromptSearch.key($0.text) }, made.paths, made.text)
+        let answered = result.searched == result.total ? made.answered.map { PromptSearch.key(terms[$0].text) } : []
+        return (terms.map(\.text), answered, made.paths, made.text)
     }
 }

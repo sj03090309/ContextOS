@@ -214,6 +214,10 @@ public final class UsageStore {
     private var db: OpaquePointer?
     /// Longest query text kept per usage row.
     static let maximumQueryCharacters = 200
+    /// Largest token count one event is stored with or adds to a total (the
+    /// `MIN` in the sums below, for rows written before the limit): two rows
+    /// near `Int64.max` made `SUM` fail and the dashboard show nothing.
+    static let maximumEventTokens = 1_000_000_000_000
     private static let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// `~/Library/Application Support/ContextOS/usage.sqlite`.
@@ -381,8 +385,8 @@ public final class UsageStore {
         // Mask first, then cut, so a secret straddling the limit is never half kept.
         let storedQuery = SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(event.query))
         bindText(stmt, 3, String(storedQuery.prefix(Self.maximumQueryCharacters)))
-        sqlite3_bind_int64(stmt, 4, Int64(event.selectedTokens))
-        sqlite3_bind_int64(stmt, 5, Int64(event.fullTokens))
+        sqlite3_bind_int64(stmt, 4, Int64(min(max(0, event.selectedTokens), Self.maximumEventTokens)))
+        sqlite3_bind_int64(stmt, 5, Int64(min(max(0, event.fullTokens), Self.maximumEventTokens)))
         sqlite3_bind_int64(stmt, 6, Int64(event.contextScore))
         sqlite3_bind_int64(stmt, 7, Int64(event.fileCount))
         if let omitted = event.omitted { sqlite3_bind_int64(stmt, 8, Int64(max(0, omitted))) }
@@ -395,7 +399,7 @@ public final class UsageStore {
     /// Tokens saved since local midnight.
     public func todaySaved() -> Int {
         let startOfDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
-        return scalar("SELECT COALESCE(SUM(MAX(full - selected, 0)), 0) FROM usage WHERE ts >= \(startOfDay);")
+        return scalar("SELECT COALESCE(SUM(MIN(MAX(full - selected, 0), 1000000000000)), 0) FROM usage WHERE ts >= \(startOfDay);")
     }
 
     /// What the menu bar shows — the event count, all-time savings, and savings
@@ -410,8 +414,8 @@ public final class UsageStore {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
         SELECT COUNT(*),
-               COALESCE(SUM(MAX(full - selected, 0)), 0),
-               COALESCE(SUM(CASE WHEN ts >= ? THEN MAX(full - selected, 0) ELSE 0 END), 0)
+               COALESCE(SUM(MIN(MAX(full - selected, 0), 1000000000000)), 0),
+               COALESCE(SUM(CASE WHEN ts >= ? THEN MIN(MAX(full - selected, 0), 1000000000000) ELSE 0 END), 0)
         FROM usage;
         """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
@@ -427,7 +431,7 @@ public final class UsageStore {
     public func savingsByDay(since: Double) -> [String: Int] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
-        SELECT date(ts, 'unixepoch', 'localtime') AS day, COALESCE(SUM(MAX(full - selected, 0)), 0)
+        SELECT date(ts, 'unixepoch', 'localtime') AS day, COALESCE(SUM(MIN(MAX(full - selected, 0), 1000000000000)), 0)
         FROM usage WHERE ts >= ? GROUP BY day;
         """, -1, &stmt, nil) == SQLITE_OK else { return [:] }
         defer { sqlite3_finalize(stmt) }
@@ -441,14 +445,14 @@ public final class UsageStore {
 
     public func summary() -> UsageSummary {
         let count = scalar("SELECT COUNT(*) FROM usage;")
-        let totalSaved = scalar("SELECT COALESCE(SUM(MAX(full - selected, 0)), 0) FROM usage;")
+        let totalSaved = scalar("SELECT COALESCE(SUM(MIN(MAX(full - selected, 0), 1000000000000)), 0) FROM usage;")
         let avgSelected = scalar("SELECT COALESCE(CAST(AVG(selected) AS INTEGER), 0) FROM usage;")
         let avgScore = scalar("SELECT COALESCE(CAST(AVG(score) AS INTEGER), 0) FROM usage;")
 
         var perProject: [(String, Int, Int)] = []
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, """
-        SELECT project, COALESCE(SUM(MAX(full - selected, 0)), 0) AS saved, COUNT(*) AS n
+        SELECT project, COALESCE(SUM(MIN(MAX(full - selected, 0), 1000000000000)), 0) AS saved, COUNT(*) AS n
         FROM usage GROUP BY project ORDER BY saved DESC LIMIT 10;
         """, -1, &stmt, nil) == SQLITE_OK {
             while sqlite3_step(stmt) == SQLITE_ROW {
@@ -470,13 +474,20 @@ public final class UsageStore {
         (try? checkedRecentEvents(limit: limit)) ?? []
     }
 
-    public func checkedRecentEvents(limit: Int = 8) throws -> [UsageEvent] {
+    /// The most recent events of one project, newest first, however many
+    /// other projects were asked about since.
+    public func recentEvents(project: String, limit: Int) -> [UsageEvent] {
+        (try? checkedRecentEvents(limit: limit, project: project)) ?? []
+    }
+
+    public func checkedRecentEvents(limit: Int = 8, project: String? = nil) throws -> [UsageEvent] {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, """
         SELECT ts, project, query, selected, full, score, files, omitted
-        FROM usage ORDER BY ts DESC LIMIT \(limit);
+        FROM usage \(project == nil ? "" : "WHERE project = ? ")ORDER BY ts DESC LIMIT \(limit);
         """, -1, &stmt, nil) == SQLITE_OK else { throw IndexStoreError.prepare(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }
+        if let project { bindText(stmt, 1, project) }
         var events: [UsageEvent] = []
         while try checkedRow(stmt) {
             events.append(UsageEvent(

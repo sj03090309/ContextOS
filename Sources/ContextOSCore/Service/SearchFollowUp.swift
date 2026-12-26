@@ -38,6 +38,9 @@ public enum SearchFollowUp {
     static let maxCharacters = 2_000
     static let maxLocationLines = 6
     static let timeLimit: TimeInterval = 0.3
+    /// A larger file is not parsed after a search: one parse cannot be stopped
+    /// at `timeLimit`, and the agent waits for the hook.
+    static let maxFileBytes = 500_000
 
     /// Declaration words a pattern may put before the name (`func foo`, `def bar`).
     static let declarationWords: Set<String> = [
@@ -59,6 +62,8 @@ public enum SearchFollowUp {
         var hits = 0
         switch toolName {
         case "Bash":
+            // Started in the background: what it finds is not in this response.
+            if toolInput["run_in_background"] as? Bool == true { return nil }
             guard let command = toolInput["command"] as? String, command.count <= 2_000,
                   let parsed = shellSearch(command), parsed.locations.allSatisfy({ inside($0, roots: roots) }) else { return nil }
             patterns = parsed.patterns
@@ -67,6 +72,7 @@ public enum SearchFollowUp {
                 output = text
             } else if let response = toolResponse as? [String: Any] {
                 if response["interrupted"] as? Bool == true { return nil }
+                if let task = response["backgroundTaskId"], !(task is NSNull) { return nil }
                 output = (response["stdout"] as? String) ?? (response["output"] as? String) ?? ""
                 let stderr = (response["stderr"] as? String) ?? ""
                 // An error with no output is not "found nowhere".
@@ -100,11 +106,13 @@ public enum SearchFollowUp {
 
     // MARK: Command
 
-    enum Token: Equatable { case word(String), op(String) }
+    /// `redirected`: the command before it sends its output elsewhere.
+    enum Token: Equatable { case word(String), op(String), redirected }
 
     /// Shell words and control operators, quotes removed. Nil for anything
     /// that expands or nests (`$`, backticks, `(`), which is not guessed at.
-    /// Redirections (`2>/dev/null`, `2>&1`) are dropped with their target.
+    /// Redirections (`2>/dev/null`, `2>&1`) are dropped with their target;
+    /// one of the output itself (`> hits.txt`) leaves a `redirected` mark.
     static func tokens(_ command: String) -> [Token]? {
         let chars = Array(command)
         var tokens: [Token] = [], current = "", inWord = false
@@ -143,7 +151,9 @@ public enum SearchFollowUp {
                 else { tokens.append(.op(String(c))); i += 1 }
             case "<", ">":
                 // A file descriptor number right before belongs to the redirection.
-                if inWord, !current.isEmpty, current.allSatisfy(\.isNumber) { current = ""; inWord = false } else { flush() }
+                var source = "1"
+                if inWord, !current.isEmpty, current.allSatisfy(\.isNumber) { source = current; current = ""; inWord = false } else { flush() }
+                if c == ">", source == "1" { tokens.append(.redirected) }
                 i += 1
                 while i < chars.count, chars[i] == ">" || chars[i] == "&" || chars[i] == "<" { i += 1 }
                 while i < chars.count, chars[i] == " " { i += 1 }
@@ -174,11 +184,12 @@ public enum SearchFollowUp {
     /// followed.
     static func shellSearch(_ command: String) -> (patterns: [(String, Syntax)], locations: [String], compound: Bool)? {
         guard let tokens = tokens(command) else { return nil }
-        var segments: [[String]] = [[]], ops: [String] = []
+        var segments: [[String]] = [[]], ops: [String] = [], redirected = Set<Int>()
         for token in tokens {
             switch token {
             case .word(let word): segments[segments.count - 1].append(word)
             case .op(let op): ops.append(op); segments.append([])
+            case .redirected: redirected.insert(segments.count - 1)
             }
         }
         // A trailing newline or `;` ends the command; it starts no other.
@@ -207,7 +218,10 @@ public enum SearchFollowUp {
             guard let program = head.first else { return nil }
             // A folder change this hook does not follow: where the search ran is not known.
             if ["cd", "pushd", "popd"].contains(program) { return nil }
-            if let parsed = searchCommand(head) {
+            if (index...end).contains(where: redirected.contains), searchCommand(head) != nil {
+                // Its hits went to a file: nothing printed says nothing.
+                others = true
+            } else if let parsed = searchCommand(head) {
                 for next in index + 1 ..< max(index + 1, end + 1) {
                     guard let name = segments[next].first, filters.contains(name) else { return nil }
                 }
@@ -396,7 +410,9 @@ public enum SearchFollowUp {
 
     // MARK: Paths
 
-    private static func rootPaths(_ root: URL) -> [String] {
+    /// The spellings an absolute path under the project may begin with: `/tmp`
+    /// and `/private/tmp` name the same folder.
+    static func rootPaths(_ root: URL) -> [String] {
         var paths = [root.standardizedFileURL.path]
         if let real = Darwin.realpath(root.path, nil) {
             paths.append(String(cString: real))
@@ -448,14 +464,32 @@ extension ContextService {
               let sites = try? store.definitionSites(named: Set(names)) else { return nil }
 
         if search.isEmpty {
-            var lines: [String] = [], keys: [String] = []
-            for name in names {
-                let found = sites.filter { $0.name == name }
-                guard !found.isEmpty, lines.count < SearchFollowUp.maxLocationLines else { continue }
-                for site in found.prefix(SearchFollowUp.maxLocationLines - lines.count) {
-                    lines.append("  \(paths.shown(site.path)):\(site.line) \(site.kind.rawValue) `\(name)`")
+            guard let access = try? ProjectFileAccess(root: projectRoot) else { return nil }
+            var lines: [String] = [], keys: [String] = [], parsed: [String: [Symbol]] = [:]
+            // The index can be older than the files: after a rename the empty
+            // result is right, so each place is read again before it is named.
+            func current(_ path: String) -> [Symbol] {
+                if let known = parsed[path] { return known }
+                var symbols: [Symbol] = []
+                if now() < deadline, !SensitiveFilePolicy.isSensitivePath(path),
+                   let data = try? access.read(path, maximumBytes: SearchFollowUp.maxFileBytes),
+                   let source = String(data: data, encoding: .utf8) {
+                    let language = Language.detect(fromExtension: (path as NSString).pathExtension, source: source)
+                    symbols = HeuristicParser().parse(source: source, language: language).symbols
                 }
-                keys.append(SearchFollowUp.locationKey(name))
+                parsed[path] = symbols
+                return symbols
+            }
+            for name in names {
+                var seen = Set<String>()
+                let files = sites.filter { $0.name == name && seen.insert($0.path).inserted }.map(\.path)
+                let before = lines.count
+                for path in files {
+                    for symbol in current(path) where symbol.name == name && lines.count < SearchFollowUp.maxLocationLines {
+                        lines.append("  \(paths.shown(path)):\(symbol.line) \(symbol.kind.rawValue) `\(name)`")
+                    }
+                }
+                if lines.count > before { keys.append(SearchFollowUp.locationKey(name)) }
             }
             guard !lines.isEmpty else { return nil }
             let text = "[ContextOS] 검색 결과는 0건이지만 색인에는 이 이름의 정의가 있습니다(검색 조건을 확인하세요):\n"
@@ -469,7 +503,7 @@ extension ContextService {
             guard blocks.count < SearchFollowUp.maxNames, now() < deadline else { break }
             let found = sites.filter { $0.name == name }
             guard found.count == 1, let site = found.first, !SensitiveFilePolicy.isSensitivePath(site.path),
-                  let data = try? access.read(site.path, maximumBytes: PromptSearch.maxFileBytes),
+                  let data = try? access.read(site.path, maximumBytes: SearchFollowUp.maxFileBytes),
                   let source = String(data: data, encoding: .utf8) else { continue }
             // The index keeps start lines only, and may be older than the
             // file: parse this one file for where the block starts and ends.
@@ -489,7 +523,10 @@ extension ContextService {
             if !meaningful.isEmpty, shown * 2 >= meaningful.count { continue }
             let header = "[ContextOS] 정의: \(paths.shown(site.path)):\(start) `\(name)`\n"
             var block = header, last = start - 1
-            for (offset, line) in wanted.enumerated() {
+            // Compared as written above, sent masked: with a line number in
+            // front, a key's body no longer looks like one.
+            let safe = source.maskedSourceLines()[(start - 1)..<(start - 1 + wanted.count)]
+            for (offset, line) in safe.enumerated() {
                 let text = "\(start + offset): \(line)\n"
                 if used + block.count + text.count > SearchFollowUp.maxCharacters - 16 { break }
                 block += text

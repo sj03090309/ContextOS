@@ -1,4 +1,5 @@
 import Foundation
+import ContextOSUsage
 
 /// What one handled tool call adds to the daily counters: the tool, the project
 /// root and the receipt figures. Deliberately no query text and no file names.
@@ -107,10 +108,13 @@ public struct ToolCallTotals: Sendable, Equatable {
     }
 
     public static func + (left: Self, right: Self) -> Self {
-        Self(calls: left.calls + right.calls, receiptSent: left.receiptSent + right.receiptSent,
-             receiptMatched: left.receiptMatched + right.receiptMatched,
-             bodiesElided: left.bodiesElided + right.bodiesElided, incomplete: left.incomplete + right.incomplete)
+        Self(calls: sum(left.calls, right.calls), receiptSent: sum(left.receiptSent, right.receiptSent),
+             receiptMatched: sum(left.receiptMatched, right.receiptMatched),
+             bodiesElided: sum(left.bodiesElided, right.bodiesElided), incomplete: sum(left.incomplete, right.incomplete))
     }
+
+    /// Stops at the largest value: a damaged row must not end the process.
+    static func sum(_ a: Int, _ b: Int) -> Int { Int(UsageNumbers.add(Int64(a), Int64(b))) }
 }
 
 /// The summary `contextos usage` prints.
@@ -131,7 +135,7 @@ public enum ToolCallReport {
         let hints = totals[ToolCallCount.promptHook]?.calls ?? 0
         let notes = totals[ToolCallCount.memoryNote]?.calls ?? 0
         let reads = totals["read_optimized"] ?? ToolCallTotals()
-        let toolCalls = totals.filter { !ToolCallCount.passiveRows.contains($0.key) }.values.reduce(0) { $0 + $1.calls }
+        let toolCalls = totals.filter { !ToolCallCount.passiveRows.contains($0.key) }.values.reduce(0) { ToolCallTotals.sum($0, $1.calls) }
 
         var lines = [days <= 1 ? "ContextOS 도구 호출 기록 · 오늘 (\(lastDay))"
                                : "ContextOS 도구 호출 기록 · 최근 \(days)일 (\(firstDay) ~ \(lastDay))",

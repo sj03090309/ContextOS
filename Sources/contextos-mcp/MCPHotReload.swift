@@ -192,6 +192,10 @@ final class MCPStdioInput {
         process.standardError = FileHandle.nullDevice
         let output = Pipe()
         process.standardOutput = output
+        // Left open, the read end would go through `execv` into the next
+        // build, one more with every update.
+        defer { try? output.fileHandleForReading.close() }
+        _ = fcntl(output.fileHandleForReading.fileDescriptor, F_SETFD, FD_CLOEXEC)
         // A client can close its server while a broken candidate is probing.
         // Keep normal termination scoped to this short probe and reap its child.
         var signalSources: [DispatchSourceSignal] = []

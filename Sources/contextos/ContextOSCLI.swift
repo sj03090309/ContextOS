@@ -15,13 +15,26 @@ struct ContextOS: ParsableCommand {
     )
 }
 
+/// The file this process runs from. `CommandLine.arguments[0]` is only what
+/// the caller typed: run through `PATH` it is a bare `contextos`, which as a
+/// path means a file of that name in the current folder — and `connect` then
+/// offered to register whatever a cloned project had put there.
+func runningExecutable() throws -> URL {
+    if let url = Bundle.main.executableURL { return url }
+    let typed = CommandLine.arguments[0]
+    guard typed.contains("/") || typed.contains("\\") else {
+        throw ValidationError("실행 중인 ContextOS 파일의 위치를 알 수 없습니다. 전체 경로로 실행해 주세요.")
+    }
+    return URL(fileURLWithPath: typed)
+}
+
 /// Does not register MCP, read agent settings or index a project.
 struct Doctor: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Check this installation and shared CLI/MCP versions without changing settings.")
     @Flag(help: "Print a machine-readable installation report.") var json = false
 
     func run() throws {
-        let report = RuntimeDoctor.inspect(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        let report = RuntimeDoctor.inspect(executable: try runningExecutable())
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
@@ -65,6 +78,8 @@ struct Connect: ParsableCommand {
         let names = agent.map { [$0] } ?? AgentDetector.detect(home: manager.home).map(\.name)
         let agents = names.compactMap(ManagedAgent.init(rawValue:))
         guard !agents.isEmpty else { throw ValidationError("Claude Code 또는 Codex를 지정하거나 먼저 설치해 주세요.") }
+        // What the settings will run, so a wrong copy is seen before --apply.
+        print("등록할 실행 파일: \(manager.cliBinaryPath)")
         for selected in agents {
             try Self.present(manager.previewConnect(selected), manager: manager, apply: apply)
         }
@@ -75,7 +90,7 @@ struct Connect: ParsableCommand {
 
     #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
     static func manager() throws -> ConnectionManager {
-        guard let binaries = RuntimeBinaries.resolve(executable: URL(fileURLWithPath: CommandLine.arguments[0])) else {
+        guard let binaries = RuntimeBinaries.resolve(executable: try runningExecutable()) else {
             throw ValidationError("ContextOS 실행 파일을 찾지 못했습니다. 앱 또는 Release 빌드 폴더에서 실행해 주세요.")
         }
         return ConnectionManager(mcpBinaryPath: binaries.mcp.path, cliBinaryPath: binaries.cli.path)
@@ -244,7 +259,9 @@ struct Hook: ParsableCommand {
         let prompt = ContextService.userText(of: typed)
         // A very long conversation is said to the user (never the model) on
         // any typed prompt, in any folder: before the project guards below.
-        let notice = LongSessionNotice.lineOnce(hookInput: obj)
+        // Said, and recorded as said, only as the answer is written: a prompt
+        // that takes too long still gets it, ahead of the host's own limit.
+        let answer = PromptAnswer(hookInput: obj)
         // The agent may stand below the project (`cd backend`, or a session
         // started there): the project is the nearest indexed folder above,
         // else this folder itself, which the guard below may index.
@@ -254,14 +271,14 @@ struct Hook: ParsableCommand {
         // "기억해: …" typed by the user is saved here, before the length
         // guard, so a note too short to keep still gets its reason.
         let typedNote = Self.rememberTypedNote(prompt, root: root)
+        if let typedNote { answer.holds(note: typedNote.text, root: root) }
         // Skip trivial prompts (confirmations, one-word replies) for *injection*
         // (the mascot already started above).
         // Only index real project roots — never a home dir or huge folder the
         // agent happens to run in (this fires on *every* prompt).
         guard prompt.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6,
               ContextService.looksLikeProjectRoot(root) else {
-            if let typedNote, Self.emit(typedNote.text, notice: notice) { Self.recordTypedNote(root: root) }
-            else { Self.emit(notice: notice) }
+            answer.send(typedNote?.text)
             return
         }
 
@@ -276,9 +293,6 @@ struct Hook: ParsableCommand {
         // seconds; past that this prompt goes without file hints.
         let indexReady = Self.indexReady(root: root, prompt: prompt)
         let files = indexReady ? try? service.promptContext(query: prompt, projectRoot: root, excluding: previous, paths: paths) : nil
-        // Only what was shown: a named file left out by the two-file cap is
-        // still new on the next prompt.
-        if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
         // The agent's opening grep, run here: where the names and quoted text
         // the prompt wrote appear. Each literal once per session, kept as a hash.
         let termsURL = Self.stateURL(root: root, sessionID: sessionID, kind: "terms")
@@ -286,7 +300,6 @@ struct Hook: ParsableCommand {
         // The body going out below is pointed at by the list, not repeated in it.
         let search = indexReady ? try? service.promptSearch(query: prompt, projectRoot: root, excluding: searchedTerms,
                                                             shown: [files?.snippetLines].compactMap { $0 }, paths: paths) : nil
-        if let search { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
         // The search already lists the files the name gate found; keep only
         // what it adds (the named function's body), or the list when it
         // names a file the search did not reach.
@@ -306,19 +319,22 @@ struct Hook: ParsableCommand {
         let runner = TestRunnerHint.lineOnce(
             projectRoot: root, marker: Self.stateURL(root: root, sessionID: sessionID, kind: "runner"), paths: paths)
         guard typedNote != nil || search != nil || fileText != nil || notes != nil || runner != nil else {
-            Self.emit(notice: notice)
+            answer.send(nil)
             return
         }
         let text = [typedNote?.text, search?.text, fileText?.trimmingCharacters(in: .newlines).isEmpty == false ? fileText : nil,
                     runner.map { $0 + "\n" }, notes?.text].compactMap { $0 }.joined(separator: "\n")
 
-        if Self.emit(text, notice: notice) {
-            if typedNote != nil { Self.recordTypedNote(root: root) }
+        if answer.send(text) {
+            // Only what was shown: a named file left out by the two-file cap is
+            // still new on the next prompt.
+            if let files { Self.savePreviousPaths(stateURL, files.sentPaths) }
+            if let search, !search.keys.isEmpty { Self.savePreviousPaths(termsURL, Array(searchedTerms) + search.keys) }
             // The named function's body went out: a search for it later in
             // the session is not followed by the same body again.
             if fileText != nil, let name = files?.snippetName {
                 let bodiesURL = Self.stateURL(root: root, sessionID: Self.contextKey(obj), kind: "bodies")
-                Self.savePreviousPaths(bodiesURL, Self.appending([SearchFollowUp.bodyKey(name)], to: bodiesURL))
+                Self.claim([SearchFollowUp.bodyKey(name)], in: bodiesURL)
             }
             // Counted only when a file hint really went out, after it is written,
             // so injected hints can be compared with read_optimized calls: a
@@ -383,9 +399,11 @@ struct Hook: ParsableCommand {
               let (root, paths) = Self.project(containing: cwd) else { return }
         let bodiesURL = Self.stateURL(root: root, sessionID: Self.contextKey(obj), kind: "bodies")
         let shown = Self.loadPreviousPaths(bodiesURL)
+        // Recorded before it is said: searches run side by side end in hooks
+        // running side by side, and only one of them may answer.
         guard let found = ContextService().searchFollowUp(search, projectRoot: root, excluding: shown, paths: paths),
+              Self.claim(found.keys, in: bodiesURL),
               Self.emit(found.text, event: "PostToolUse") else { return }
-        Self.savePreviousPaths(bodiesURL, Self.appending(found.keys, to: bodiesURL))
         UsageStore.recordToolCall(ToolCallCount(tool: ToolCallCount.searchFollowUp, project: root.path),
                                   maxWaitMilliseconds: 100)
     }
@@ -401,10 +419,49 @@ struct Hook: ParsableCommand {
     /// Keys shown in one conversation, oldest dropped past `keysPerSession`.
     static let keysPerSession = 400
 
-    private static func appending(_ keys: [String], to url: URL) -> [String] {
-        guard let data = try? Data(contentsOf: url),
-              let stored = try? JSONSerialization.jsonObject(with: data) as? [String] else { return keys }
-        return Array((stored.filter { !keys.contains($0) } + keys).suffix(keysPerSession))
+    /// Adds `keys` to a conversation's list, read and written under a lock so
+    /// hooks ending together do not drop each other's. False when every key
+    /// was already there: another hook has just said it. A list that cannot
+    /// be written answers true, as nothing is known then.
+    @discardableResult
+    private static func claim(_ keys: [String], in url: URL) -> Bool {
+        let directory = url.deletingLastPathComponent()
+        guard isStateDirectory(directory) else { return true }
+        var existing = stat()
+        let isNew = lstat(url.path, &existing) != 0
+        if !isNew, (existing.st_mode & S_IFMT) != S_IFREG { return true }
+        var descriptor: Int32 = -1
+        for _ in 0..<5 {
+            descriptor = Darwin.open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            // Hooks creating the file at the same instant can see ENOENT on APFS.
+            guard descriptor < 0, errno == ENOENT || errno == EINTR else { break }
+            usleep(2_000)
+        }
+        guard descriptor >= 0 else { return true }
+        defer { Darwin.close(descriptor) } // closing releases the lock
+        var isLocked = false
+        for _ in 0..<50 where !isLocked {
+            isLocked = flock(descriptor, LOCK_EX | LOCK_NB) == 0
+            if !isLocked { usleep(10_000) }
+        }
+        guard isLocked else { return true }
+        let data = (try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd()) ?? Data()
+        let stored = (try? JSONSerialization.jsonObject(with: data)) as? [String] ?? []
+        let isFresh = keys.contains { !stored.contains($0) }
+        let all = Array((stored.filter { !keys.contains($0) } + keys).suffix(keysPerSession))
+        if let out = try? JSONSerialization.data(withJSONObject: all), ftruncate(descriptor, 0) == 0 {
+            _ = out.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, 0) }
+        }
+        if isNew { HookStateFiles.removeStale(in: directory) }
+        return isFresh
+    }
+
+    /// `.contextos` as a real folder, made when missing: a link planted by a
+    /// cloned repository must not redirect a state file elsewhere.
+    private static func isStateDirectory(_ directory: URL) -> Bool {
+        var info = stat()
+        if lstat(directory.path, &info) == 0 { return (info.st_mode & S_IFMT) == S_IFDIR }
+        return (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil
     }
 
     /// Notes remembered as shown in one session; older ids may show again.
@@ -438,15 +495,9 @@ struct Hook: ParsableCommand {
 
     private static func savePreviousPaths(_ url: URL, _ paths: [String]) {
         let directory = url.deletingLastPathComponent()
-        // `.contextos` must be a real folder and the state file a regular file
-        // or absent: a link planted by a cloned repository must not redirect
-        // this write (`Data.write` follows links) to another folder or file.
-        var info = stat()
-        if lstat(directory.path, &info) == 0 {
-            guard (info.st_mode & S_IFMT) == S_IFDIR else { return }
-        } else if (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) == nil {
-            return
-        }
+        // The state file must be a regular file or absent, for the reason
+        // `.contextos` must be a real folder (`Data.write` follows links).
+        guard isStateDirectory(directory) else { return }
         var existing = stat()
         let isNew = lstat(url.path, &existing) != 0
         if !isNew, (existing.st_mode & S_IFMT) != S_IFREG { return }
