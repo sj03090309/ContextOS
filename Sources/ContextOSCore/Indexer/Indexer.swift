@@ -165,7 +165,8 @@ public struct Indexer: Sendable {
             // New or genuinely changed: replace the file's row + symbols.
             if let id = prior?.id { try store.deleteFile(id: id) }
 
-            let lineCount = source.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } }
+            // Bytes: "\r\n" is a single Character, so counting those gave 1.
+            let lineCount = source.utf8.reduce(into: 1) { count, byte in if byte == 10 { count += 1 } }
             let fileID = try store.insertFile(IndexedFile(
                 relativePath: scanned.relativePath, language: language,
                 byteSize: scanned.byteSize, lineCount: lineCount,

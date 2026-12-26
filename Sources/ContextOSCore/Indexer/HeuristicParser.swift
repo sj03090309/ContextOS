@@ -4,7 +4,7 @@ import Foundation
 /// lexical view for comments, literals and source ranges. It does not perform
 /// type checking or provide the guarantees of a full language parser.
 public struct HeuristicParser: LanguageParser {
-    static let cacheRevision = "lexical-declarations-8"
+    static let cacheRevision = "lexical-declarations-9"
 
     public init() {}
 
