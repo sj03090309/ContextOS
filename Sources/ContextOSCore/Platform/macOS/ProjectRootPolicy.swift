@@ -80,17 +80,19 @@ public enum ProjectRootPolicy {
         guard explicit else { return }
 
         let cwd = resolved(workingDirectory)
+        let allowed = allowedRoots.map(resolved).filter { !isTooBroad($0, homes: homes) }
+        if allowed.contains(where: { isInside(root, $0) }) { return }
         if isTooBroad(cwd, homes: homes) {
             // The server was started somewhere that bounds nothing (a GUI
-            // client's `/`, or `~`). Accept only a recognisable project.
-            guard ContextService.looksLikeProjectRoot(requested) else { throw Violation.outsideWorkspace }
+            // client's `/`, or `~`). The folders the user listed are then the
+            // whole boundary; without a list, accept only a recognisable
+            // project, and from the home folder only one inside it.
+            guard allowed.isEmpty, ContextService.looksLikeProjectRoot(requested) else { throw Violation.outsideWorkspace }
+            let home = homes.first { isInside(cwd, $0) }
+            guard home.map({ isInside(root, $0) }) ?? true else { throw Violation.outsideWorkspace }
             return
         }
         if isInside(root, cwd) { return }
-        if allowedRoots.contains(where: {
-            let allowed = resolved($0)
-            return !isTooBroad(allowed, homes: homes) && isInside(root, allowed)
-        }) { return }
         // The project that encloses the folder the tool was started in.
         if isInside(cwd, root), ContextService.looksLikeProjectRoot(requested) { return }
         throw Violation.outsideWorkspace
