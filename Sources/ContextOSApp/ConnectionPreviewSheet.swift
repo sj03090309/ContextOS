@@ -14,10 +14,24 @@ struct ConnectionPreviewSheet: View {
         default: return "연결 설정"
         }
     }
+    /// What applying does to the files listed below it. Slim changes the
+    /// tool's own settings and restore puts a backup back: neither is "only
+    /// ContextOS's entry".
+    nonisolated static func explanation(action: String) -> String {
+        let restart = " 적용한 뒤에는 그 도구를 다시 시작해야 반영돼요."
+        switch action {
+        case ConnectionManager.slimAction:
+            return "아래 설정 파일에 Claude Code 자체 설정을 추가해요. 무엇을 추가하는지는 아래에 적었고, 이미 정해 둔 값은 그대로 둬요."
+        case ConnectionManager.slimOffAction:
+            return "이 설정을 켤 때 추가한 Claude Code 설정만 아래 파일에서 빼요. 직접 정한 값은 그대로 둬요."
+        case "restore": return "아래 설정 파일을 최근 연결·해제 직전으로 되돌려요." + restart
+        default: return "아래 설정 파일에서 ContextOS 항목만 바꿔요. 다른 도구의 설정은 그대로 둬요." + restart
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(preview.agent.rawValue + " · " + title).font(.headline)
-            Text("아래 설정 파일에서 ContextOS 항목만 바꿔요. 다른 도구의 설정은 그대로 둬요. 적용한 뒤에는 그 도구를 다시 시작해야 반영돼요.")
+            Text(Self.explanation(action: preview.action))
                 .font(.subheadline).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {

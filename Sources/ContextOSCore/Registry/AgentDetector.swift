@@ -203,8 +203,15 @@ public enum AgentDetector {
 
     private static func tomlStatus(in url: URL) -> ContextOSConnectionStatus {
         let path = url.path
-        guard let content = try? String(contentsOf: url, encoding: .utf8),
-              let header = content.range(of: #"(?m)^\s*\[mcp_servers\.contextos\]\s*$"#,
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return .notConfigured(path: path) }
+        // Read as connect does: quotes, spaces and comments in the header count.
+        if let editor = try? CodexSettingsEditor(Data(content.utf8)), let present = try? editor.hasSection {
+            guard present else { return .notConfigured(path: path) }
+            let command = (try? editor.value("command")).flatMap(CodexSettingsEditor.string)
+            return launches(command) ? .configured(path: path) : .notConfigured(path: path)
+        }
+        // A file connect would not edit may still hold a plain registration.
+        guard let header = content.range(of: #"(?m)^\s*\[mcp_servers\.contextos\]\s*$"#,
                                          options: .regularExpression)
         else { return .notConfigured(path: path) }
         // The table's own keys run until the next table header.
