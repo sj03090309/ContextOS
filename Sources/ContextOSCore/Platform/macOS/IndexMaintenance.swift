@@ -6,6 +6,8 @@ import Darwin
 final class IndexMaintenance {
     private let directory: Int32
     private let lock: Int32
+    /// Left by a query that met a damaged page (`IndexStore.noteDamage`).
+    static let damageNote = "index.damaged"
 
     init(directory url: URL) throws {
         let directory = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -20,9 +22,10 @@ final class IndexMaintenance {
         }
         let deadline = ProcessInfo.processInfo.systemUptime + 5
         while flock(lock, LOCK_EX | LOCK_NB) != 0 {
-            guard (errno == EWOULDBLOCK || errno == EINTR), ProcessInfo.processInfo.systemUptime < deadline else {
+            let isHeld = errno == EWOULDBLOCK || errno == EINTR
+            guard isHeld, ProcessInfo.processInfo.systemUptime < deadline else {
                 Darwin.close(lock); Darwin.close(directory)
-                throw IndexStoreError.open("Index is busy; retry after the other request finishes")
+                throw isHeld ? IndexStoreError.busy : IndexStoreError.open("Cannot lock the index")
             }
             usleep(10_000)
         }
@@ -33,6 +36,13 @@ final class IndexMaintenance {
         flock(lock, LOCK_UN)
         Darwin.close(lock); Darwin.close(directory)
     }
+
+    var hasDamageNote: Bool {
+        var info = stat()
+        return fstatat(directory, Self.damageNote, &info, AT_SYMLINK_NOFOLLOW) == 0
+    }
+
+    func clearDamageNote() { _ = unlinkat(directory, Self.damageNote, 0) }
 
     /// Preserve only the derived database and its sidecars. Rules, user files
     /// and previous backups are never removed. Called only for SQLite's explicit
@@ -69,5 +79,6 @@ final class IndexMaintenance {
             for file in moved.reversed() { _ = renameat(backup, file, directory, file) }
             throw error
         }
+        clearDamageNote()
     }
 }

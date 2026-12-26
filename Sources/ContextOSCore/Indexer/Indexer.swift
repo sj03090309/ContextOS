@@ -56,6 +56,11 @@ public struct Indexer: Sendable {
         let maintenance = try IndexMaintenance(directory: indexDir)
         return try withExtendedLifetime(maintenance) {
             do {
+                // A query met a damaged page the scan below would not touch.
+                if maintenance.hasDamageNote {
+                    if try IndexStore(path: access.indexURL().path).isDamaged() { try maintenance.quarantine() }
+                    maintenance.clearDamageNote()
+                }
                 return try indexContents(projectRoot: projectRoot, access: access, force: force, start: start)
             } catch let error as IndexStoreError where error.isCorruption {
                 // Never reset on permission, disk-full, busy or schema errors.
@@ -77,34 +82,57 @@ public struct Indexer: Sendable {
         try store.beginImmediateTransaction()
         var committed = false
         defer { if !committed { try? store.rollback() } }
+        try store.prepareForIndexing()
         let revision = parser is HeuristicParser ? HeuristicParser.cacheRevision : String(reflecting: type(of: parser))
         let previousRevision = try store.parserRevision()
-        let refreshParser = force || previousRevision != revision
+        // Every row is parsed again. Rows finished by an earlier run that was
+        // cut off are marked, so a refresh longer than its caller's time limit
+        // still ends after a few of them.
+        let refreshing = previousRevision != revision
+        let alreadyParsed = refreshing && !force ? try store.files(parsedBy: revision) : []
 
         // Snapshot of what's already indexed, keyed by path.
         var existing: [String: IndexedFile] = [:]
-        for f in try store.allFiles() { existing[f.relativePath] = f }
+        for f in try store.allFiles() {
+            // Two rows can name one path only in an index this code did not
+            // write (or in two Unicode spellings): keep one.
+            if let twin = existing.updateValue(f, forKey: f.relativePath), let id = twin.id, id != f.id { try store.deleteFile(id: id) }
+        }
         let stamps = try store.changeStamps()
 
         let files = try scanner.scan(root: projectRoot)
         var seenPaths = Set<String>()
 
         var stats = IndexStats()
+        var lastCommit = Date()
 
         for scanned in files {
             seenPaths.insert(scanned.relativePath)
             stats.filesIndexed += 1
 
+            // Each file's rows change together, so what is done so far is a
+            // valid index of its own and survives if this process is ended.
+            // The index lock is held throughout; no other writer gets between.
+            if Date().timeIntervalSince(lastCommit) >= Self.commitInterval {
+                try store.commit()
+                committed = true
+                try store.beginImmediateTransaction()
+                committed = false
+                lastCommit = Date()
+            }
+            let prior = existing[scanned.relativePath]
+            let isParsed = !force && (!refreshing || prior?.id.map(alreadyParsed.contains) == true)
+
             // A path indexed under another Unicode spelling of the same name
             // (indexes written before 2026-12-03 used the decomposed form)
             // compares equal as text; its row is rewritten once below.
-            let respelled = existing[scanned.relativePath].map {
+            let respelled = prior.map {
                 !$0.relativePath.utf8.elementsEqual(scanned.relativePath.utf8)
             } ?? false
 
             // ctime and file identity catch copies/restores that preserve size
             // and mtime. A legacy/missing stamp forces one content check.
-            if !refreshParser, !respelled, let prior = existing[scanned.relativePath],
+            if isParsed, !respelled, let prior,
                prior.byteSize == scanned.byteSize,
                prior.modifiedAt == scanned.modifiedAt,
                let id = prior.id, let stamp = scanned.changeStamp, stamps[id] == stamp {
@@ -115,10 +143,9 @@ public struct Indexer: Sendable {
             guard let data = try? access.read(scanned.relativePath, maximumBytes: scanner.filter.maxFileSize),
                   let source = String(data: data, encoding: .utf8)
             else {
-                stats.byLanguage[scanned.language, default: 0] += 1
                 stats.filesSkipped += 1
                 stats.filesIndexed -= 1
-                if let prior = existing[scanned.relativePath], let id = prior.id {
+                if let id = prior?.id {
                     try store.deleteFile(id: id) // became unreadable/binary
                 }
                 continue
@@ -129,16 +156,14 @@ public struct Indexer: Sendable {
             stats.byLanguage[language, default: 0] += 1
 
             // Content identical (mtime-only touch): just refresh metadata.
-            if !refreshParser, !respelled, let prior = existing[scanned.relativePath], prior.contentHash == hash, let id = prior.id {
+            if isParsed, !respelled, let prior, prior.contentHash == hash, let id = prior.id {
                 try store.updateFileMeta(id: id, byteSize: scanned.byteSize, modifiedAt: scanned.modifiedAt)
                 try store.setChangeStamp(scanned.changeStamp, fileID: id)
                 continue
             }
 
             // New or genuinely changed: replace the file's row + symbols.
-            if let prior = existing[scanned.relativePath], let id = prior.id {
-                try store.deleteFile(id: id)
-            }
+            if let id = prior?.id { try store.deleteFile(id: id) }
 
             let lineCount = source.reduce(into: 1) { count, ch in if ch == "\n" { count += 1 } }
             let fileID = try store.insertFile(IndexedFile(
@@ -146,6 +171,7 @@ public struct Indexer: Sendable {
                 byteSize: scanned.byteSize, lineCount: lineCount,
                 contentHash: hash, modifiedAt: scanned.modifiedAt))
             try store.setChangeStamp(scanned.changeStamp, fileID: fileID)
+            if refreshing { try store.markParsed(fileID: fileID, by: revision) }
 
             guard parser.supports(language) else { continue }
             let parsed = parser.parse(source: source, language: language)
@@ -164,12 +190,18 @@ public struct Indexer: Sendable {
             if let id = prior.id { try store.deleteFile(id: id) }
         }
 
-        if refreshParser { try store.setParserRevision(revision) }
+        if refreshing {
+            try store.setParserRevision(revision)
+            try store.clearParsedMarks()
+        }
         try store.commit()
         committed = true
         stats.duration = Date().timeIntervalSince(start)
         return stats
     }
+
+    /// How long finished work may stay uncommitted.
+    static let commitInterval: TimeInterval = 1
 
     /// Open the store for an already-indexed project (for `stats`, later queries).
     public static func openStore(forProjectRoot root: URL) throws -> IndexStore {

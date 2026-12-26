@@ -8,6 +8,8 @@ public enum IndexStoreError: Error, CustomStringConvertible {
     case prepare(String)
     case step(String)
     case database(code: Int32, operation: String, message: String)
+    /// Another process kept the index lock for longer than a request waits.
+    case busy
 
     var isCorruption: Bool {
         guard case .database(let code, _, _) = self else { return false }
@@ -19,6 +21,7 @@ public enum IndexStoreError: Error, CustomStringConvertible {
         case .open(let m): return "Failed to open index database: \(m)"
         case .prepare(let m): return "Failed to prepare statement: \(m)"
         case .step(let m): return "Failed to execute statement: \(m)"
+        case .busy: return "다른 작업이 이 프로젝트의 색인을 만들고 있습니다. 잠시 뒤 다시 요청하세요."
         case .database(let code, let operation, let message): return "Index \(operation) failed (SQLite \(code)): \(message)"
         }
     }
@@ -31,6 +34,8 @@ public enum IndexStoreError: Error, CustomStringConvertible {
 public final class IndexStore {
 
     private var db: OpaquePointer?
+    /// Nil for ":memory:".
+    private let file: String?
 
     // SQLite wants the string bytes to outlive the bind call; TRANSIENT makes it copy.
     private static let SQLITE_TRANSIENT = unsafeBitCast(
@@ -39,16 +44,8 @@ public final class IndexStore {
 
     /// Open (or create) a database at `path`. Pass ":memory:" for tests.
     public init(path: String) throws {
-        var databasePath = path
-        if path != ":memory:" {
-            let url = URL(fileURLWithPath: path)
-            if let parent = Darwin.realpath(url.deletingLastPathComponent().path, nil) {
-                defer { free(parent) }
-                // Resolve only the parent; resolving the final component would
-                // defeat NOFOLLOW by accepting a linked database.
-                databasePath = String(cString: parent) + "/" + url.lastPathComponent
-            }
-        }
+        let databasePath = path == ":memory:" ? path : Self.resolvingParent(of: path)
+        file = path == ":memory:" ? nil : databasePath
         if sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nil) != SQLITE_OK {
             let error = failure("open")
             sqlite3_close(db)
@@ -72,6 +69,32 @@ public final class IndexStore {
 
     deinit {
         sqlite3_close(db)
+    }
+
+    /// Resolve only the parent; resolving the final component would defeat
+    /// NOFOLLOW by accepting a linked database.
+    private static func resolvingParent(of path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        guard let parent = Darwin.realpath(url.deletingLastPathComponent().path, nil) else { return path }
+        defer { free(parent) }
+        return String(cString: parent) + "/" + url.lastPathComponent
+    }
+
+    /// Whether the index at `path` was completed by a parser of `revision`.
+    /// The database file exists from the first moment of a first build, so
+    /// only the revision its last step commits says the build ended. Creates
+    /// and waits for nothing; nil when the database is busy.
+    static func isComplete(path: String, revision: String) -> Bool? {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(resolvingParent(of: path), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else { return false }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        var status = sqlite3_prepare_v2(db, "SELECT value FROM index_metadata WHERE key = 'parser_revision';", -1, &stmt, nil)
+        if status == SQLITE_OK { status = sqlite3_step(stmt) }
+        if status & 0xff == SQLITE_BUSY || status & 0xff == SQLITE_LOCKED { return nil }
+        guard status == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0) else { return false }
+        return String(cString: value) == revision
     }
 
     // MARK: - Schema
@@ -111,6 +134,55 @@ public final class IndexStore {
         try exec("CREATE TABLE IF NOT EXISTS index_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
         // Separate metadata avoids changing the portable snapshot/IndexedFile contract.
         try exec("CREATE TABLE IF NOT EXISTS file_change_stamps (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, stamp TEXT NOT NULL);")
+    }
+
+    /// What only the indexer needs, added by it inside its own transaction:
+    /// opening an index to read never waits for another process to create it.
+    /// Versions that do not know these objects are unaffected by them.
+    func prepareForIndexing() throws {
+        // Without it, deleting one file row scans every import of the project.
+        try exec("CREATE INDEX IF NOT EXISTS idx_imports_file ON imports(file_id);")
+        // Rows a parser refresh has already done. An older version replaces a
+        // changed file's row, which takes the mark with it.
+        try exec("CREATE TABLE IF NOT EXISTS file_parser_revisions (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, revision TEXT NOT NULL);")
+    }
+
+    func files(parsedBy revision: String) throws -> Set<Int64> {
+        let stmt = try prepare("SELECT file_id FROM file_parser_revisions WHERE revision = ?;")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, revision)
+        var result = Set<Int64>()
+        while try nextRow(stmt) { result.insert(sqlite3_column_int64(stmt, 0)) }
+        return result
+    }
+
+    func markParsed(fileID: Int64, by revision: String) throws {
+        let stmt = try prepare("INSERT OR REPLACE INTO file_parser_revisions(file_id, revision) VALUES(?, ?);")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, fileID)
+        bindText(stmt, 2, revision)
+        try step(stmt)
+    }
+
+    /// The refresh is complete: `parser_revision` speaks for every row again.
+    func clearParsedMarks() throws { try exec("DELETE FROM file_parser_revisions;") }
+
+    /// Everything the ranking reads, from one state of the database: another
+    /// process may commit between two separate reads.
+    public func snapshot() throws -> IndexSnapshot {
+        let isOuter = sqlite3_get_autocommit(db) != 0
+        if isOuter { try beginTransaction() }
+        defer { if isOuter { try? commit() } }
+        return IndexSnapshot(files: try allFiles(), symbolsByFile: try symbolsByFile(), importsByFile: try importsByFile())
+    }
+
+    /// True when SQLite finds the database's own structure damaged.
+    func isDamaged() -> Bool {
+        do {
+            let stmt = try prepare("PRAGMA integrity_check(1);")
+            defer { sqlite3_finalize(stmt) }
+            return try !nextRow(stmt) || columnText(stmt, 0) != "ok"
+        } catch { return (error as? IndexStoreError)?.isCorruption == true }
     }
 
     func changeStamps() throws -> [Int64: String] {
@@ -179,7 +251,7 @@ public final class IndexStore {
         var result: [(path: String, name: String, kind: SymbolKind, line: Int)] = []
         while try nextRow(stmt) {
             result.append((columnText(stmt, 0), columnText(stmt, 1),
-                           SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable, Int(sqlite3_column_int64(stmt, 3))))
+                           SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable, columnCount(stmt, 3)))
         }
         return result
     }
@@ -288,8 +360,8 @@ public final class IndexStore {
                     id: sqlite3_column_int64(stmt, 0),
                     relativePath: columnText(stmt, 1),
                     language: Language(rawValue: columnText(stmt, 2)) ?? .unknown,
-                    byteSize: Int(sqlite3_column_int64(stmt, 3)),
-                    lineCount: Int(sqlite3_column_int64(stmt, 4)),
+                    byteSize: columnCount(stmt, 3),
+                    lineCount: columnCount(stmt, 4),
                     contentHash: columnText(stmt, 5),
                     modifiedAt: sqlite3_column_double(stmt, 6)
                 )
@@ -308,7 +380,7 @@ public final class IndexStore {
             let symbol = Symbol(
                 name: columnText(stmt, 1),
                 kind: SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable,
-                line: Int(sqlite3_column_int64(stmt, 3))
+                line: columnCount(stmt, 3)
             )
             out[fileID, default: []].append(symbol)
         }
@@ -334,7 +406,7 @@ public final class IndexStore {
             let symbol = Symbol(
                 name: columnText(stmt, 1),
                 kind: SymbolKind(rawValue: columnText(stmt, 2)) ?? .variable,
-                line: Int(sqlite3_column_int64(stmt, 3))
+                line: columnCount(stmt, 3)
             )
             out[columnText(stmt, 0), default: []].append(symbol)
         }
@@ -350,7 +422,7 @@ public final class IndexStore {
             let fileID = sqlite3_column_int64(stmt, 0)
             let edge = ImportEdge(
                 module: columnText(stmt, 1),
-                line: Int(sqlite3_column_int64(stmt, 2))
+                line: columnCount(stmt, 2)
             )
             out[fileID, default: []].append(edge)
         }
@@ -379,12 +451,20 @@ public final class IndexStore {
         return String(cString: cString)
     }
 
+    /// A size or line number. A repository can bring its own index file, so a
+    /// value no source file has is cut to a range that is safe to add up.
+    private func columnCount(_ stmt: OpaquePointer?, _ index: Int32) -> Int {
+        Int(min(max(sqlite3_column_int64(stmt, index), 0), Int64(Int32.max)))
+    }
+
     private func exec(_ sql: String) throws {
         var errmsg: UnsafeMutablePointer<CChar>?
         if sqlite3_exec(db, sql, nil, nil, &errmsg) != SQLITE_OK {
             let message = errmsg.map { String(cString: $0) } ?? "unknown error"
             sqlite3_free(errmsg)
-            throw IndexStoreError.database(code: sqlite3_extended_errcode(db), operation: "statement", message: message)
+            let error = IndexStoreError.database(code: sqlite3_extended_errcode(db), operation: "statement", message: message)
+            noteDamage(error)
+            throw error
         }
     }
 
@@ -414,7 +494,18 @@ public final class IndexStore {
     }
 
     private func failure(_ operation: String) -> IndexStoreError {
-        .database(code: sqlite3_extended_errcode(db), operation: operation, message: String(cString: sqlite3_errmsg(db)))
+        let error = IndexStoreError.database(code: sqlite3_extended_errcode(db), operation: operation, message: String(cString: sqlite3_errmsg(db)))
+        noteDamage(error)
+        return error
+    }
+
+    /// The indexer reads only the file list, so damage that a query meets in
+    /// the symbols is left as a note for it: the next request rebuilds.
+    private func noteDamage(_ error: IndexStoreError) {
+        guard error.isCorruption, let file else { return }
+        let note = Darwin.open((file as NSString).deletingLastPathComponent + "/" + IndexMaintenance.damageNote,
+                               O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        if note >= 0 { Darwin.close(note) }
     }
 
     private func nextRow(_ stmt: OpaquePointer?) throws -> Bool {
