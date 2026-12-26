@@ -45,7 +45,7 @@ Before live widget installation, obtain approval for the concrete team/group cho
 
 After an approved installation, launch the containing app once, add each size through macOS Edit Widgets, confirm current/empty/partial/stale states and click through to the exact candidate's usage dashboard. These installed-widget checks require the real signed environment and remain separate from view screenshots and unsigned compilation.
 
-The app requests reloads at most once per 15 minutes after successful aggregate writes; a changed state, setting or day and a manual refresh ask at once. The provider requests a new timeline after 30 minutes and schedules stale/midnight display transitions. macOS chooses actual reload timing; this is not a real-time display. No notification or WidgetKit push entitlement is needed.
+The app requests reloads at most once per 15 minutes after successful aggregate writes; a manual refresh, a changed setting, day, time zone or collection state, and a changed state of a time the widget is showing ask at once. After the app starts, days already known keep their saved value until every log has been read. The provider requests a new timeline after 30 minutes and schedules stale/midnight display transitions. macOS chooses actual reload timing; this is not a real-time display. No notification or WidgetKit push entitlement is needed.
 
 ## Sources checked
 
