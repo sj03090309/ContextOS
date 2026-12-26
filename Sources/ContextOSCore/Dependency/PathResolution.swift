@@ -1,9 +1,6 @@
 import Foundation
 
-/// Shared heuristics for resolving import modules to indexed files.
-///
-/// Used by both the optimizer (graph expansion) and the dependency explorer, so
-/// the resolution rules stay in exactly one place.
+/// Path helpers shared by ranking and module resolution.
 public enum PathResolution {
 
     /// File name without extension, e.g. "src/auth/login.py" → "login".
@@ -13,11 +10,5 @@ public enum PathResolution {
             return String(name[name.startIndex..<dot])
         }
         return name
-    }
-
-    /// Last meaningful component of an import module, e.g. "./auth/login" → "login".
-    public static func moduleStem(_ module: String) -> String {
-        let parts = module.split { $0 == "/" || $0 == "." || $0 == ":" }
-        return (parts.last.map(String.init) ?? module).lowercased()
     }
 }

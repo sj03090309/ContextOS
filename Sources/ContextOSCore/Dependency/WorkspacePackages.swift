@@ -12,9 +12,11 @@ struct WorkspacePackage: Sendable, Equatable {
     var entries: [String]
     /// `exports` subpaths (`./button`, `./*`) to project-relative targets.
     var subpaths: [(key: String, target: String)]
+    /// The manifest has an `exports` field, whatever could be read from it.
+    var hasExports = false
 
     static func == (lhs: WorkspacePackage, rhs: WorkspacePackage) -> Bool {
-        lhs.directory == rhs.directory && lhs.entries == rhs.entries
+        lhs.directory == rhs.directory && lhs.entries == rhs.entries && lhs.hasExports == rhs.hasExports
             && lhs.subpaths.map(\.key) == rhs.subpaths.map(\.key) && lhs.subpaths.map(\.target) == rhs.subpaths.map(\.target)
     }
 }
@@ -59,11 +61,12 @@ struct WorkspacePackages: Sendable, Equatable {
         }
         if let best { return [best.target] }
         // With an `exports` map, anything it does not list is not importable.
-        guard package.subpaths.isEmpty else { return [] }
+        guard !package.hasExports else { return [] }
         return ModuleConfiguration.normalize(subpath, in: package.directory).map { [$0] } ?? []
     }
 
     static let maximumPackages = 128
+    static let maximumGlobs = 256
 
     // MARK: - Parsing
 
@@ -117,27 +120,31 @@ struct WorkspacePackages: Sendable, Equatable {
             while value.hasPrefix("./") { value.removeFirst(2) }
             return value.split(separator: "/").map(String.init).filter { $0 != "." }
         }
+        let globs = globs.prefix(maximumGlobs)
         let include = globs.filter { !$0.hasPrefix("!") }.map(segments).filter { !$0.isEmpty && !$0.contains("..") }
         let exclude = globs.filter { $0.hasPrefix("!") }.map { segments(String($0.dropFirst())) }
         return manifestDirectories.filter { directory in
             guard !directory.isEmpty else { return false }
             let parts = directory.split(separator: "/").map(String.init)
-            return include.contains { matches($0[...], parts[...]) } && !exclude.contains { matches($0[...], parts[...]) }
+            return include.contains { matches($0, parts) } && !exclude.contains { matches($0, parts) }
         }.sorted()
     }
 
-    private static func matches(_ glob: ArraySlice<String>, _ path: ArraySlice<String>) -> Bool {
-        guard let first = glob.first else { return path.isEmpty }
-        if first == "**" {
-            var rest = path
-            while true {
-                if matches(glob.dropFirst(), rest) { return true }
-                guard !rest.isEmpty else { return false }
-                rest = rest.dropFirst()
+    /// Row by row over the glob, so repeated `**` cost no more than one:
+    /// `reached[i]` says whether the glob so far can match the first `i` names.
+    private static func matches(_ glob: [String], _ path: [String]) -> Bool {
+        var reached = [true] + Array(repeating: false, count: path.count)
+        for pattern in glob {
+            if pattern == "**" {
+                guard let first = reached.firstIndex(of: true) else { return false }
+                for i in first...path.count { reached[i] = true }
+                continue
             }
+            var next = Array(repeating: false, count: path.count + 1)
+            for i in path.indices where reached[i] { next[i + 1] = segment(pattern, matches: path[i]) }
+            reached = next
         }
-        guard let name = path.first, segment(first, matches: name) else { return false }
-        return matches(glob.dropFirst(), path.dropFirst())
+        return reached[path.count]
     }
 
     /// `*` matches any run of characters within one name; other glob syntax is literal.
@@ -195,6 +202,7 @@ struct WorkspacePackages: Sendable, Equatable {
         let base = directory.isEmpty ? "" : directory + "/"
         entries += [base + "src/index", base + "index"]
         var seen = Set<String>()
-        return (name, WorkspacePackage(directory: directory, entries: entries.filter { seen.insert($0).inserted }, subpaths: subpaths))
+        return (name, WorkspacePackage(directory: directory, entries: entries.filter { seen.insert($0).inserted }, subpaths: subpaths,
+                                       hasExports: exports != nil && !(exports is NSNull)))
     }
 }

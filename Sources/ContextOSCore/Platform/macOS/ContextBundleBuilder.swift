@@ -178,7 +178,8 @@ final class ContextBundleBuilder {
             plan.entries[path] = entry(path: path, document: document, slice: sliced, compact: compact, caller: caller)
             do {
                 var unavailable = Set<String>()
-                let dependencies = try resolver.resolve(path: path, document: document, code: sliced.dependencyCode, requested: merged.names) { target in
+                let dependencies = try resolver.resolve(path: path, document: document, code: sliced.dependencyCode, requested: merged.names,
+                                                        sources: { self.document($0) }) { target in
                     if let cached = implementationNames[target] { return cached }
                     guard let source = self.document(target) else { unavailable.insert(target); return [] }
                     let names = service.slicer.implementationNames(source)
