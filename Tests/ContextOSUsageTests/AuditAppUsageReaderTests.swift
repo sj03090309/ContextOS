@@ -71,7 +71,10 @@ import ContextOSUsage
             value = limited.snapshot(home: home, now: f.now, timeZone: .gmt)
             #expect(value.widget.today == 1_100)
             #expect(value.widget.weekTotal == 1_100)
-            #expect(value.sessions.reduce(0) { $0 + ($1.totalTokens ?? 0) } == 10 * 200 + 300)
+            // Summed outside the macro: Swift 6.1 gives up type-checking it inside.
+            var sessionTotal = 0
+            for session in value.sessions { sessionTotal += Int(session.totalTokens ?? 0) }
+            #expect(sessionTotal == 2_300) // 10 * 200 + 300
         }
     }
 
