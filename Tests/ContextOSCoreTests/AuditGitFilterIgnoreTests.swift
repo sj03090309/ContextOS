@@ -60,9 +60,13 @@ struct AuditGitFilterIgnoreTests {
             "q?txt", "deep/**/three.c", "deep/*/three.c", "**/two/", "star\\*name", "star*name", "~cache", "*.*.*", "*.?.*.h", "a+b(c)$^.txt",
             "a*b*", "*a*r*", "foo?bar", "foo[/]bar", "foo[!x]bar", "src/obj/", "/obj", "obj", "*obj", "x.lo[g]", "x.LO[G]", "y.LO[G]"
         ]
+        // Git before 2.52 also matched "foobar" and "foo/z/bar" with this one, a
+        // bug it has since fixed: https://code.googlesource.com/git/+/HEAD/Documentation/RelNotes/2.52.0.adoc
+        // `starsInsideAName` holds the right answer whichever git is installed.
+        let compared = try gitVersion() >= (2, 52) ? patterns : patterns.filter { $0 != "foo**/bar" }
         var checked = 0
         for ignoresCase in [true, false] {
-            for pattern in patterns.map({ [$0] }) + [["*", "!*/", "!*.md"], ["docs/*", "!docs/sub", "docs/sub/*.md"], ["*.txt", "!a[12].txt"]] {
+            for pattern in compared.map({ [$0] }) + [["*", "!*/", "!*.md"], ["docs/*", "!docs/sub", "docs/sub/*.md"], ["*.txt", "!a[12].txt"]] {
                 try write(".gitignore", Data((pattern.joined(separator: "\n") + "\n").utf8), in: base)
                 let listed = try git(["-c", "core.ignorecase=\(ignoresCase)", "ls-files", "-z", "--others", "--exclude-standard"], in: base)
                 let expected = Set(String(decoding: listed, as: UTF8.self).split(separator: "\0").map(String.init)).subtracting([".gitignore"])
@@ -73,6 +77,24 @@ struct AuditGitFilterIgnoreTests {
             }
         }
         #expect(checked > 190)
+    }
+
+    private func gitVersion() throws -> (Int, Int) {
+        let text = String(decoding: try git(["version"], in: base), as: UTF8.self)
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let numbers = try #require(words.first { $0.first?.isNumber == true }).split(separator: ".").compactMap { Int($0) }
+        try #require(numbers.count >= 2)
+        return (numbers[0], numbers[1])
+    }
+
+    @Test("two stars next to other characters stay within one name")
+    func starsInsideAName() {
+        defer { try? FileManager.default.removeItem(at: base) }
+        for ignoresCase in [true, false] {
+            let matcher = GitignoreMatcher(patterns: ["foo**/bar"], ignoringCase: ignoresCase)
+            for path in ["foo/bar", "fooz/bar"] { #expect(!kept(path, matcher), "\(path)") }
+            for path in ["foobar", "foo/z/bar", "foo/y/z/bar", "fooxbar"] { #expect(kept(path, matcher), "\(path)") }
+        }
     }
 
     @Test("many stars in one pattern stay cheap")
