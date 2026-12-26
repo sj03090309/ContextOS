@@ -119,7 +119,7 @@ public struct CodeSlicer: Sendable {
     }
 
     public func slice(source: String, language: Language, terms: [String]) -> SliceResult {
-        let total = source.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        let total = source.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 } // "\r\n" is one Character
         guard parser.supports(language), total >= minLinesToSlice, !terms.isEmpty else {
             return SliceResult(content: source, sliced: false, keptLines: total, totalLines: total)
         }
@@ -155,6 +155,11 @@ public struct CodeSlicer: Sendable {
             symbols = self.symbols(of: document, bindingPasses: bindingPasses)
             exact = symbols.indices.filter { matchesExact(symbols[$0]) }
         }
+        // `load` in "validate the profile after load" is a word as much as a
+        // name. Such a hit must not hide `validateProfile`, spelled out in full.
+        if !exact.isEmpty && exact.allSatisfy({ TextTokens.subwords(of: symbols[$0].name).count == 1 }) {
+            exact = symbols.indices.filter { matchesExact(symbols[$0]) || Self.isSpelledOut(symbols[$0], terms: terms) }
+        }
         let matched = exact.isEmpty ? symbols.indices.filter { Self.matches(symbols[$0], terms: terms) } : exact
         guard !matched.isEmpty else { return whole() }
         let prefixes = declarationPrefixes(lexicon, language: language)
@@ -178,7 +183,8 @@ public struct CodeSlicer: Sendable {
             let sym = symbols[index]
             return sym.kind != .type || !matched.contains { other in
                 let child = symbols[other]
-                return child.kind != .type && child.line > sym.line && child.line <= sym.endLine
+                // A constructor carries the type's own name: it names the type.
+                return child.kind != .type && child.name != sym.name && child.line > sym.line && child.line <= sym.endLine
             }
         })
         for index in selected where symbols[index].kind != .type {
@@ -201,6 +207,12 @@ public struct CodeSlicer: Sendable {
                 .min { symbols[$0].endLine - symbols[$0].line < symbols[$1].endLine - symbols[$1].line }
         }
         let owners = symbols.map(owner)
+        // `struct Cart` and `extension Cart` are two blocks of one type.
+        func scope(_ index: Int?) -> [String] {
+            var path: [String] = [], next = index
+            while let current = next { path.append(symbols[current].name); next = owners[current] }
+            return path
+        }
         var pending = Array(selected).sorted()
         var visited = Set<Int>()
         var dependencyLines = Set<Int>()
@@ -287,7 +299,13 @@ public struct CodeSlicer: Sendable {
                     }
                     return identifiers.contains(name)
                 }
-                let local = candidates.filter { owners[$0] == owners[index] }
+                var local = candidates.filter { owners[$0] == owners[index] }
+                if local.isEmpty {
+                    let types = [scope(owners[index]), sym.kind == .type ? scope(index) : []].filter { !$0.isEmpty }
+                    local = candidates.filter {
+                        types.contains(scope(owners[$0])) && !(symbols[$0].line >= sym.line && symbols[$0].endLine <= sym.endLine)
+                    }
+                }
                 let resolved = local.isEmpty ? candidates.filter { owners[$0] == nil } : local
                 for dependency in resolved where dependency != index && !visited.contains(dependency) {
                     // An enclosing type name in a signature must not expand
@@ -397,8 +415,14 @@ public struct CodeSlicer: Sendable {
         return false
     }
 
+    /// Every word of a compound name appears among the query terms.
+    private static func isSpelledOut(_ symbol: Symbol, terms: [String]) -> Bool {
+        let words = TextTokens.subwords(of: symbol.name)
+        return words.count > 1 && words.allSatisfy { word in terms.contains { word == $0 || ($0.count >= 3 && word.contains($0)) } }
+    }
+
     private static let swiftBinding = CompiledRegex(#"^\s*(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*(?:(?:public|private(?:\(set\))?|fileprivate|internal|package|static|class|lazy|final|nonisolated\(unsafe\)|nonisolated|weak|unowned|override)\s+)*(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b"#)
-    private static let pythonBinding = CompiledRegex(#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?\s*="#)
+    private static let pythonBinding = CompiledRegex(#"^\s*([A-Za-z_][A-Za-z0-9_]*+)\s*+(?::[^=]++)?="#)
     private static let pythonAnnotation = CompiledRegex(#"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^=\s]+"#)
     private static let goReceiver = try! NSRegularExpression(pattern: #"^\s*func\s*\(\s*(?:([A-Za-z_]\w*)\s+)?\*?\s*([A-Za-z_]\w*)(?:\s*\[[^\]]+\])?\s*\)\s*\w+"#)
     private static let quotedAnnotation = try! NSRegularExpression(pattern: #"\b([A-Za-z_]\w*)\s*(:)\s*(["'])([A-Za-z_]\w*)\3"#)
