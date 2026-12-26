@@ -40,6 +40,8 @@ def fixtures_root():
 
 
 class MCP:
+    EXIT_TIMEOUT = 15  # seconds to exit after stdin closes; normally well under one
+
     def __init__(self, binary, cwd=None, environment=None):
         sandbox = shutil.which("sandbox-exec")
         if sandbox is None:
@@ -87,17 +89,31 @@ class MCP:
         return result["content"][0]["text"], elapsed
 
     def close(self):
-        self.process.stdin.close()
+        """End the session. A server that hangs or dies at stdin EOF is a failure,
+        unless the caller is already failing: that error is the one to show."""
+        failing = sys.exc_info()[0] is not None
         try:
-            self.process.wait(timeout=5)
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass  # already gone; the exit status below says how
+        hung = False
+        try:
+            self.process.wait(timeout=self.EXIT_TIMEOUT)
         except subprocess.TimeoutExpired:
+            hung = True
             self.process.kill()
             self.process.wait()
         self.process.stdout.close()
         diagnostics = self.process.stderr.read()
-        assert "DUMMY_PRIVATE_VALUE" not in diagnostics, "Sensitive fixture appeared in MCP diagnostics"
         self.process.stderr.close()
         self.home.cleanup()
+        assert "DUMMY_PRIVATE_VALUE" not in diagnostics, "Sensitive fixture appeared in MCP diagnostics"
+        if failing:
+            return
+        if hung:
+            raise RuntimeError("MCP did not exit after stdin closed")
+        if self.process.returncode != 0:
+            raise RuntimeError(f"MCP exited with status {self.process.returncode} after stdin closed: {diagnostics}")
 
 
 def estimate(text):
@@ -178,6 +194,8 @@ def main():
             ]:
                 text, _ = server.call(name, root, **arguments)
                 report[name] = {"responded": bool(text)}
+                if name == "project_stats":
+                    report[name]["counts_match"] = "files: 10, symbols: 10," in text
 
             # Project memory: a saved decision is found by recall, travels with
             # reads of the file it names, and a secret is refused unsaved.
@@ -269,6 +287,8 @@ def main():
         assert report["session_dedup"]["other_context_body_present"]
         assert all(item["response_tokens"] <= item["budget"] for item in report["complete_response_budgets"])
         assert "symbols: 10" in report["forced_reindex"]["second"]
+        assert report["project_stats"]["counts_match"], "project_stats does not report the indexed project"
+        assert report["get_project_rules"]["responded"] and report["restore_session"]["responded"]
         memory = report["project_memory"]
         assert memory["recall_found"] and memory["linked_on_read"] and memory["secret_refused"] and memory["git_ignored"]
         assert memory["linked_note_tokens"] <= 80, memory
