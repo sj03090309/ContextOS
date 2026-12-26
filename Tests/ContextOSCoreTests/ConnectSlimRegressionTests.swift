@@ -282,7 +282,7 @@ final class ConnectSlimRegressionTests: XCTestCase {
         try disconnect(.codex)
         try write(config, user + approval)
         try restore(.codex)
-        XCTAssertEqual(try read(config), user + approval + connected.dropFirst(user.count))
+        XCTAssertEqual(try read(config), user + approval + String(connected.dropFirst(user.count)))
 
         try reset()
         try write(config, user)

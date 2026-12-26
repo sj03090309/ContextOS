@@ -29,7 +29,17 @@ final class AuditHooksMCPSecurityTests: XCTestCase {
     /// Lines shaped like a key body: 64 base64 characters each.
     private func keyBody(_ count: Int) -> [String] {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-        return (0..<count).map { row in String((0..<64).map { alphabet[($0 * 7 + row * 13 + 5) % 64] }) }
+        // Written out in steps: Swift 6.1 gives up type-checking it as one expression.
+        var lines: [String] = []
+        for row in 0..<count {
+            var line = ""
+            for column in 0..<64 {
+                let index: Int = (column * 7 + row * 13 + 5) % 64
+                line.append(alphabet[index])
+            }
+            lines.append(line)
+        }
+        return lines
     }
 
     // MARK: - Search hits, bodies and line numbers
