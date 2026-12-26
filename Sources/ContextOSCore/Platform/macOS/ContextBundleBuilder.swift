@@ -275,10 +275,10 @@ final class ContextBundleBuilder {
                 // notice. Optional files cannot displace a required helper.
                 let status = needed > selection.tokenBudget ? "예산 부족" : "탐색 미완료"
                 let title = "// 필수 코드 \(status)" + (needed > selection.tokenBudget ? " (약 \(needed) 토큰 필요): " : ": ")
-                var missing = proposed.issues
+                var missing: [String] = []
                 func notice(_ items: [String]) -> String { title + items.map(Self.shown).joined(separator: ", ") + "\n" }
                 // Room kept for it while the units that fit are chosen.
-                let reserved = notice(Array((missing + proposed.order).prefix(3)))
+                let reserved = notice(Array((proposed.order + proposed.issues).prefix(3)))
                 if let source = documents[root.path], let request = proposed.requests[root.path],
                    let original = proposed.entries[root.path], estimator.estimate(text: original.section + reserved) > selection.tokenBudget {
                     let minimal = slice(source, request: request, compact: true, includeLocalHelpers: false)
@@ -293,8 +293,10 @@ final class ContextBundleBuilder {
                     guard let entry = proposed.entries[path], estimator.estimate(text: plan.text + entry.section + reserved) <= selection.tokenBudget else { continue }
                     plan.order.append(path); plan.entries[path] = entry; plan.requests[path] = proposed.requests[path]
                 }
-                // What is missing, not what was just delivered above.
+                // What is missing, not what was just delivered above: files
+                // first, then the names that could not be settled.
                 missing += proposed.order.filter { plan.entries[$0] == nil }
+                for issue in proposed.issues where !missing.contains(issue) { missing.append(issue) }
                 completeness = Double(plan.order.count) / Double(max(1, plan.order.count + missing.count))
                 failureNotice = [3, 1].map { notice(Array(missing.prefix($0))) }
                 break

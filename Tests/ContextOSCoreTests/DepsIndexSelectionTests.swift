@@ -83,11 +83,11 @@ struct DepsIndexSelectionTests {
         #expect(notice.contains(".ghost") && !notice.contains("토큰 필요"))
         #expect(!result.selection.omissions.isEmpty && result.selection.contextScore < 100)
         let small = try deliver("place_order", [
-            "shop/__init__.py": "", "shop/order.py": "from .pay import charge\n\ndef place_order():\n    return charge()\n",
+            "shop/__init__.py": "", "shop/order.py": "from .ghost import haunt\nfrom .pay import charge\n\ndef place_order():\n    return charge()\n",
             "shop/pay.py": "def charge():\n    return '" + String(repeating: "LARGE", count: 600) + "'\n"
         ], budget: 200)
         let shortage = try #require(small.bundle.split(separator: "\n").first { $0.contains("예산 부족") })
-        #expect(shortage.contains("shop/pay.py") && !shortage.contains("shop/order.py"))
+        #expect(shortage.contains("토큰 필요): shop/pay.py") && !shortage.contains("shop/order.py"))
         #expect(small.selection.contextScore < 100)
     }
 
