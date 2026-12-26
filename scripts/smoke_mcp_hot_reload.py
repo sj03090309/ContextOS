@@ -324,7 +324,8 @@ class MCPHotReloadTests(unittest.TestCase):
         self.assertFalse(any(item.get('method') == 'fixture/resumed' for item in client.messages))
 
     def test_unexecutable_and_incompatible_candidates_keep_current_generation(self):
-        for name, mode in [('B', 0o644), ('incompatible', 0o755)]:
+        # 0o775 and 0o757: others could rewrite the file after it was checked.
+        for name, mode in [('B', 0o644), ('B', 0o775), ('B', 0o757), ('incompatible', 0o755)]:
             with self.subTest(candidate=name, mode=oct(mode)):
                 self.replace(self.binaries['A'])
                 client = self.start()
@@ -334,6 +335,28 @@ class MCPHotReloadTests(unittest.TestCase):
                 self.assertEqual((response['generation'], response['pid']), ('A', client.process.pid))
                 client.send('ping', 2)
                 self.assertEqual(client.response(2)['generation'], 'A')
+                client.close()
+                self.clients.remove(client)
+
+    def test_only_a_matching_contract_replaces_the_running_generation(self):
+        contract = json.loads(subprocess.run([str(self.binaries['A']), '--contract'], check=True,
+                                             capture_output=True, text=True).stdout)
+        schema = {'type': 'object', 'required': ['different']}
+        cases = [('same', {}, 'script'), ('schema version', {'schema_version': 2}, 'A'),
+                 ('protocol', {'mcp_protocol_version': '2099-01-01'}, 'A'), ('no tools', {'mcp_tools': []}, 'A'),
+                 ('input schema', {'mcp_tools': [dict(contract['mcp_tools'][0], inputSchema=schema)]}, 'A')]
+        for name, change, expected in cases:
+            with self.subTest(contract=name):
+                self.replace(self.binaries['A'])
+                client = self.start()
+                # A script answers the probe, and the next request only if it was loaded.
+                candidate = self.case / 'scripted'
+                candidate.write_text('#!/bin/sh\nif [ "$1" = --contract ]; then\nprintf %s '
+                                     + shlex.quote(json.dumps(dict(contract, **change))) + '\nexit 0\nfi\n'
+                                     'read -r line\necho \'{"id":1,"result":{"generation":"script"}}\'\n')
+                self.replace(candidate)
+                client.send('ping', 1)
+                self.assertEqual(client.response(1)['generation'], expected)
                 client.close()
                 self.clients.remove(client)
 
@@ -482,6 +505,36 @@ class MCPHotReloadTests(unittest.TestCase):
         self.assertIn(new_inode, self.mapped_text_inodes(client))
         client.send('tools/list', 14)
         self.assertEqual(client.response(14)['tools'], before)
+
+    def test_real_untrusted_replacements_are_refused(self):
+        client = self.real_client()
+        self.real_initialize(client, 10)
+        running = self.executable.stat().st_ino
+        resigned = self.case / 'resigned'
+        shutil.copy(BINARY, resigned)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', 'com.example.other', str(resigned)],
+                       check=True, capture_output=True)
+        # It runs and has the same contract, so only its signature is a reason to refuse it.
+        contracts = [subprocess.run([str(path), '--contract'], check=True, capture_output=True).stdout
+                     for path in (BINARY, resigned)]
+        self.assertEqual(contracts[0], contracts[1])
+        tampered = self.case / 'tampered'
+        tampered.write_bytes(BINARY.read_bytes() + b'appended')
+        for identity, (name, source, mode) in enumerate([('other signer', resigned, 0o755), ('tampered', tampered, 0o755),
+                                                         ('group-writable', BINARY, 0o775)], start=20):
+            with self.subTest(candidate=name):
+                self.replace(source, mode)
+                client.send('ping', identity)
+                self.assertEqual(client.response(identity), {})
+                mapped = self.mapped_text_inodes(client)
+                self.assertNotIn(self.executable.stat().st_ino, mapped)
+        self.assertFalse(any(item.get('method') == 'notifications/tools/list_changed' for item in client.messages))
+        # The refusals did not come from a session that never reloads.
+        self.replace(BINARY)
+        client.send('ping', 30)
+        self.assertEqual(client.response(30), {})
+        self.assertNotEqual(self.executable.stat().st_ino, running)
+        self.assertIn(self.executable.stat().st_ino, self.mapped_text_inodes(client))
 
     def test_real_invalid_or_premature_handshake_does_not_notify(self):
         client = self.real_client()
