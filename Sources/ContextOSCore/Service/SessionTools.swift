@@ -116,34 +116,11 @@ public extension ContextService {
         guard (try? ProjectFileAccess(root: projectRoot)) != nil else { return "Project is unavailable or protected." }
         var out = ["Session snapshot: \(projectRoot.path)"]
 
-        if git.isRepository(projectRoot) {
-            if let branch = git.currentBranch(projectRoot) {
-                out.append("Branch: \(branch)")
-            }
-
-            let changed = git.changedFiles(projectRoot).filter { !SensitiveFilePolicy.isSensitivePath($0) }.sorted()
-            if changed.isEmpty {
-                out.append("Working tree: clean")
-            } else {
-                out.append("Uncommitted changes (\(changed.count)) — likely what's being worked on:")
-                for path in changed.prefix(15) { out.append("  M \(path)") }
-                if changed.count > 15 { out.append("  … and \(changed.count - 15) more") }
-            }
-
-            let commits = git.recentCommits(projectRoot, limit: 5)
-            if !commits.isEmpty {
-                out.append("Recent commits:")
-                for c in commits { out.append("  \(c.shortHash) \(SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(c.subject)))  (\(c.relativeDate))") }
-            }
-        } else {
-            out.append("Not a git repository.")
-        }
+        out += gitLines(projectRoot)
 
         // Recent ContextOS activity in this project (what was asked for lately).
         if let store = try? UsageStore(path: UsageStore.defaultURL().path) {
-            let mine = store.recentEvents(limit: 50)
-                .filter { $0.project == projectRoot.path }
-                .prefix(5)
+            let mine = store.recentEvents(project: projectRoot.path, limit: 5)
             if !mine.isEmpty {
                 out.append("Recent ContextOS queries here:")
                 for e in mine {
@@ -160,5 +137,39 @@ public extension ContextService {
         }
 
         return out.joined(separator: "\n")
+    }
+
+    /// Branch, uncommitted changes and recent commits. A repository git was
+    /// not run in, or that git failed on, is said to be unknown: "not a
+    /// repository" and "clean" are claims the agent acts on.
+    private func gitLines(_ root: URL) -> [String] {
+        guard GitAnalyzer.hasGitEntry(atOrAbovePath: ProjectRootPolicy.resolved(root)) else { return ["Not a git repository."] }
+        guard GitRunner.repositoryConfigurationIsSafe(root) else {
+            return ["Git: 상태를 확인하지 않았습니다. 이 저장소의 git 설정이 프로그램을 실행하게 되어 있거나 다른 곳의 저장소를 가리킵니다(변경이 없다는 뜻이 아님)."]
+        }
+        guard git.isRepository(root) else { return ["Git: 상태를 확인하지 못했습니다(git 실행 실패, 시간 초과 또는 손상된 저장소)."] }
+        var out: [String] = []
+        if let branch = git.currentBranch(root) { out.append("Branch: \(branch)") }
+
+        let all = git.changedFiles(root)
+        let changed = all.filter { !SensitiveFilePolicy.isSensitivePath($0) }.sorted()
+        let hidden = all.count - changed.count
+        if all.isEmpty {
+            // Empty is also the answer of a `status` that failed.
+            let isKnown = GitRunner.run(["status", "--porcelain=v1", "-z"], in: root) != nil
+            out.append(isKnown ? "Working tree: clean" : "Working tree: 확인하지 못함(git status 실패 또는 시간 초과)")
+        } else if !changed.isEmpty {
+            out.append("Uncommitted changes (\(changed.count)) — likely what's being worked on:")
+            for path in changed.prefix(15) { out.append("  M \(path)") }
+            if changed.count > 15 { out.append("  … and \(changed.count - 15) more") }
+        }
+        if hidden > 0 { out.append("민감 파일 변경 \(hidden)개는 이름을 숨겼습니다.") }
+
+        let commits = git.recentCommits(root, limit: 5)
+        if !commits.isEmpty {
+            out.append("Recent commits:")
+            for c in commits { out.append("  \(c.shortHash) \(SensitiveFilePolicy.redactingReferences(in: SecretMasker.masked(c.subject)))  (\(c.relativeDate))") }
+        }
+        return out
     }
 }

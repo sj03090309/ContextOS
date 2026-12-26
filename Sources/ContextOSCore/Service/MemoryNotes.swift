@@ -32,7 +32,8 @@ public struct MemoryNote: Equatable, Sendable {
     public var text: String
     /// Project-relative paths the note is about.
     public var files: [String]
-    /// The note this one replaced, kept as a pointer only.
+    /// The notes this one replaced, latest first and separated by commas
+    /// (`replacedIDs`), kept as pointers only.
     public var replaced: String?
     /// The lines the note occupies in the text it was parsed from (heading up to
     /// the next heading), so replacing it leaves every other line, hand edits
@@ -411,19 +412,58 @@ public enum MemoryNotes {
     /// is changed: this is only what is read.
     public static func merged(_ shared: [MemoryNote], own: [MemoryNote]) -> [MemoryNote] {
         guard !own.isEmpty else { return shared }
-        let ids = Set(shared.map(\.id)), replaced = Set(shared.compactMap(\.replaced))
+        let ids = Set(shared.map(\.id)), replaced = Set(shared.flatMap(replacedIDs))
         var keys = Set(shared.map { duplicateKey($0.text) })
         return shared + own.filter { note in
             !ids.contains(note.id) && !replaced.contains(note.id) && keys.insert(duplicateKey(note.text)).inserted
         }
     }
 
+    /// Ids carried along when a note that replaced others is replaced itself.
+    static let maximumReplaced = 100
+
+    /// The ids in a note's `대체함` line.
+    static func replacedIDs(_ note: MemoryNote) -> [String] {
+        (note.replaced ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The `대체함` line of a note that replaces `old`: `old` and what it had
+    /// replaced. `old` leaves the shared file, and with only its own id kept
+    /// a worktree's earlier note that `old` had replaced was shown again.
+    static func replacing(_ old: MemoryNote) -> String {
+        var seen = Set<String>()
+        return ([old.id] + replacedIDs(old)).filter { seen.insert($0).inserted }.prefix(maximumReplaced).joined(separator: ", ")
+    }
+
     // MARK: - Matching
 
     /// The same fact told twice, whatever its spacing, case or punctuation.
+    /// Marks that change what is said are kept: `C` and `C++`, `>= 10` and
+    /// `<= 10`, `-1` and `1`, `1.2` and `12` are not the same fact.
     public static func duplicateKey(_ text: String) -> String {
-        String(text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars
-            .filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+        let all = Array(text.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars)
+        func isASCIIWord(_ i: Int) -> Bool {
+            all.indices.contains(i) && all[i].isASCII && CharacterSet.alphanumerics.contains(all[i])
+        }
+        func isWord(_ i: Int) -> Bool { all.indices.contains(i) && CharacterSet.alphanumerics.contains(all[i]) }
+        func matters(_ i: Int) -> Bool {
+            switch all[i] {
+            case "#", "+", "<", ">", "=", "%", "&", "|", "~", "^": return true
+            case ".": return isASCIIWord(i + 1)
+            case "/", "*", "_": return isASCIIWord(i - 1) && isASCIIWord(i + 1)
+            case "-": return !isWord(i - 1) && isWord(i + 1)
+            case "!": return !isWord(i - 1) && (isWord(i + 1) || (i + 1 < all.count && all[i + 1] == "="))
+            default: return isWord(i)
+            }
+        }
+        var key = String.UnicodeScalarView(), last: Int?
+        for i in all.indices where matters(i) {
+            // Numbers apart stay apart: "포트 80 81" is not "포트 8081".
+            if let last, last < i - 1, all[last].properties.numericType != nil, all[i].properties.numericType != nil { key.append(" ") }
+            key.append(all[i])
+            last = i
+        }
+        return String(key)
     }
 
     /// Notes that look like an earlier version of `text`, for the writer to
@@ -443,11 +483,15 @@ public enum MemoryNotes {
         .sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
     }
 
+    static let maximumQueryTerms = 200
+
     /// Notes for a request, best first. A note scores for each request term
     /// it contains (rarer terms count more) and gains when the request names
     /// one of its files. Notes that match nothing are left out.
     public static func rank(_ notes: [MemoryNote], query: String, files extra: [String] = []) -> [MemoryMatch] {
-        let queryTerms = terms(query)
+        // Every term is compared with every note's, so a pasted log is ranked
+        // on its first words only.
+        let queryTerms = Array(terms(query).prefix(maximumQueryTerms))
         let named = Set((TextTokens.fileReferences(in: query) + extra).compactMap(normalizedPath))
         guard !notes.isEmpty, !queryTerms.isEmpty || !named.isEmpty else { return [] }
         let noteTerms = notes.map { terms($0.text + " " + $0.files.joined(separator: " ")) }

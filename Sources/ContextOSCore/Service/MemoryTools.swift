@@ -199,7 +199,8 @@ public enum ProjectMemory {
                     return (nil, Reply(text: "기억이 \(MemoryNotes.maximumNotes)개라 더 저장하지 않았습니다. 겹치는 기억을 replaces로 합치거나 \(MemoryNotes.relativePath)를 정리하세요.", isError: true))
                 }
                 let note = MemoryNote(id: MemoryNotes.newID(text: text, day: day, taken: Set(earlier.map(\.id))),
-                                      kind: kind, day: day, text: text, files: files, replaced: old?.id)
+                                      kind: kind, day: day, text: text, files: files,
+                                      replaced: old.map(MemoryNotes.replacing))
                 // Lines are removed only from the file the old note came from.
                 let removing = old.flatMap { old in notes.first { $0.id == old.id } }
                 let updated = MemoryNotes.appending(note, to: current, removing: removing)

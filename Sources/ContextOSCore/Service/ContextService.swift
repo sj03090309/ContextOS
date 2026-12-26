@@ -550,7 +550,9 @@ public struct ContextService: Sendable {
               let symbolsByPath = try? store.symbols(forPaths: shown.map(\.path))
         else { return body }
 
-        var out = "// 시그니처 목차 (본문 예산 초과)\n"
+        // A file can also be left out as an alternative to one that was sent;
+        // the budget is named only when a body would not have fitted.
+        var out = shown.contains { $0.estimatedTokens > remaining } ? "// 시그니처 목차 (본문 예산 초과)\n" : "// 시그니처 목차 (본문 생략)\n"
         var hasFile = false
         for file in shown {
             let heading = "// \(file.path)\n"
@@ -570,13 +572,16 @@ public struct ContextService: Sendable {
         return estimator.estimate(text: combined) <= tokenBudget ? combined : body
     }
 
-    /// Record the **delivery** saving: the full-file size of what ContextOS
+    /// The **delivery** saving to record: the full-file size of what ContextOS
     /// actually delivered this call vs the complete response, outlines included. This
     /// is the honest measure — "you were going to read these files (fullTokens);
     /// ContextOS gave you deliveredTokens instead" — recorded once, at the
     /// read_optimized delivery point (not on planning calls or the hint hook, so
     /// nothing is double-counted or inflated by a whole-project baseline).
-    public func recordDelivery(
+    ///
+    /// Returned, not written: the server stores it after its reply, because the
+    /// shared database can be locked for seconds.
+    public static func deliveryEvent(
         query: String,
         projectRoot: URL,
         fullTokens: Int,
@@ -584,9 +589,9 @@ public struct ContextService: Sendable {
         contextScore: Int,
         fileCount: Int,
         omitted: Int = 0
-    ) {
-        guard fullTokens > deliveredTokens else { return }   // nothing saved (e.g. all deduped)
-        UsageStore.record(UsageEvent(
+    ) -> UsageEvent? {
+        guard fullTokens > deliveredTokens else { return nil }   // nothing saved (e.g. all deduped)
+        return UsageEvent(
             project: projectRoot.path,
             query: query,
             selectedTokens: deliveredTokens,
@@ -594,7 +599,7 @@ public struct ContextService: Sendable {
             contextScore: contextScore,
             fileCount: fileCount,
             omitted: omitted
-        ))
+        )
     }
 
     /// Summary stats for an already-indexed project.

@@ -15,7 +15,7 @@ struct MCPContextRequest {
         self.model = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.source = source
         profile = .resolve(model: self.model)
-        estimator = TokenEstimator(profile: profile, scale: scale ?? profile.measuredToolTextScale)
+        estimator = TokenEstimator(profile: profile, scale: scale.map { min($0, Self.maximumScale) } ?? profile.measuredToolTextScale)
         let limit = max(0, limit ?? 8000)
         if let remaining {
             budget = min(limit, max(0, remaining - (reserved ?? 0)))
@@ -73,7 +73,8 @@ struct MCPContextRequest {
             if !append(omission) { break }
         }
         if !selection.excluded.isEmpty {
-            append("Additional ranked files outside this delivery budget: " +
+            let overBudget = selection.excluded.contains { $0.estimatedTokens > budget - selection.estimatedTokens }
+            append((overBudget ? "Additional ranked files outside this delivery budget: " : "Additional ranked files not included: ") +
                 selection.excluded.prefix(8).map(\.path).joined(separator: ", "))
         }
         append("Context Score: \(selection.contextScore)/100  |  Budget: ~\(budget)  |  Estimated delivery: ~\(selection.estimatedTokens)")
@@ -89,5 +90,8 @@ struct MCPContextRequest {
     }
 
     static let receiptMinimumBudget = 1000
+    /// No tokenizer counts text a thousand times over; past it the counts
+    /// written to the usage record no longer mean anything.
+    static let maximumScale = 1_000.0
 }
 #endif
