@@ -19,7 +19,7 @@ from benchmark_context import MCP
 
 HEADER = re.compile(r"^// ===== FILE: (.+?)(  \((?:\d+줄 중 \d+줄, 관련 심볼만|부분 코드; 필수 본문 미포함)\))? =====$")
 NOTICE = re.compile(r"^// 필수 코드 (?:예산 부족|탐색 미완료|누락)(?:[: (]|$)")
-OUTLINE = "// 시그니처 목차 (본문 예산 초과)"
+OUTLINE = "// 시그니처 목차 ("  # followed by why the bodies are missing
 OPTIONS = ("model", "remaining_context_tokens", "reserved_tokens", "token_scale")
 META_KEY = "sj03090309.github.io/contextos"
 
@@ -152,7 +152,7 @@ def parse_sections(text, root):
             owner = path
             sections[path] = []
             incomplete |= note == "  (부분 코드; 필수 본문 미포함)"
-        elif line == OUTLINE or NOTICE.match(line):
+        elif line.startswith(OUTLINE) or NOTICE.match(line):
             # Status text and signature outlines are not delivered declarations.
             if owner and line in source_path(root, owner).read_text(encoding="utf-8").splitlines():
                 sections[owner].append(line)

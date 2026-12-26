@@ -146,21 +146,23 @@ public extension ContextService {
     /// not run in, or that git failed on, is said to be unknown: "not a
     /// repository" and "clean" are claims the agent acts on.
     private func gitLines(_ root: URL) -> [String] {
-        guard GitAnalyzer.hasGitEntry(atOrAbovePath: ProjectRootPolicy.resolved(root)) else { return ["Not a git repository."] }
-        guard GitRunner.repositoryConfigurationIsSafe(root) else {
+        switch git.access(root) {
+        case .repository: break
+        case .notRepository: return ["Not a git repository."]
+        case .refused:
             return ["Git: 상태를 확인하지 않았습니다. 이 저장소의 git 설정이 프로그램을 실행하게 되어 있거나 다른 곳의 저장소를 가리킵니다(변경이 없다는 뜻이 아님)."]
+        case .unavailable:
+            return ["Git: 상태를 확인하지 못했습니다(git 실행 실패, 시간 초과 또는 손상된 저장소)."]
         }
-        guard git.isRepository(root) else { return ["Git: 상태를 확인하지 못했습니다(git 실행 실패, 시간 초과 또는 손상된 저장소)."] }
         var out: [String] = []
         if let branch = git.currentBranch(root) { out.append("Branch: \(branch)") }
 
-        let all = git.changedFiles(root)
+        let known = git.changedFilesIfKnown(root)
+        let all = known ?? []
         let changed = all.filter { !SensitiveFilePolicy.isSensitivePath($0) }.sorted()
         let hidden = all.count - changed.count
         if all.isEmpty {
-            // Empty is also the answer of a `status` that failed.
-            let isKnown = GitRunner.run(["status", "--porcelain=v1", "-z"], in: root) != nil
-            out.append(isKnown ? "Working tree: clean" : "Working tree: 확인하지 못함(git status 실패 또는 시간 초과)")
+            out.append(known != nil ? "Working tree: clean" : "Working tree: 확인하지 못함(git status 실패 또는 시간 초과)")
         } else if !changed.isEmpty {
             out.append("Uncommitted changes (\(changed.count)) — likely what's being worked on:")
             for path in changed.prefix(15) { out.append("  M \(path)") }
