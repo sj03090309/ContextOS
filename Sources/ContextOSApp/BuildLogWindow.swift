@@ -17,10 +17,28 @@ final class BuildLogModel: ObservableObject {
     @Published var month = Date()
     @Published var selectedDay: String?
     @Published var loading = false
+    /// The selected day when it is older than every period offered: read by
+    /// itself, so the figures of the chosen period stay what they say.
+    @Published private(set) var olderDay: BuildDay?
+
+    struct Loaded: Sendable {
+        var log = BuildLog()
+        var tokensByDay: [String: Int] = [:]
+        var olderDay: BuildDay?
+    }
+    typealias Loader = @Sendable (_ since: Double, _ olderDay: String?, _ force: Bool) async -> Loaded
+    private let load: Loader
+    /// Requests overlap when a day and its period are picked together. Only the
+    /// newest one may fill the window, whichever finishes last.
+    private var generation = 0
+    private var holdsReload = false
+
+    init(load: @escaping Loader = { await BuildLogModel.read(since: $0, olderDay: $1, force: $2) }) { self.load = load }
 
     /// Days to render — the whole period, or just the day picked on the calendar.
     var visibleDays: [BuildDay] {
         guard let selectedDay else { return log.days }
+        if olderDay?.day == selectedDay { return olderDay.map { [$0] } ?? [] }
         return log.days.filter { $0.day == selectedDay }
     }
 
@@ -39,20 +57,35 @@ final class BuildLogModel: ObservableObject {
         guard BuildLogReader.dayStart(day) < period.since() else { return }  // already covered
         if let wider = BuildPeriod.covering(day: day) {
             period = wider                              // didSet reloads
+        } else {
+            reload()                                    // older than every period: read that day too
         }
-        // Older than every period offered: the day stays selected and the
-        // timeline says so, rather than silently showing nothing.
     }
 
     func reload(force: Bool = false) {
+        guard !holdsReload else { return }
+        generation += 1
+        let request = generation
         loading = true
         let since = period.since()
+        let older = selectedDay.flatMap { BuildPeriod.covering(day: $0) == nil ? $0 : nil }
         Task {
-            let result = await Self.load(since: since, force: force)
+            let result = await load(since, older, force)
+            guard request == self.generation else { return }
             self.log = result.log
             self.tokensByDay = result.tokensByDay
+            self.olderDay = result.olderDay
             self.loading = false
         }
+    }
+
+    /// The window was asked for: turn to `day` if one was named, and read again,
+    /// since commits may have been made while it stayed open. One read for both.
+    func show(day: String?) {
+        holdsReload = true
+        if let day { focus(day: day) }
+        holdsReload = false
+        reload()
     }
 
     /// Show one day: select it — never toggle it off — and turn the calendar
@@ -69,14 +102,20 @@ final class BuildLogModel: ObservableObject {
         selectedDay = nil
     }
 
-    private nonisolated static func load(since: Double, force: Bool) async
-        -> (log: BuildLog, tokensByDay: [String: Int]) {
+    nonisolated static func read(since: Double, olderDay: String?, force: Bool) async -> Loaded {
         if force {
             AgentSessionReader.invalidate()
             BuildLogReader.invalidate()
         }
         let usage = (try? AgentSessionReader.historySnapshot(force: force)) ?? AgentUsageSnapshot()
-        return (BuildLogReader.log(since: since, snapshot: usage), usage.byDay)
+        var loaded = Loaded(log: BuildLogReader.log(since: since, snapshot: usage), tokensByDay: usage.byDay)
+        if let olderDay {
+            let start = BuildLogReader.dayStart(olderDay)
+            if start > 0 {
+                loaded.olderDay = BuildLogReader.log(since: start, snapshot: usage).days.first { $0.day == olderDay }
+            }
+        }
+        return loaded
     }
 }
 
@@ -99,6 +138,9 @@ enum ProjectWindowMemory {
     /// Asked for from elsewhere (the dashboard) and not yet shown.
     static var pendingDay: String?
     static var pendingDebtProject: String?
+    static var pendingTab: ProjectTab?
+    /// The window was asked for again and has to read what changed since.
+    static var needsReload = false
     /// Follows the dashboard it was opened from: names, commit messages and
     /// paths stay hidden until the user shows them. Reset to hidden on close,
     /// the same rule the dashboard keeps.
@@ -137,7 +179,7 @@ struct BuildLogView: View {
         .frame(minWidth: 760, minHeight: 560)
         .tint(Brand.accent)
         .onAppear {
-            model.reload()
+            ProjectWindowMemory.needsReload = true
             applyPending()
         }
         .onChange(of: tab) { _, now in ProjectWindowMemory.tab = now }
@@ -196,16 +238,19 @@ struct BuildLogView: View {
     /// A day or a project the dashboard asked this window to show.
     private func applyPending() {
         hidePrivate = ProjectWindowMemory.hidePrivateDetails
-        if let day = ProjectWindowMemory.pendingDay {
-            ProjectWindowMemory.pendingDay = nil
-            tab = .buildLog
-            model.focus(day: day)
-        }
-        if let project = ProjectWindowMemory.pendingDebtProject {
-            ProjectWindowMemory.pendingDebtProject = nil
-            tab = .debt
-            debtModel.selected = project
-        }
+        if let wanted = ProjectWindowMemory.pendingTab { tab = wanted }
+        ProjectWindowMemory.pendingTab = nil
+        let day = ProjectWindowMemory.pendingDay
+        ProjectWindowMemory.pendingDay = nil
+        if day != nil { tab = .buildLog }
+        let project = ProjectWindowMemory.pendingDebtProject
+        ProjectWindowMemory.pendingDebtProject = nil
+        if project != nil { tab = .debt }
+        // Closing the window sends the same notification, to hide details.
+        guard ProjectWindowMemory.needsReload else { return }
+        ProjectWindowMemory.needsReload = false
+        model.show(day: day)
+        if tab == .debt { debtModel.show(project: project) }
     }
 
     private func refresh() {
@@ -459,13 +504,16 @@ enum BuildLogWindow {
     private static var release: Timer?
     private static let releaseDelay: TimeInterval = 120
 
-    /// Open the window — on one calendar day, or on one project's code debt.
+    /// Open the window — on one calendar day, on one project's code debt, or on
+    /// a named tab; otherwise on the tab it was left on.
     /// `hidePrivateDetails` carries over the dashboard's hidden state, so the
     /// window can be opened while details are hidden without revealing them.
-    static func show(day: String? = nil, debtProject: String? = nil, hidePrivateDetails: Bool) {
+    static func show(day: String? = nil, debtProject: String? = nil, tab: ProjectTab? = nil, hidePrivateDetails: Bool) {
         release?.invalidate()
         release = nil
         ProjectWindowMemory.hidePrivateDetails = hidePrivateDetails
+        ProjectWindowMemory.needsReload = true
+        if let tab { ProjectWindowMemory.pendingTab = tab; ProjectWindowMemory.tab = tab }
         if let day { ProjectWindowMemory.pendingDay = day }
         if let debtProject {
             ProjectWindowMemory.pendingDebtProject = debtProject

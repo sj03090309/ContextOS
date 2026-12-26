@@ -487,7 +487,7 @@ private struct IndexRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("빌드 로그") {
-                BuildLogWindow.show(debtProject: status.root, hidePrivateDetails: hidePrivateDetails)
+                BuildLogWindow.show(tab: .buildLog, hidePrivateDetails: hidePrivateDetails)
             }
             .buttonStyle(PanelPressStyle())
             .font(.system(size: 11.5, weight: .medium))
