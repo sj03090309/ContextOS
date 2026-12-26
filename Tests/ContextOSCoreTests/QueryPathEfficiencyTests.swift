@@ -49,13 +49,13 @@ struct QueryPathEfficiencyTests {
         return paths + [""]
     }
 
-    @Test("byte-comparison shortcuts decide exactly as the rule's regex does")
-    func gitignoreShortcutsMatchTheRegex() {
+    @Test("byte-comparison shortcuts decide exactly as the rule's glob does")
+    func gitignoreShortcutsMatchTheGlob() {
         let paths: [String] = Self.paths
         let patterns: [String] = Self.patterns
         var compared = 0
         var matchers: [GitignoreMatcher] = patterns.map { GitignoreMatcher(patterns: [$0]) }
-        // Last-match-wins across mixed shortcut and regex rules.
+        // Last-match-wins across mixed shortcut and glob rules.
         matchers.append(GitignoreMatcher(patterns: patterns))
         matchers.append(GitignoreMatcher(patterns: Array(patterns.reversed())))
         for matcher in matchers {
@@ -64,7 +64,7 @@ struct QueryPathEfficiencyTests {
                     let fast = matcher.decision(path, isDirectory: isDirectory, shortcuts: true)
                     let reference = matcher.decision(path, isDirectory: isDirectory, shortcuts: false)
                     if fast != reference {
-                        Issue.record("\(path.debugDescription) dir=\(isDirectory): shortcut \(String(describing: fast)), regex \(String(describing: reference))")
+                        Issue.record("\(path.debugDescription) dir=\(isDirectory): shortcut \(String(describing: fast)), glob \(String(describing: reference))")
                     }
                     compared += 1
                 }
