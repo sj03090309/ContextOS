@@ -57,14 +57,15 @@ final class ContextBundleBuilder {
         self.service = service; self.selection = selection; self.memory = memory
         access = try ProjectFileAccess(root: projectRoot)
         store = try index?.store ?? Indexer.openStore(forProjectRoot: projectRoot)
-        let files = Dictionary(uniqueKeysWithValues: try (index?.files ?? store.allFiles()).map { ($0.relativePath, $0) })
+        // An index file can come with a repository, so its paths may repeat.
+        let files = Dictionary(try (index?.files ?? store.allFiles()).map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
         resolver = SourceDependencyResolver(files: files, store: store, access: access, moduleScopes: index?.moduleScopes,
             wantsTests: !Set(selection.terms).isDisjoint(with: ["test", "tests", "testing", "spec", "specs", "테스트"]))
         let rawQuery = TextTokens.withoutFileReferences(selection.query)
         queryNames = Set(rawQuery.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
             .union(ContextOptimizer.codeIdentifiers(in: rawQuery).all)
         let candidates = selection.included + selection.excluded
-        ranked = Dictionary(uniqueKeysWithValues: candidates.map { ($0.path, $0) })
+        ranked = Dictionary(candidates.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let explicit = candidates.filter { $0.reasons.contains { $0.hasPrefix("requested file ") } }
         let named = candidates.filter { $0.reasons.contains { $0.hasPrefix("named implementation ") } }
         // A concrete scope is authoritative. The resolver adds its dependencies;
@@ -107,7 +108,7 @@ final class ContextBundleBuilder {
                 names.insert(string.substring(with: match.range(at: 1)).lowercased())
             }
         }
-        if !service.useSlicing || selection.terms.isEmpty || request.names.contains("*") {
+        if !service.useSlicing || (selection.terms.isEmpty && names.isEmpty) || request.names.contains("*") {
             var result = CodeSlicer.SliceResult(content: document.source, sliced: false,
                                                keptLines: document.lexicon.lines.count, totalLines: document.lexicon.lines.count)
             if !selection.query.isEmpty { result.dependencyCode = document.lexicon.codeLines.joined(separator: "\n") }
@@ -118,8 +119,18 @@ final class ContextBundleBuilder {
                                     requireAllNames: !request.names.isEmpty)
     }
 
+    /// A path as one line of a heading: a file name may hold a line break.
+    private static func shown(_ path: String) -> String {
+        guard path.unicodeScalars.contains(where: isBreaking) else { return path }
+        return path.unicodeScalars.map { isBreaking($0) ? String(format: "\\u{%X}", $0.value) : String($0) }.joined()
+    }
+
+    private static func isBreaking(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .control || scalar.value == 0x2028 || scalar.value == 0x2029
+    }
+
     private func section(path: String, body: String, note: String = "") -> String {
-        "// ===== FILE: \(path)\(note) =====\n" + body + (body.hasSuffix("\n") ? "\n" : "\n\n")
+        "// ===== FILE: \(Self.shown(path))\(note) =====\n" + body + (body.hasSuffix("\n") ? "\n" : "\n\n")
     }
 
     private func entry(path: String, document: CodeSlicer.PreparedSource, slice: CodeSlicer.SliceResult,
@@ -131,7 +142,7 @@ final class ContextBundleBuilder {
         if slice.sliced && !compact { note = "  (\(slice.totalLines)줄 중 \(slice.keptLines)줄, 관련 심볼만)" }
         if !slice.omittedLocalNames.isEmpty { note = "  (부분 코드; 필수 본문 미포함)" }
         let hash = memory.map { _ in SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined() }
-        let marker = "// FILE: \(path) (이미 전달됨; fresh=true로 재요청)\n\n"
+        let marker = "// FILE: \(Self.shown(path)) (이미 전달됨; fresh=true로 재요청)\n\n"
         let fullSection = section(path: path, body: body, note: note)
         let estimator = service.optimizer.estimator
         let fullCost = estimator.estimate(text: fullSection)
@@ -155,7 +166,7 @@ final class ContextBundleBuilder {
             // group. A second named file must not be treated as optional fill.
             for candidate in roots where candidate.path != root.path {
                 if candidate.reasons.contains(where: { $0.hasPrefix("requested file ") || $0.hasPrefix("named implementation ") }) {
-                    pending.append((candidate.path, Request(primary: true), root.path))
+                    pending.append((candidate.path, Request(primary: true), candidate.path)) // asked for, not required by root
                 }
             }
         }
@@ -178,7 +189,8 @@ final class ContextBundleBuilder {
             plan.entries[path] = entry(path: path, document: document, slice: sliced, compact: compact, caller: caller)
             do {
                 var unavailable = Set<String>()
-                let dependencies = try resolver.resolve(path: path, document: document, code: sliced.dependencyCode, requested: merged.names) { target in
+                let dependencies = try resolver.resolve(path: path, document: document, code: sliced.dependencyCode, requested: merged.names,
+                                                        sources: { self.document($0) }) { target in
                     if let cached = implementationNames[target] { return cached }
                     guard let source = self.document(target) else { unavailable.insert(target); return [] }
                     let names = service.slicer.implementationNames(source)
@@ -201,7 +213,9 @@ final class ContextBundleBuilder {
         var plan = Plan()
         var requiredFailure: [String] = []
         var requiredPaths = Set<String>()
-        var failureNotice = ""
+        var failureNotice: [String] = [] // the first that fits is sent
+        var completeness = 1.0
+        var alternatives = Set<String>()
         var optionalMisses = 0
         var coveredTerms = Set<String>()
         func directTerms(_ file: ScoredFile) -> Set<String> {
@@ -224,15 +238,15 @@ final class ContextBundleBuilder {
             if !plan.entries.isEmpty && !selection.query.isEmpty && !explicit && terms.isSubset(of: coveredTerms) {
                 // Keep close alternative implementations discoverable without
                 // delivering every body that repeats the same query words.
-                if !terms.isEmpty && root.score >= (candidates.first?.score ?? 0) * 0.8 { considered.insert(root.path) }
+                if !terms.isEmpty && root.score >= (candidates.first?.score ?? 0) * 0.8 { considered.insert(root.path); alternatives.insert(root.path) }
                 continue
             }
             considered.insert(root.path)
-            let framing = "// ===== FILE: \(root.path) =====\n\n"
+            let framing = "// ===== FILE: \(Self.shown(root.path)) =====\n\n"
             if estimator.estimate(text: plan.text + framing) > selection.tokenBudget {
                 if plan.entries.isEmpty {
                     requiredFailure = ["필수 코드 예산 부족: \(root.path)"]
-                    failureNotice = "// " + requiredFailure[0] + "\n"
+                    failureNotice = ["// 필수 코드 예산 부족: \(Self.shown(root.path))\n"]
                     break
                 }
                 continue
@@ -260,21 +274,31 @@ final class ContextBundleBuilder {
                 // Keep complete units that fit, with an explicit missing-code
                 // notice. Optional files cannot displace a required helper.
                 let status = needed > selection.tokenBudget ? "예산 부족" : "탐색 미완료"
-                let notice = "// 필수 코드 \(status) (약 \(needed) 토큰 필요): "
-                    + proposed.order.prefix(3).joined(separator: ", ") + "\n"
-                failureNotice = notice
+                let title = "// 필수 코드 \(status)" + (needed > selection.tokenBudget ? " (약 \(needed) 토큰 필요): " : ": ")
+                var missing: [String] = []
+                func notice(_ items: [String]) -> String { title + items.map(Self.shown).joined(separator: ", ") + "\n" }
+                // Room kept for it while the units that fit are chosen.
+                let reserved = notice(Array((proposed.order + proposed.issues).prefix(3)))
                 if let source = documents[root.path], let request = proposed.requests[root.path],
-                   let original = proposed.entries[root.path], estimator.estimate(text: original.section + notice) > selection.tokenBudget {
+                   let original = proposed.entries[root.path], estimator.estimate(text: original.section + reserved) > selection.tokenBudget {
                     let minimal = slice(source, request: request, compact: true, includeLocalHelpers: false)
                     proposed.entries[root.path] = entry(path: root.path, document: source, slice: minimal, compact: true, caller: root.path)
                     if !minimal.omittedLocalNames.isEmpty {
-                        requiredFailure.append("같은 파일의 미포함 구현: \(root.path)#" + minimal.omittedLocalNames.sorted().joined(separator: ","))
+                        let omitted = "\(root.path)#" + minimal.omittedLocalNames.sorted().joined(separator: ",")
+                        requiredFailure.append("같은 파일의 미포함 구현: " + omitted)
+                        missing.append(omitted)
                     }
                 }
                 for path in proposed.order {
-                    guard let entry = proposed.entries[path], estimator.estimate(text: plan.text + entry.section + notice) <= selection.tokenBudget else { continue }
+                    guard let entry = proposed.entries[path], estimator.estimate(text: plan.text + entry.section + reserved) <= selection.tokenBudget else { continue }
                     plan.order.append(path); plan.entries[path] = entry; plan.requests[path] = proposed.requests[path]
                 }
+                // What is missing, not what was just delivered above: files
+                // first, then the names that could not be settled.
+                missing += proposed.order.filter { plan.entries[$0] == nil }
+                for issue in proposed.issues where !missing.contains(issue) { missing.append(issue) }
+                completeness = Double(plan.order.count) / Double(max(1, plan.order.count + missing.count))
+                failureNotice = [3, 1].map { notice(Array(missing.prefix($0))) }
                 break
             } else {
                 optionalMisses += 1
@@ -293,6 +317,11 @@ final class ContextBundleBuilder {
         var result = selection
         result.included = plan.order.compactMap { plan.entries[$0]?.file }
         result.excluded = candidates.filter { considered.contains($0.path) && plan.entries[$0.path] == nil }
+            .map { file in
+                var file = file
+                if alternatives.contains(file.path) { file.reasons.append(ContextOptimizer.alternativeReason) }
+                return file
+            }
         for path in requiredPaths.sorted() where plan.entries[path] == nil && !result.excluded.contains(where: { $0.path == path }) {
             if let file = resolver.files[path] {
                 result.excluded.append(ScoredFile(path: path, language: file.language, score: 0, estimatedTokens: 0, reasons: ["required implementation did not fit"]))
@@ -301,8 +330,8 @@ final class ContextBundleBuilder {
         result.omissions = requiredFailure
         var bundle = plan.text
         if !requiredFailure.isEmpty {
-            if estimator.estimate(text: bundle + failureNotice) <= selection.tokenBudget { bundle += failureNotice }
-            else if estimator.estimate(text: bundle + "// 필수 코드 누락: 예산/탐색 한도\n") <= selection.tokenBudget { bundle += "// 필수 코드 누락: 예산/탐색 한도\n" }
+            let notices = failureNotice + ["// 필수 코드 누락: 예산/탐색 한도\n"]
+            if let notice = notices.first(where: { estimator.estimate(text: bundle + $0) <= selection.tokenBudget }) { bundle += notice }
         }
         bundle = service.appendingSignatureOutline(to: bundle, for: result.excluded, projectRoot: access.root,
             tokenBudget: selection.tokenBudget, store: store)
@@ -318,7 +347,7 @@ final class ContextBundleBuilder {
             }
         }
         result.estimatedTokens = estimator.estimate(text: bundle)
-        result.contextScore = ContextOptimizer.contextScore(included: result.included, excluded: result.excluded)
+        result.contextScore = ContextOptimizer.contextScore(included: result.included, excluded: result.excluded, completeness: completeness)
         // Missing required code is not a successful token saving.
         let baseline = estimator.estimate(text: fullText)
         return (result, bundle, skipped, baseline)

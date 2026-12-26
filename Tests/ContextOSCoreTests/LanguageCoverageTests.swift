@@ -360,7 +360,8 @@ struct ImportResolutionTests {
         #expect(resolver.resolve("utils/format", from: "src/app.ts", language: .typescript) == "src/utils/format.ts")
         // A matched alias that names no file is local and is never replaced by a same-stem file.
         #expect(resolver.resolve("format", from: "src/app.ts", language: .typescript) == nil)
-        #expect(ProjectModuleResolver(paths: paths).resolve("format", from: "src/app.ts", language: .typescript) == "src/utils/format.ts")
+        // Without an alias a bare name is a package: a file that only shares it is not guessed.
+        #expect(ProjectModuleResolver(paths: paths).resolve("format", from: "src/app.ts", language: .typescript) == nil)
         #expect(resolver.resolve("@/missing", from: "src/app.ts", language: .typescript) == nil)
         #expect(resolver.isLocal("@/missing", language: .typescript))
         #expect(!resolver.isLocal("react", language: .typescript))
@@ -406,8 +407,8 @@ struct ImportResolutionTests {
         #expect(resolver.resolve("example.com/app/internal/auth", from: "main.go", language: .go) == nil)
         #expect(resolver.resolve("fmt", from: "main.go", language: .go) == nil)
         #expect(resolver.isLocal("example.com/app/missing", language: .go))
-        // Without a go.mod the previous unique-stem rule is unchanged.
-        #expect(ProjectModuleResolver(paths: paths).resolve("fmt", from: "main.go", language: .go) == "fmt.go")
+        // Without a go.mod nothing says where a package is, so `fmt` stays the standard library's.
+        #expect(ProjectModuleResolver(paths: paths).resolve("fmt", from: "main.go", language: .go) == nil)
     }
 
     @Test("Java and Kotlin imports need a unique package-path suffix; wildcards resolve to nothing")

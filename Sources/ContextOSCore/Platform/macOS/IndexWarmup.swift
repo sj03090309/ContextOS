@@ -11,13 +11,19 @@ import Darwin
 /// the next prompt uses it. Only one build runs: the indexer's own
 /// cross-process lock (`.contextos/index.lock`) is checked first, and a second
 /// builder waits on it inside the indexer.
+///
+/// An index written by another version of the parser has to be read again as
+/// a whole, which takes as long as the first build, so it is handed to the
+/// same separate process.
 public enum IndexWarmup {
     public enum State: Equatable, Sendable {
-        /// An index exists and nothing is writing it.
+        /// A complete index of this version's parser exists. It may be being
+        /// refreshed.
         case ready
-        /// Another process holds the index lock and no index exists yet (first build).
+        /// Another process holds the index lock and no complete index exists yet.
         case building
-        /// No index yet.
+        /// No complete index, and nobody is building it: there is none, the
+        /// build was cut off, or another parser version wrote it.
         case missing
         /// The root or its `.contextos` cannot be used (too broad, a link, …).
         case unusable
@@ -30,12 +36,15 @@ public enum IndexWarmup {
         guard let access = try? ProjectFileAccess(root: projectRoot), let database = try? access.indexURL() else {
             return .unusable
         }
-        // An index that exists is ready even while its lock is held: that is a
+        // A complete index is ready even while its lock is held: that is a
         // refresh (app watcher, MCP), and the query waits on the indexer's own
-        // lock as before. Only a lock with no index yet is a first build.
+        // lock as before. The file alone says nothing: a first build creates
+        // it empty at once.
+        let isLocked = isLocked(database.deletingLastPathComponent())
         var info = stat()
-        if lstat(database.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG { return .ready }
-        return isLocked(database.deletingLastPathComponent()) ? .building : .missing
+        if lstat(database.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG,
+           IndexStore.isComplete(path: database.path, revision: HeuristicParser.cacheRevision) ?? !isLocked { return .ready }
+        return isLocked ? .building : .missing
     }
 
     /// Whether a ContextOS process holds the index lock now. Never creates it.
@@ -116,7 +125,7 @@ public enum IndexWarmup {
     }
 
     /// The hook's entry: true when the index can be queried now. Starts a
-    /// build when there is none, and waits only when `wantsIndex` (the prompt
+    /// build when there is no complete one, and waits only when `wantsIndex` (the prompt
     /// names something the index could answer).
     public static func ensureForPrompt(projectRoot: URL, executable: URL?, wantsIndex: @autoclosure () -> Bool,
                                        waitSeconds: TimeInterval = waitSeconds) -> Bool {

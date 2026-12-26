@@ -16,8 +16,11 @@ extension ModuleConfiguration {
         var scopes = ModuleScopes()
         let names = Set(typeScriptFiles + ["go.mod"])
         let candidates = paths.filter { names.contains(($0 as NSString).lastPathComponent) && indexed($0) }
-            // Shallow first so the bound keeps the configs that govern the most files.
-            .sorted { ($0.split(separator: "/").count, $0) < ($1.split(separator: "/").count, $1) }
+            // Shallow first so the bound keeps the configs that govern the most
+            // files, and tsconfig.json before the jsconfig.json beside it.
+            .map { (depth: $0.split(separator: "/").count, path: $0, second: $0.hasSuffix("jsconfig.json")) }
+            .sorted { ($0.depth, $0.second ? 1 : 0, $0.path) < ($1.depth, $1.second ? 1 : 0, $1.path) }
+            .map(\.path)
         var layers: [String: TypeScriptLayer?] = [:]
         func layer(_ path: String) -> TypeScriptLayer? {
             if let known = layers[path] { return known }
@@ -31,14 +34,16 @@ extension ModuleConfiguration {
         /// The layers `start` extends, nearest first: the last `extends` entry
         /// and its own bases, then the entry before it, as TypeScript merges
         /// them. At most `maximumExtends` layers; a cycle is followed once.
-        func bases(of start: TypeScriptLayer, at startPath: String) -> [TypeScriptLayer] {
+        /// `missing` collects the relative ones that could not be read: tools
+        /// write them into ignored folders (`.svelte-kit/tsconfig.json`).
+        func bases(of start: TypeScriptLayer, at startPath: String, missing: inout [String]) -> [TypeScriptLayer] {
             var result: [TypeScriptLayer] = []
             var visited: Set<String> = [startPath]
             func visit(_ current: TypeScriptLayer) {
                 for entry in current.extends.reversed() {
-                    guard result.count < maximumExtends,
-                          let target = extendsPath(entry, from: current.directory, workspaces: scopes.workspaces),
-                          visited.insert(target).inserted, let parent = layer(target), !parent.invalid else { continue }
+                    guard let target = extendsPath(entry, from: current.directory, workspaces: scopes.workspaces) else { continue }
+                    guard result.count < maximumExtends, visited.insert(target).inserted else { continue }
+                    guard let parent = layer(target), !parent.invalid else { missing.append(target); continue }
                     result.append(parent)
                     visit(parent)
                 }
@@ -51,17 +56,29 @@ extension ModuleConfiguration {
             let directory = (path as NSString).deletingLastPathComponent
             let name = (path as NSString).lastPathComponent
             if name == "go.mod" {
-                guard goCount < maximumScopes, scopes.goModules[directory] == nil,
+                guard scopes.goModules[directory] == nil else { continue }
+                guard goCount < maximumScopes,
                       let data = try? access.read(path, maximumBytes: maximumBytes),
-                      let text = String(data: data, encoding: .utf8), let module = goModule(text) else { continue }
+                      let text = String(data: data, encoding: .utf8), let module = goModule(text) else {
+                    if !directory.isEmpty { scopes.goModules[directory] = "" } // not the parent's module
+                    continue
+                }
                 scopes.goModules[directory] = module
                 goCount += 1
                 continue
             }
             // tsconfig.json wins over jsconfig.json in the same directory.
-            guard typeScriptCount < maximumScopes, scopes.typeScript[directory] == nil, let own = layer(path) else { continue }
+            guard scopes.typeScript[directory] == nil else { continue }
+            guard typeScriptCount < maximumScopes, let own = layer(path) else {
+                // Unread, but still the config of its files: the aliases of
+                // the one above do not apply to them.
+                scopes.typeScript[directory] = ModuleConfiguration()
+                scopes.incompleteTypeScript.insert(directory)
+                continue
+            }
             guard !own.invalid else { scopes.typeScript[directory] = ModuleConfiguration(); typeScriptCount += 1; continue }
-            var configuration = own.resolved(over: bases(of: own, at: path))
+            var missing: [String] = []
+            var configuration = own.resolved(over: bases(of: own, at: path, missing: &missing))
             // A solution-style config (`"files": []` with `references`, as in
             // Vite's templates) leaves the aliases to the configs it refers to
             // beside it. Configs in other directories govern their own files.
@@ -71,12 +88,24 @@ extension ModuleConfiguration {
                     guard let target = normalize(reference, in: directory), target.hasSuffix(".json"), target != path,
                           (target as NSString).deletingLastPathComponent == directory,
                           let sibling = layer(target), !sibling.invalid else { continue }
-                    referenced.append(sibling.resolved(over: bases(of: sibling, at: target)))
+                    referenced.append(sibling.resolved(over: bases(of: sibling, at: target, missing: &missing)))
                 }
                 configuration = agreed(referenced)
             }
+            // SvelteKit's generated config declares this one alias by itself.
+            if missing.contains(where: { $0.hasSuffix(".svelte-kit/tsconfig.json") }), configuration.aliasTargets(for: "$lib") == nil,
+               let library = normalize("src/lib", in: directory) {
+                configuration.aliases += [PathAlias(key: "$lib", targets: [library]), PathAlias(key: "$lib/*", targets: [library + "/*"])]
+            }
             scopes.typeScript[directory] = configuration
+            if !missing.isEmpty { scopes.incompleteTypeScript.insert(directory) }
             typeScriptCount += 1
+        }
+        let manifests = paths.filter { ($0 as NSString).lastPathComponent == "package.json" && indexed($0) }
+            .sorted { ($0.split(separator: "/").count, $0) < ($1.split(separator: "/").count, $1) }
+        for path in manifests.prefix(maximumScopes) {
+            guard let data = try? access.read(path, maximumBytes: maximumBytes) else { continue }
+            scopes.packages[(path as NSString).deletingLastPathComponent] = PackageNames(packageJSON: data)
         }
         return scopes
     }

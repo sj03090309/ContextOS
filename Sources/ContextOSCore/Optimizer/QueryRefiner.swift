@@ -53,8 +53,9 @@ public struct QueryRefiner: Sendable {
                 if term.allSatisfy(\.isASCII) { add(term) } // keep the English original too
                 continue
             }
-            // 2. Typo correction against the project's real symbols.
-            if !vocabWords.contains(term), let fix = Self.closest(term, in: vocabWords) {
+            // 2. Typo correction against the project's real symbols. A word
+            //    inside one of them (`connect` in `connection`) is no typo.
+            if !vocabWords.contains(term), !vocabWords.contains(where: { TextTokens.contains($0, term) }), let fix = Self.closest(term, in: vocabWords) {
                 corrections.append(.init(from: term, to: fix))
                 add(fix)
                 continue
