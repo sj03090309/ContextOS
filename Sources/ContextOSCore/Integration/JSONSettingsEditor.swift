@@ -20,13 +20,7 @@ struct JSONSettingsEditor {
     }
 
     func value(_ path: [String]) throws -> Data? {
-        var node = try tree()
-        for key in path {
-            guard let members = node.members else { throw SettingsSafetyError.invalid(file) }
-            guard let member = members.first(where: { Self.same($0.key, key) }) else { return nil }
-            node = member.value
-        }
-        return data.subdata(in: node.range)
+        try value(at: path.map(Step.key))
     }
 
     mutating func set(_ path: [String], to value: Data?) throws {
@@ -60,6 +54,87 @@ struct JSONSettingsEditor {
         try validate()
     }
 
+    /// Removes a member. One `set` appended last comes off byte for byte.
+    mutating func remove(_ path: [String]) throws {
+        if let exact = removingAppended(path) { data = exact } else { try set(path, to: nil) }
+    }
+
+    /// `data` as it was before `set` appended `path` as the last member of
+    /// its object; nil when it no longer has that shape. Proven by appending
+    /// it again and getting `data` back.
+    func removingAppended(_ path: [String]) -> Data? {
+        guard let key = path.last, let name = try? Self.encode(key), let value = try? self.value(path),
+              let object = try? self.node(path.dropLast().map(Step.key)) else { return nil }
+        let bytes = [UInt8](data), close = object.range.upperBound - 1
+        for separator in [",\n  ", "\n  "] {
+            let appended = [UInt8](separator.utf8) + [UInt8](name) + [UInt8](": ".utf8) + [UInt8](value) + [10]
+            guard close >= appended.count, Array(bytes[(close - appended.count)..<close]) == appended else { continue }
+            let candidate = Data(bytes[..<(close - appended.count)] + bytes[close...])
+            guard var check = try? JSONSettingsEditor(candidate, file: file), (try? check.value(path)) == .some(nil),
+                  (try? check.set(path, to: value)) != nil, check.data == data else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    // MARK: - Array elements
+
+    enum Step { case key(String), index(Int) }
+
+    func value(at steps: [Step]) throws -> Data? { try node(steps).map { data.subdata(in: $0.range) } }
+
+    mutating func replace(at steps: [Step], with value: Data) throws {
+        guard let node = try self.node(steps) else { throw SettingsSafetyError.invalid(file) }
+        data.replaceSubrange(node.range, with: value)
+        try validate()
+    }
+
+    /// Takes the element at `index` out of the array at `steps` with one
+    /// comma; every other byte stays.
+    mutating func removeElement(_ index: Int, of steps: [Step]) throws {
+        guard let elements = try node(steps)?.elements, elements.indices.contains(index) else { throw SettingsSafetyError.invalid(file) }
+        let start = index == 0 ? elements[0].range.lowerBound : elements[index - 1].range.upperBound
+        let end = index == 0 && elements.count > 1 ? elements[1].range.lowerBound : elements[index].range.upperBound
+        data.removeSubrange(start..<end)
+        try validate()
+    }
+
+    /// Adds an element after the array's last one, on a line of its own when
+    /// the first one is; `removeElement` gives the bytes back.
+    mutating func appendElement(_ value: Data, to steps: [Step]) throws {
+        guard let array = try node(steps), let elements = array.elements else { throw SettingsSafetyError.invalid(file) }
+        guard let first = elements.first, let last = elements.last else {
+            data.insert(contentsOf: value, at: array.range.lowerBound + 1)
+            return try validate()
+        }
+        let lead = data.subdata(in: array.range.lowerBound + 1..<first.range.lowerBound)
+        data.insert(contentsOf: Data(",".utf8) + (lead.contains(10) ? lead : Data(" ".utf8)) + value, at: last.range.upperBound)
+        try validate()
+    }
+
+    /// The top-level members, each key and value as written.
+    func members() throws -> [(key: String, value: Data)] {
+        try (tree().members ?? []).map { ($0.key, data.subdata(in: $0.value.range)) }
+    }
+
+    /// The node at `steps`; nil when a key or element is missing.
+    private func node(_ steps: [Step]) throws -> Node? {
+        var node = try tree()
+        for step in steps {
+            switch step {
+            case .key(let key):
+                guard let members = node.members else { throw SettingsSafetyError.invalid(file) }
+                guard let member = members.first(where: { Self.same($0.key, key) }) else { return nil }
+                node = member.value
+            case .index(let index):
+                guard let elements = node.elements else { throw SettingsSafetyError.invalid(file) }
+                guard elements.indices.contains(index) else { return nil }
+                node = elements[index]
+            }
+        }
+        return node
+    }
+
     static func encode(_ value: Any) throws -> Data {
         try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys, .withoutEscapingSlashes])
     }
@@ -85,7 +160,7 @@ struct JSONSettingsEditor {
     }
 
     private struct Member { var key: String; var keyStart: Int; var value: Node }
-    private struct Node { var range: Range<Int>; var members: [Member]? }
+    private struct Node { var range: Range<Int>; var members: [Member]?; var elements: [Node]? = nil }
     private struct Parser {
         let bytes: [UInt8]
         let file: String
@@ -94,7 +169,7 @@ struct JSONSettingsEditor {
         mutating func node() throws -> Node {
             whitespace(); let start = index
             guard index < bytes.count else { throw SettingsSafetyError.invalid(file) }
-            var members: [Member]?
+            var members: [Member]?, elements: [Node]?
             if bytes[index] == 123 {
                 index += 1; whitespace(); members = []
                 var keys = Set<[Unicode.Scalar]>()
@@ -112,16 +187,16 @@ struct JSONSettingsEditor {
                 guard index < bytes.count, bytes[index] == 125 else { throw SettingsSafetyError.invalid(file) }
                 index += 1
             } else if bytes[index] == 91 {
-                index += 1; whitespace()
+                index += 1; whitespace(); elements = []
                 while index < bytes.count, bytes[index] != 93 {
-                    _ = try node(); whitespace()
+                    elements?.append(try node()); whitespace()
                     if index < bytes.count, bytes[index] == 44 { index += 1 } else { break }
                 }
                 guard index < bytes.count, bytes[index] == 93 else { throw SettingsSafetyError.invalid(file) }
                 index += 1
             } else if bytes[index] == 34 { _ = try string() }
             else { while index < bytes.count, ![9, 10, 13, 32, 44, 93, 125].contains(bytes[index]) { index += 1 } }
-            return Node(range: start..<index, members: members)
+            return Node(range: start..<index, members: members, elements: elements)
         }
         mutating func string() throws -> Range<Int> {
             let start = index

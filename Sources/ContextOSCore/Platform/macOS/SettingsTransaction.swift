@@ -3,11 +3,17 @@ import Darwin
 
 public enum SettingsSafetyError: Error, LocalizedError, Equatable {
     case invalid(String), conflict(String), unowned, noBackup, busy, rollbackConflict
+    /// The registration or hook ContextOS wrote has other values now.
+    case edited(String)
+    /// The user added keys of their own to the registration ContextOS wrote.
+    case userKeys(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalid(let file): return "\(file)의 설정 형식이 올바르지 않거나 안전하게 수정할 수 없습니다. 원본은 그대로 두었습니다."
-        case .conflict(let file): return "\(file)이 미리보기 이후 변경되었습니다. 적용을 중단했습니다. 새 미리보기를 확인해 주세요."
+        case .conflict(let file): return "\(file)이 미리보기나 백업 이후 변경되었습니다. 덮어쓰지 않고 중단했습니다. 새 미리보기를 확인해 주세요. 설정 복구가 계속 막히면 ‘연결 해제’로 ContextOS 항목만 뺄 수 있습니다."
+        case .edited(let file): return "\(file)의 ContextOS 항목이 연결한 뒤에 다른 값으로 바뀌어 손대지 않았습니다. 그 항목을 지우거나 원래 값으로 되돌린 뒤 다시 시도해 주세요."
+        case .userKeys(let file): return "\(file)의 ContextOS 항목에 직접 넣은 설정이 있어 지우지 않았습니다. 필요 없으면 그 설정을 지운 뒤 다시 해제해 주세요."
         case .unowned: return "이 연결의 관리 기록이 없습니다. ‘연결 설정’에서 미리보기를 확인한 뒤 관리 기록을 만들 수 있습니다. 기존 등록은 지우지 않았습니다."
         case .noBackup: return "복구할 ContextOS 설정 백업이 없습니다."
         case .busy: return "다른 ContextOS 설정 변경이 진행 중입니다. 잠시 후 다시 시도해 주세요."
@@ -61,6 +67,11 @@ struct SettingsSnapshot {
 struct SettingsTransaction {
     let home: URL
     var backupRoot: URL { home.appendingPathComponent(".contextos-backups") }
+    /// The largest settings file read.
+    static let maxFile = 10_000_000
+    /// A backup holds the bytes before and after of up to four such files in
+    /// base64: more than one settings file may be.
+    static let maxBackup = 128_000_000
 
     func url(_ relative: String) throws -> URL {
         guard !relative.hasPrefix("/"), !relative.split(separator: "/").contains("..") else {
@@ -84,12 +95,12 @@ struct SettingsTransaction {
         return target
     }
 
-    func read(_ relative: String) throws -> Data? {
+    func read(_ relative: String, limit: Int = maxFile) throws -> Data? {
         let file = try url(relative)
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
         guard attrs[.type] as? FileAttributeType == .typeRegular,
-              ((attrs[.size] as? NSNumber)?.intValue ?? Int.max) <= 10_000_000 else {
+              ((attrs[.size] as? NSNumber)?.intValue ?? Int.max) <= limit else {
             throw SettingsSafetyError.invalid(file.lastPathComponent)
         }
         return try Data(contentsOf: file)
@@ -152,16 +163,38 @@ struct SettingsTransaction {
         }
     }
 
-    func latestBackup(agent: String, allowedPaths: Set<String>) throws -> SettingsBackup {
-        let history = try url(".contextos-backups/history")
-        let files = (try? FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: nil)) ?? []
-        let records = try files.filter { $0.pathExtension == "json" }.compactMap { file -> SettingsBackup? in
+    /// What tells backups apart, without holding every file's contents.
+    private struct BackupHeader: Decodable {
+        var agent: String
+        var action: String
+        var date: Date
+    }
+
+    /// `agent`'s backups, newest first, as paths to read one at a time.
+    private func history(agent: String) throws -> [(path: String, header: BackupHeader)] {
+        let folder = try url(".contextos-backups/history")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return try files.filter { $0.pathExtension == "json" }.compactMap { file -> (path: String, header: BackupHeader)? in
             let relative = ".contextos-backups/history/" + file.lastPathComponent
-            guard let data = try read(relative), let backup = try? JSONDecoder().decode(SettingsBackup.self, from: data),
-                  backup.agent == agent, backup.action != "restore" else { return nil }
-            return backup
-        }
-        for backup in records.sorted(by: { $0.date > $1.date }) {
+            guard let data = try read(relative, limit: Self.maxBackup),
+                  let header = try? JSONDecoder().decode(BackupHeader.self, from: data), header.agent == agent else { return nil }
+            return (relative, header)
+        }.sorted { $0.header.date > $1.header.date }
+    }
+
+    private func backup(_ path: String) throws -> SettingsBackup? {
+        try read(path, limit: Self.maxBackup).flatMap { try? JSONDecoder().decode(SettingsBackup.self, from: $0) }
+    }
+
+    /// `agent`'s completed backups made at `date` or later, oldest first.
+    func completedBackups(agent: String, since date: Date) throws -> [SettingsBackup] {
+        try history(agent: agent).filter { $0.header.date >= date }.reversed()
+            .compactMap { try backup($0.path) }.filter(\.committed)
+    }
+
+    func latestBackup(agent: String, allowedPaths: Set<String>) throws -> SettingsBackup {
+        for entry in try history(agent: agent) where entry.header.action != "restore" {
+            guard let backup = try backup(entry.path) else { continue }
             let paths = backup.changes.map(\.relativePath)
             guard Set(paths).isSubset(of: allowedPaths), Set(paths).count == paths.count else {
                 throw SettingsSafetyError.invalid("백업")

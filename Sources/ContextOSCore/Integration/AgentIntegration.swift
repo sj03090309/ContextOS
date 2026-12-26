@@ -78,6 +78,7 @@ public enum AgentIntegration {
         var snapshot = SettingsSnapshot(transaction: transaction)
         let name = url.lastPathComponent
         var editor = try CodexSettingsEditor(snapshot.read(name))
+        guard try !editor.markersAmbiguous else { throw SettingsSafetyError.invalid(name) }
         if try editor.hasSection {
             try editor.set("command", to: String(data: JSONSettingsEditor.encode(mcpBinaryPath), encoding: .utf8)!)
             try editor.set("args", to: "[]")
