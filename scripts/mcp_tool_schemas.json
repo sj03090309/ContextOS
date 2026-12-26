@@ -1,0 +1,180 @@
+{
+  "get_project_rules": {
+    "properties": {
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "get_relevant_context": {
+    "properties": {
+      "model": {
+        "description": "Active model ID for this turn. Omit if unknown.",
+        "type": "string"
+      },
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      },
+      "query": {
+        "description": "What you want to work on.",
+        "type": "string"
+      },
+      "remaining_context_tokens": {
+        "description": "Free context after existing messages and tools, before the reserve.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reserved_tokens": {
+        "description": "Part of remaining_context_tokens to keep for reasoning, output or other work.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "token_budget": {
+        "description": "Maximum estimated tool text tokens. Default 8000.",
+        "type": "integer"
+      },
+      "token_scale": {
+        "description": "Optional measured text tokens / unscaled_tokens on representative tool text for this model.",
+        "exclusiveMinimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  },
+  "index_project": {
+    "properties": {
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "project_stats": {
+    "properties": {
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "read_optimized": {
+    "properties": {
+      "fresh": {
+        "description": "Ignore any receipt and resend every body.",
+        "type": "boolean"
+      },
+      "model": {
+        "description": "Active model ID for this turn. Omit if unknown.",
+        "type": "string"
+      },
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      },
+      "query": {
+        "description": "What you want to work on.",
+        "type": "string"
+      },
+      "receipt": {
+        "description": "Receipt from your own previous read_optimized result in this conversation. Omit in a subagent, a new or cleared conversation, or after compaction.",
+        "type": "string"
+      },
+      "remaining_context_tokens": {
+        "description": "Free context after existing messages and tools, before the reserve.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reserved_tokens": {
+        "description": "Part of remaining_context_tokens to keep for reasoning, output or other work.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "token_budget": {
+        "description": "Maximum estimated tool text tokens. Default 8000.",
+        "type": "integer"
+      },
+      "token_scale": {
+        "description": "Optional measured text tokens / unscaled_tokens on representative tool text for this model.",
+        "exclusiveMinimum": 0,
+        "type": "number"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  },
+  "recall": {
+    "properties": {
+      "limit": {
+        "description": "Notes to return, default 5, at most 10.",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      },
+      "query": {
+        "description": "What you are about to work on; may name files.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  },
+  "remember": {
+    "properties": {
+      "files": {
+        "description": "Optional comma-separated project-relative paths the fact is about, at most 5.",
+        "type": "string"
+      },
+      "kind": {
+        "description": "decision (default), rule or lesson.",
+        "enum": [
+          "decision",
+          "rule",
+          "lesson"
+        ],
+        "type": "string"
+      },
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      },
+      "replaces": {
+        "description": "Optional id of an existing note this one corrects; that note is removed.",
+        "type": "string"
+      },
+      "text": {
+        "description": "The fact, e.g. \"Use pnpm, not npm: npm broke workspace links in CI.\"",
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "type": "object"
+  },
+  "restore_session": {
+    "properties": {
+      "path": {
+        "description": "Project root. Defaults to the server's working directory.",
+        "type": "string"
+      }
+    },
+    "required": [],
+    "type": "object"
+  }
+}

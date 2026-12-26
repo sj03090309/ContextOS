@@ -4,11 +4,12 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from benchmark_context import fixtures_root
+from benchmark_context import MCP, fixtures_root
 from verify_context_matrix import META_KEY, freeze, missing_bodies, parse_sections, read_response, run
 
 BINARY = None
@@ -105,6 +106,27 @@ class MatrixTests(unittest.TestCase):
         _, _, meta = read_response(server, dict.fromkeys(options), self.root, self.case(**options))
         self.assertEqual(meta["status"], "incomplete")
         self.assertTrue(all(server.call["arguments"][k] == v for k, v in options.items()))
+
+    def test_session_end_failures_are_reported(self):
+        def end(script, body_error=None):
+            server = self.root.parent / "server.sh"
+            server.write_text("#!/bin/sh\ncat >/dev/null\n" + script + "\n")
+            os.chmod(server, 0o755)
+            client = MCP(server)
+            client.EXIT_TIMEOUT = 2
+            try:
+                if body_error:
+                    raise body_error
+            finally:
+                client.close()
+
+        end("exit 0")
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            end("exec sleep 60")
+        with self.assertRaisesRegex(RuntimeError, "status -5"):
+            end("kill -TRAP $$")
+        with self.assertRaisesRegex(ValueError, "the first failure"):
+            end("exit 3", ValueError("the first failure"))
 
     def test_stdio_matrix(self):
         if not BINARY:

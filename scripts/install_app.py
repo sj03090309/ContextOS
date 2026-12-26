@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Explicit local installation with a retained previous bundle. No data cleanup."""
 import argparse
+import contextlib
 import datetime
+import fcntl
 import os
 import pathlib
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +24,39 @@ def identity(app):
         if not os.access(app/'Contents'/relative,os.X_OK):
             raise ValueError('ContextOS executable missing: '+relative)
 
+def running(target):
+    # Anchored: another path that merely contains this one is a different app.
+    # A process may have been started through the real path of a linked folder.
+    binary=target/'Contents/MacOS/ContextOSApp'
+    names='|'.join(re.escape(path) for path in sorted({str(binary),os.path.realpath(binary)}))
+    return subprocess.run(['/usr/bin/pgrep','-f','^('+names+')( |$)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+
+@contextlib.contextmanager
+def exclusive(folder):
+    """One installer per folder. The system drops the lock when its owner dies, however it dies."""
+    descriptor=os.open(folder,os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another installation is running in '+str(folder)+'.') from None
+        with contextlib.suppress(OSError):
+            (folder/'.contextos-install.lock').rmdir() # left by an older installer that was killed
+        yield
+    finally:
+        os.close(descriptor)
+
+def updater_script(target):
+    """The development updater registered for this app, which would replace a restored one."""
+    for path in (pathlib.Path.home()/'Library/LaunchAgents').glob('com.contextos.dev-auto-update.*.plist'):
+        try:
+            arguments=plistlib.loads(path.read_bytes())['ProgramArguments']
+            if str(target) in arguments:
+                return next(value for value in arguments if value.endswith('dev_auto_update.py'))
+        except Exception: # unreadable or unrelated registration; the restore itself is done
+            continue
+    return None
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('app',type=pathlib.Path)
@@ -34,12 +70,16 @@ def main():
     identity(source)
     if target.exists():
         identity(target) # never overwrite an unrelated app or arbitrary directory
-    running=subprocess.run(['/usr/bin/pgrep','-f',re.escape(str(target/'Contents/MacOS/ContextOSApp'))],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    if running.returncode==0:
+    if running(target):
         raise ValueError('Quit the ContextOS app at the target path before installing.')
     target.parent.mkdir(parents=True,exist_ok=True)
-    lock=target.parent/'.contextos-install.lock'
-    lock.mkdir() # exclusive, fail if another installer is running
+    with exclusive(target.parent):
+        install(source,target,args.restore)
+    updater=updater_script(target) if args.restore else None
+    if updater:
+        print('주의: 개발용 자동 업데이트가 켜져 있어 복원한 앱을 현재 소스로 다시 덮어쓸 수 있습니다. 복원한 앱을 유지하려면 끄세요: python3 '+shlex.quote(updater)+' disable')
+
+def install(source,target,restore):
     stage=None
     backup=None
     moved=False
@@ -51,7 +91,7 @@ def main():
         # A restore is checked for an intact signature too: the bundle usually
         # comes out of an archive extracted into a folder others may write to.
         subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(staged)],check=True)
-        if not args.restore:
+        if not restore:
             subprocess.run([sys.executable,str(pathlib.Path(__file__).with_name('verify_bundle.py')),str(staged)],check=True)
         if target.exists():
             stamp=datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -71,7 +111,6 @@ def main():
     finally:
         if stage:
             shutil.rmtree(stage)
-        lock.rmdir()
 
 if __name__=='__main__':
     try:

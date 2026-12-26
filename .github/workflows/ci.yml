@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: contextos-ci-${{ github.ref }}
+  # Per event: a push to main must not cancel the weekly full check on the same ref.
+  group: contextos-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,6 +39,8 @@ jobs:
           swift test --jobs 2 --no-parallel
       - name: Shared CLI/MCP contract and installation diagnosis
         run: python3 scripts/verify_contract.py --cli "$(swift build --show-bin-path)/contextos" --mcp "$(swift build --show-bin-path)/contextos-mcp" --contract-output "$RUNNER_TEMP/contextos-native-contract.json"
+      - name: The contract check itself catches regressions
+        run: python3 scripts/test_verify_contract.py --cli "$(swift build --show-bin-path)/contextos" --mcp "$(swift build --show-bin-path)/contextos-mcp"
       - name: Claude Code hook executable (temporary home and projects only)
         run: python3 scripts/smoke_hook.py --cli "$(swift build --show-bin-path)/contextos"
       - name: Portable source and fail-closed preparation checks (not a Windows runtime test)

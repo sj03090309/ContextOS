@@ -13,6 +13,9 @@ import subprocess
 import tempfile
 
 
+TOOL_SCHEMAS = Path(__file__).with_name("mcp_tool_schemas.json")
+
+
 def run(binary, args, env, *, stdin=""):
     return subprocess.run([str(binary), *args], input=stdin, capture_output=True,
                           text=True, encoding="utf-8", errors="strict", env=env, timeout=15)
@@ -26,8 +29,18 @@ def successful(binary, args, env):
 
 
 def snapshot(root):
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in root.rglob("*") if p.is_file()}
+    """Every entry, so an empty folder or a link left behind counts as a change too."""
+    def value(path):
+        if path.is_symlink():
+            return "link " + os.readlink(path)
+        if path.is_file():
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        return "folder" if path.is_dir() else "other"
+    return {str(p.relative_to(root)): value(p) for p in root.rglob("*")}
+
+
+def input_schemas(contract):
+    return {tool["name"]: tool["inputSchema"] for tool in contract["mcp_tools"]}
 
 
 def main():
@@ -37,6 +50,8 @@ def main():
     parser.add_argument("--preparation", action="store_true")
     parser.add_argument("--compare-to", type=Path, help="Contract JSON saved from the other platform/profile")
     parser.add_argument("--contract-output", type=Path)
+    parser.add_argument("--update-tool-schemas", action="store_true",
+                        help="Accept an intended change of the tool input schemas as the new baseline")
     args = parser.parse_args()
     cli, mcp = args.cli.resolve(), args.mcp.resolve()
     with tempfile.TemporaryDirectory(prefix="contextos-contract-") as directory:
@@ -53,6 +68,14 @@ def main():
         assert json.loads(successful(mcp, ["--contract"], env)) == contract, "CLI/MCP contract differs"
         assert successful(cli, ["--version"], env) == contract["version"]
         assert successful(mcp, ["--version"], env) == contract["version"]
+        # The CLI and MCP share one definition, so comparing them cannot show that
+        # it changed. A changed schema keeps running connections on the old build.
+        if args.update_tool_schemas:
+            TOOL_SCHEMAS.write_text(json.dumps(input_schemas(contract), ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                                    encoding="utf-8")
+        assert input_schemas(contract) == json.loads(TOOL_SCHEMAS.read_text(encoding="utf-8")), (
+            "MCP tool input schemas changed; running connections will not reload. "
+            "If intended, run again with --update-tool-schemas and commit " + TOOL_SCHEMAS.name)
         if args.compare_to:
             assert json.loads(args.compare_to.read_text(encoding="utf-8")) == contract, "Platform/profile contract differs"
         hook_events = contract["hook_events"]
@@ -85,6 +108,7 @@ def main():
         assert all(m.get("jsonrpc") == "2.0" and "error" not in m for m in messages)
         assert messages[0]["result"]["serverInfo"]["version"] == contract["version"]
         assert messages[0]["result"]["protocolVersion"] == contract["mcp_protocol_version"]
+        assert messages[0]["result"].get("instructions", "").strip(), "MCP instructions are empty"
         assert messages[1]["result"]["tools"] == contract["mcp_tools"], "Actual tools/list differs from contract"
         if not args.preparation:
             # An event the hook does not answer, and a tool call that is not a
