@@ -218,7 +218,6 @@ final class AuditHooksMCPHookTests: XCTestCase {
             }
             request(210_000)
             XCTAssertNotNil(try notice(1))
-            // No prompt between the compaction and the size growing back.
             compaction(2); request(160_000)
             XCTAssertNil(try notice(3), "\(codex)")
             request(230_000)
@@ -236,6 +235,10 @@ final class AuditHooksMCPHookTests: XCTestCase {
             lines.append(#"{"type":"user","message":{"content":"compact_boundary"},"timestamp":"\#(time(9))"}"#)
             request(221_000)
             XCTAssertNil(try notice(10))
+            // No prompt between the compaction and the size growing back.
+            compaction(11); request(225_000)
+            XCTAssertNotNil(try notice(12), "\(codex)")
+            XCTAssertNil(try notice(13))
         }
     }
 }
