@@ -7,7 +7,14 @@ enum DashboardSurface: Hashable { case popover, window }
 /// the last presentation closes, without multiplying collectors or timers.
 struct DashboardVisibility {
     private var surfaces: Set<DashboardSurface> = []
+    /// Surfaces turned to the history page, open or not: each keeps its own.
+    private var history: Set<DashboardSurface> = []
     var isVisible: Bool { !surfaces.isEmpty }
+    /// History is on screen somewhere, so the week in code has a reader.
+    var showsHistory: Bool { !surfaces.isDisjoint(with: history) }
+    mutating func setHistory(_ visible: Bool, on surface: DashboardSurface) {
+        if visible { history.insert(surface) } else { history.remove(surface) }
+    }
     mutating func open(_ surface: DashboardSurface) -> Bool {
         let wasVisible = isVisible
         surfaces.insert(surface)

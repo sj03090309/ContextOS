@@ -40,6 +40,7 @@ struct MainDashboardView: View {
     // Only the development-time card observes the clock, so a ticking duration
     // does not redraw the chart and lists.
     let workTime: WorkTimeController
+    var openBuildLog: (_ hidePrivateDetails: Bool) -> Void = { BuildLogWindow.show(hidePrivateDetails: $0) }
 
     var body: some View {
         ScrollView {
@@ -60,8 +61,14 @@ struct MainDashboardView: View {
         .modifier(AutoHidingDock { MainDashboardDock() })
         .background(SoftBackdrop().ignoresSafeArea())
         .tint(Brand.accent)
-        .onAppear { model.setHistoryVisible(ui.windowPage == .history) }
-        .onChange(of: ui.windowPage) { _, page in model.setHistoryVisible(page == .history) }
+        .background {
+            // The shortcut the settings page shows, as the popover registers it.
+            Button("빌드 로그") { openBuildLog(ui.hidePrivateDetails) }
+                .keyboardShortcut("b", modifiers: .command)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .onAppear { model.setHistoryVisible(ui.windowPage == .history, surface: .window) }
+        .onChange(of: ui.windowPage) { _, page in model.setHistoryVisible(page == .history, surface: .window) }
         .sheet(item: $ui.connectionPreview) { preview in
             ConnectionPreviewSheet(preview: preview).environmentObject(model).environmentObject(ui)
         }
@@ -127,7 +134,15 @@ private struct MainHistoryPage: View {
             }
             .animation(PanelMotion.feedback(reduced: reduced), value: ui.tab)
         }
-        .onAppear { if let day = ui.selectedDay { model.loadDetail(for: day) } }
+        .onAppear(perform: loadPickedDay)
+        // The window keeps its views, so opening it again is not an appearance.
+        .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverOpened)) { notification in
+            if notification.object as? DashboardSurface == .window { loadPickedDay() }
+        }
+    }
+
+    private func loadPickedDay() {
+        if let day = ui.selectedDay { model.loadDetail(for: day) }
     }
 }
 

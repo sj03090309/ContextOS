@@ -346,7 +346,7 @@ struct CalendarCard: View {
             let week = model.week
             let ai = week.commits > 0 ? " · AI \(week.aiCommits * 100 / week.commits)%" : ""
             detailContent(
-                title: "이번 주",
+                title: "최근 7일",
                 facts: "커밋 \(week.commits)" + ai,
                 lead: nil,
                 added: week.added, deleted: week.deleted,
@@ -494,7 +494,7 @@ struct ProjectsList: View {
             if model.projectUsage.isEmpty {
                 PanelEmptyState(symbol: "folder", title: "아직 프로젝트 기록이 없어요", detail: "Claude Code·Codex의 관측 가능한 로컬 기록이 여기에 모여요.")
             } else {
-                let everything = max(1, model.projectUsage.reduce(0.0) { $0 + Double($1.total) })
+                let everything = max(1, model.projectUsage.reduce(model.otherProjects.tokens) { $0 + Double($1.total) })
                 ForEach(Array(model.projectUsage.enumerated()), id: \.element.id) { index, project in
                     ProjectCard(project: project,
                                 share: Int((Double(project.total) / Double(everything) * 100).rounded()),
@@ -508,6 +508,11 @@ struct ProjectsList: View {
                             }
                         }
                     }
+                }
+                if model.otherProjects.count > 0 {
+                    Text("외 \(model.otherProjects.count)개 · 전체의 \(Int((model.otherProjects.tokens / everything * 100).rounded()))%")
+                        .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
             }
         }
@@ -774,7 +779,7 @@ struct AgentsList: View {
                 .transition(.opacity)
             }
             if model.agents.isEmpty {
-                emptyState("찾은 AI 도구가 없어요.")
+                emptyState(model.agentsKnown ? "찾은 AI 도구가 없어요." : "AI 도구를 확인하고 있어요.")
             }
             ForEach(managed) { agent in
                 AgentCard(agent: agent, compact: compact)

@@ -10,7 +10,11 @@ final class CodeDebtModel: ObservableObject {
     @Published var selected: String? = ProjectWindowMemory.debtProject {
         didSet {
             ProjectWindowMemory.debtProject = selected
-            if oldValue != selected { reload() }
+            guard oldValue != selected else { return }
+            // The last project's figures must not stand under this one's name.
+            debt = CodeDebt()
+            analyzed = false
+            reload()
         }
     }
     @Published var debt = CodeDebt()
@@ -20,15 +24,54 @@ final class CodeDebtModel: ObservableObject {
     @Published var loading = false
     /// The analyzer ran and found nothing at all, vs. hasn't run yet.
     @Published var analyzed = false
+    /// The list was read, so an empty one means there is nothing to pick.
+    @Published private(set) var listed = false
+
+    typealias Discovery = @Sendable () async -> [ProjectAITokenReader.ProjectIdentity]
+    typealias Analysis = @Sendable (_ path: String, _ force: Bool) async -> CodeDebt
+    private let discover: Discovery
+    private let analyze: Analysis
+    /// Only the newest request may fill the view, whichever finishes last.
+    private var listGeneration = 0
+    var needsList: Bool { listGeneration == 0 }
+    private var generation = 0
+    /// A project named from elsewhere, shown even if the list does not have it.
+    private var requested: String?
+
+    init(discover: @escaping Discovery = { await CodeDebtModel.discoverProjects() },
+         analyze: @escaping Analysis = { await CodeDebtModel.analyzeProject(path: $0, force: $1) }) {
+        self.discover = discover
+        self.analyze = analyze
+    }
+
+    /// The tab was asked for, perhaps for one project: list and analyze again.
+    func show(project: String?) {
+        if let project {
+            let path = ProjectAITokenReader.canonicalProject(project).path
+            requested = path
+            if selected == path { reload() } else { selected = path }
+        } else if analyzed { reload() }
+        loadProjects()
+    }
 
     func loadProjects() {
+        listGeneration += 1
+        let request = listGeneration
         Task {
-            let found = await Self.discover()
+            var found = await discover()
+            guard request == self.listGeneration else { return }
+            // A project without AI history here, or not a Git folder, is still
+            // the one that was asked for. A remembered one that is gone is not.
+            if let selected = self.selected, !found.contains(where: { $0.path == selected }),
+               selected == self.requested || ProjectActionPolicy.isDirectory(selected) {
+                found.append(ProjectAITokenReader.canonicalProject(selected))
+            }
             self.projects = found
+            self.listed = true
             // A project remembered from before the window was last released
             // is analyzed now; otherwise start on the first one.
             if let selected = self.selected, found.contains(where: { $0.path == selected }) {
-                if !self.analyzed { self.reload() }
+                if !self.analyzed && !self.loading { self.reload() }
             } else {
                 self.selected = found.first?.path
             }
@@ -36,22 +79,26 @@ final class CodeDebtModel: ObservableObject {
     }
 
     func reload(force: Bool = false) {
-        guard let path = selected else { return }
+        generation += 1
+        let request = generation
+        guard let path = selected else { loading = false; return }
         loading = true
         Task {
-            let result = await Self.analyze(path: path, force: force)
+            let result = await analyze(path, force)
+            guard request == self.generation else { return }
             self.debt = result
             self.analyzed = true
             self.loading = false
         }
     }
 
-    private nonisolated static func discover() async -> [ProjectAITokenReader.ProjectIdentity] {
-        BuildLogReader.repositories(in: AgentSessionReader.snapshot())
+    /// From saved history while log collection is off, as the build log is.
+    nonisolated static func discoverProjects() async -> [ProjectAITokenReader.ProjectIdentity] {
+        BuildLogReader.repositories(in: (try? AgentSessionReader.historySnapshot()) ?? AgentUsageSnapshot())
             .map { ProjectAITokenReader.canonicalProject($0) }
     }
 
-    private nonisolated static func analyze(path: String, force: Bool) async -> CodeDebt {
+    nonisolated static func analyzeProject(path: String, force: Bool) async -> CodeDebt {
         if force { CodeDebtReader.invalidate() }
         return CodeDebtReader.analyze(root: URL(fileURLWithPath: path), force: force)
     }
@@ -76,9 +123,13 @@ struct CodeDebtView: View {
             items
         }
         .onAppear {
-            if model.projects.isEmpty { model.loadProjects() }
+            if model.needsList { model.loadProjects() }
         }
     }
+
+    /// There are figures to show: the folder was read. A count of zero before
+    /// that, or for a folder that cannot be read, would look like a clean one.
+    private var measured: Bool { model.analyzed && !model.debt.isUnreadable }
 
     // MARK: - Sidebar: one card per kind
 
@@ -88,8 +139,10 @@ struct CodeDebtView: View {
                 card(kind)
             }
             Spacer()
-            Text("\(model.debt.filesScanned)개 파일 검사됨")
-                .font(.system(size: 10)).foregroundStyle(.secondary)
+            if measured {
+                Text("\(model.debt.filesScanned)개 파일 검사됨")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -112,7 +165,7 @@ struct CodeDebtView: View {
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text("\(count)")
+                    Text(measured ? "\(count)" : "—")
                         .font(.system(size: 15, weight: .semibold).monospacedDigit())
                     delta(kind)
                 }
@@ -133,7 +186,7 @@ struct CodeDebtView: View {
     /// Trend vs. the oldest snapshot in the window — absent until history exists.
     @ViewBuilder
     private func delta(_ kind: DebtKind) -> some View {
-        if let change = model.debt.deltas[kind], change != 0 {
+        if measured, let change = model.debt.deltas[kind], change != 0 {
             Text(change > 0 ? "▲\(change)" : "▼\(-change)")
                 .font(.system(size: DashboardFont.footnote, weight: .medium).monospacedDigit())
                 .foregroundStyle(change > 0 ? Brand.negative : Brand.positive)
@@ -149,8 +202,15 @@ struct CodeDebtView: View {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let list = model.debt.items(model.kind)
-                    if list.isEmpty && model.analyzed && !model.loading {
-                        empty
+                    if model.listed && model.projects.isEmpty && !model.loading {
+                        message("분석할 프로젝트가 없어요", symbol: "folder",
+                                detail: "AI로 작업한 적이 있는 Git 저장소가 여기에 나와요.")
+                    } else if model.debt.isUnreadable && !model.loading {
+                        message("폴더를 읽지 못했어요", symbol: "exclamationmark.triangle",
+                                detail: "폴더가 옮겨졌거나 읽을 권한이 없을 수 있어요. 확인한 뒤 새로고침해 주세요.")
+                    } else if list.isEmpty && model.analyzed && !model.loading {
+                        message("이 항목은 깨끗해요.", symbol: "checkmark.circle",
+                                detail: model.kind.rule(model.debt.thresholds) + " — 해당하는 게 없어요.")
                     } else {
                         ForEach(list) { row($0) }
                     }
@@ -164,10 +224,12 @@ struct CodeDebtView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Text(model.kind.label).font(.system(size: 13, weight: .semibold))
-            Text("\(model.debt.items(model.kind).count)개")
-                .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+            if measured {
+                Text("\(model.debt.items(model.kind).count)개")
+                    .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+            }
             Spacer()
-            if model.debt.deltas.isEmpty && model.analyzed {
+            if model.debt.deltas.isEmpty && measured {
                 // Better to say the trend doesn't exist yet than to draw a flat
                 // line that looks like "nothing is changing".
                 Text("추세는 내일부터 — 오늘 첫 기록")
@@ -178,11 +240,11 @@ struct CodeDebtView: View {
         .padding(.vertical, 8)
     }
 
-    private var empty: some View {
+    private func message(_ title: String, symbol: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("이 항목은 깨끗해요.", systemImage: "checkmark.circle")
+            Label(title, systemImage: symbol)
                 .font(.system(size: 13, weight: .medium))
-            Text(model.kind.rule(model.debt.thresholds) + " — 해당하는 게 없어요.")
+            Text(detail)
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }
         .padding(.top, 24)
@@ -196,13 +258,14 @@ struct CodeDebtView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 34, alignment: .trailing)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
+                    Text(hidePrivateDetails ? DebtRowText.hiddenTitle(item.kind) : item.title)
                         .font(.system(size: 12))
+                        .foregroundStyle(hidePrivateDetails ? Color.secondary : Color.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
                         Text(hidePrivateDetails ? "경로 숨김" : item.path)
                             .lineLimit(1).truncationMode(.middle)
-                        Text(item.detail).foregroundStyle(Brand.caution)
+                        Text(hidePrivateDetails ? DebtRowText.measurement(item) : item.detail).foregroundStyle(Brand.caution)
                     }
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
@@ -231,30 +294,65 @@ struct CodeDebtView: View {
         let url = URL(fileURLWithPath: root).appendingPathComponent(item.path)
         guard ProjectActionPolicy.isPlainFile(url.path) else { return }
 
-        let editor = NSWorkspace.shared.urlForApplication(toOpen: url)
-        let name = editor?.deletingPathExtension().lastPathComponent ?? ""
-
-        switch name {
-        case "Xcode":
-            run("/usr/bin/xed", ["--line", "\(item.line)", url.path])
-        case "Visual Studio Code", "VSCodium", "Cursor", "Windsurf":
-            // -g <file>:<line> is the shared VS Code-family "goto" argument.
-            run("/usr/bin/open", ["-a", editor?.path ?? name, "--args",
-                                  "-g", "\(url.path):\(item.line)"])
-        case "Sublime Text":
-            run("/usr/bin/open", ["-a", editor?.path ?? name, "--args",
-                                  "\(url.path):\(item.line)"])
-        default:
-            NSWorkspace.shared.open(url)
+        guard let editor = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            NSWorkspace.shared.open(url); return
+        }
+        EditorOpener.open(url, line: item.line, in: editor) {
+            NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: .init())
         }
     }
+}
 
-    private func run(_ tool: String, _ arguments: [String]) {
+/// What a debt row says while names are hidden: the measurement, never a file
+/// or function name or the text of a TODO.
+enum DebtRowText {
+    static func hiddenTitle(_ kind: DebtKind) -> String {
+        switch kind {
+        case .untested: "파일 이름 숨김"
+        case .staleTodo: "TODO 내용 숨김"
+        case .largeFunction, .duplicateFunction: "함수 이름 숨김"
+        }
+    }
+    /// A duplicate's detail lists the other files after a dash.
+    static func measurement(_ item: DebtItem) -> String {
+        guard item.kind == .duplicateFunction else { return item.detail }
+        return item.detail.components(separatedBy: " — ").first ?? item.detail
+    }
+}
+
+/// Opens a file at a line. `open -a … --args` cannot: a running app never gets
+/// the arguments. The command line tool inside the editor's own bundle hands
+/// them to the instance that is already open.
+enum EditorOpener {
+    static func command(for file: URL, line: Int, editor: URL) -> (tool: URL, arguments: [String])? {
+        if editor.deletingPathExtension().lastPathComponent == "Xcode" {
+            return (URL(fileURLWithPath: "/usr/bin/xed"), ["--line", "\(line)", file.path])
+        }
+        let place = "\(file.path):\(line)"
+        // VS Code and the editors built on it share the "goto" argument.
+        for name in ["code", "code-insiders", "codium", "cursor", "windsurf"] {
+            let tool = editor.appendingPathComponent("Contents/Resources/app/bin/\(name)")
+            if FileManager.default.isExecutableFile(atPath: tool.path) { return (tool, ["-g", place]) }
+        }
+        let sublime = editor.appendingPathComponent("Contents/SharedSupport/bin/subl")
+        return FileManager.default.isExecutableFile(atPath: sublime.path) ? (sublime, [place]) : nil
+    }
+
+    /// `fallback` opens the file without a line: for an editor that takes none,
+    /// or when its tool does not run.
+    @MainActor
+    static func open(_ file: URL, line: Int, in editor: URL, fallback: @escaping @MainActor @Sendable () -> Void) {
+        guard let command = command(for: file, line: line, editor: editor) else { fallback(); return }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        try? process.run()
+        process.executableURL = command.tool
+        process.arguments = command.arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { finished in
+            guard finished.terminationStatus != 0 else { return }
+            Task { @MainActor in fallback() }
+        }
+        do { try process.run() } catch { fallback() }
     }
 }

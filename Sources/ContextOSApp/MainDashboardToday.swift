@@ -140,7 +140,7 @@ struct TodayDashboard: View {
         VStack(alignment: .leading, spacing: 16) {
             if TodayDashboardData.isFirstRun(collection: collecting, fresh: model.hasFreshConcurrentUsage(), snapshot: usage,
                                              savingsKnown: model.savingsDisplayAvailable, optimizations: model.queryCount)
-                && model.contextUse.week.isEmpty {
+                && model.contextUse.week.isEmpty && !model.contextUse.week.deliveredOnItsOwn {
                 firstRun
             } else {
                 TodayStatusBanner(period: $ui.period).panelEntrance(0)
@@ -189,6 +189,11 @@ struct TodayDashboard: View {
                 Label("큰 파일은 목차 먼저 · \(figures.outlines.formatted())회", systemImage: "list.bullet.indent")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 4)
                     .help("2만 자가 넘는 코드 파일을 통째로 읽으려 할 때, 함수 목차를 먼저 준 횟수예요.")
+            }
+            if figures.followUps > 0 {
+                Label("검색 뒤 정의 · \(figures.followUps.formatted())회", systemImage: "text.magnifyingglass")
+                    .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    .help("AI가 검색한 뒤, 찾은 이름의 정의를 함께 보낸 횟수예요.")
             }
             if let memory = figures.memoryLine {
                 Label(memory, systemImage: "bookmark")
@@ -487,7 +492,7 @@ private struct IndexRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("빌드 로그") {
-                BuildLogWindow.show(debtProject: status.root, hidePrivateDetails: hidePrivateDetails)
+                BuildLogWindow.show(tab: .buildLog, hidePrivateDetails: hidePrivateDetails)
             }
             .buttonStyle(PanelPressStyle())
             .font(.system(size: 11.5, weight: .medium))
@@ -527,7 +532,7 @@ private extension View {
 }
 
 /// 뭉치 and ContextOS's own status, with the period every figure follows.
-private struct TodayStatusBanner: View {
+struct TodayStatusBanner: View {
     @EnvironmentObject private var model: DashboardModel
     @ObservedObject private var settings = AppSettings.shared
     @Binding var period: DashboardPeriod
@@ -600,7 +605,8 @@ private struct TodayStatusBanner: View {
         var parts: [String] = []
         let connected = model.agents.filter { $0.connection.isConfigured }.map(\.name)
         // The reasons come from the same list the popover shows under "확인할 것".
-        let reasons = ContextHealth.attentionReasons(configured: !connected.isEmpty, runtime: model.runtimeCheck)
+        let reasons = ContextHealth.attentionReasons(configured: !connected.isEmpty, runtime: model.runtimeCheck,
+                                                     agentsKnown: model.agentsKnown || !model.agents.isEmpty)
         if !connected.isEmpty { parts.append(connected.joined(separator: " · ") + " 연결됨") }
         parts += reasons
         parts.append(model.contextUse.lastCall.map { "AI의 마지막 요청 " + LiveHeader.ago($0, now: now) } ?? "AI의 요청 기록 없음")

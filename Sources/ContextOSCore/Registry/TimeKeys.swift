@@ -91,6 +91,16 @@ public enum TimeKeys {
         return calendar.startOfDay(for: Date(timeIntervalSince1970: epoch)).timeIntervalSince1970
     }
 
+    /// Local midnight `days` calendar days before the day containing `epoch`.
+    /// Not `epoch - days * 86_400`: a day lasts 23 or 25 hours when clocks change.
+    public static func localStartOfDay(_ epoch: Double, daysBefore days: Int, timeZone: TimeZone = .current) -> Double {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = calendar.startOfDay(for: Date(timeIntervalSince1970: epoch))
+        let day = calendar.date(byAdding: .day, value: -days, to: today) ?? today
+        return calendar.startOfDay(for: day).timeIntervalSince1970
+    }
+
     /// `yyyy-MM-dd` from components, zero-padded without a formatter.
     public static func dayKey(year: Int, month: Int, day: Int) -> String {
         func pad2(_ v: Int) -> String { v < 10 ? "0\(v)" : "\(v)" }

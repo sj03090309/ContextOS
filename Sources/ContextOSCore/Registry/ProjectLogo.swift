@@ -52,7 +52,16 @@ public enum ProjectLogo {
     /// The best logo file in `root`, or nil when the project has none.
     public static func find(in root: URL, maxDepth: Int = 3) -> URL? {
         let fm = FileManager.default
-        for relative in conventional {
+        var realFolders: [String: Bool] = ["": true]
+        /// Whether every folder of `path` below the root is a folder, not a link.
+        func isReal(_ path: String) -> Bool {
+            if let known = realFolders[path] { return known }
+            let parent = (path as NSString).deletingLastPathComponent
+            let real = isReal(parent) && FileStatus(path: root.appendingPathComponent(path).path)?.isDirectory == true
+            realFolders[path] = real
+            return real
+        }
+        for relative in conventional where isReal((relative as NSString).deletingLastPathComponent) {
             let url = root.appendingPathComponent(relative)
             if isFile(url) { return url }
         }

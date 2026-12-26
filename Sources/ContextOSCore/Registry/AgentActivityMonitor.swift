@@ -132,6 +132,10 @@ public final class AgentActivityMonitor: @unchecked Sendable {
     public func noteWrite(atPath path: String) -> Bool {
         guard AgentLogCollectionPolicy.isEnabled else { return false }
         guard isSessionLog(path), let written = Self.modificationDate(path) else { return false }
+        // The scan refuses a linked log folder; an event below it is refused too.
+        let root = home.appendingPathComponent(
+            agent(ofLog: URL(fileURLWithPath: path)) == "Codex" ? ".codex/sessions" : ".claude/projects")
+        guard Self.realDirectory(root), Self.realDirectory(root.deletingLastPathComponent()) else { return false }
         lock.lock(); defer { lock.unlock() }
         knownLogs[path] = written
         if let h = hottest, h.url.path != path, h.mtime > written { return true }

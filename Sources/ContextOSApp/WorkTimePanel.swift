@@ -124,7 +124,7 @@ struct WorkTimePanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                DevelopmentTimeCard(snapshot: model.estimatedActivity, status: model.developmentTimeStatus,
+                DevelopmentTimeCard(snapshot: model.todayActivity(), status: model.developmentTimeStatus,
                                     recording: model.foregroundEnabled && model.estimatedActivity.phase == .active)
                 EditorUsageCard(entries: EditorUsageEntry.ranked(model.editorNanoseconds), icons: editorIcons,
                                 recordingEnabled: model.foregroundEnabled)
@@ -158,6 +158,7 @@ struct WorkTimePanel: View {
 /// Controls live in settings, away from the user's time report.
 struct WorkTimeSettings: View {
     @ObservedObject var model: WorkTimeController
+    @State private var timerShown = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("코딩한 시간").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -186,6 +187,10 @@ struct WorkTimeSettings: View {
                     }.buttonStyle(PanelPressStyle())
                 }.font(.system(size: 11)).padding(.top, 8)
                     .help("직접 켜는 별도 타이머예요. 오늘 코딩한 시간에 더하지 않아요.")
+                    .onAppear { timerShown = true; model.setTimerVisible(NSApp.isActive) }
+                    .onDisappear { timerShown = false; model.setTimerVisible(false) }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if timerShown { model.setTimerVisible(true) } }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.setTimerVisible(false) }
             }.font(.system(size: 11))
         }
     }

@@ -47,7 +47,7 @@ public struct ObservationReceiverLease: Sendable {
     public mutating func invalidate() { generation = UUID(); isReady = false }
 }
 
-public enum BridgeError: Error { case invalidPacket, unsafeLocation, socketFailure }
+public enum BridgeError: Error { case invalidPacket, unsafeLocation, socketFailure, receiverBusy }
 public enum ObservationBridgeEvent: Sendable { case ready, packet(ObservationPacket), disconnected(String?), failed }
 
 /// In-memory counts only. Nonce/sequence/focus are never converted into time.
@@ -100,7 +100,13 @@ public final class ObservationBridgeServer: @unchecked Sendable {
     private var clients: [Int32: Client] = [:]
     private var ownedPath: String?
     private var ownedInode: ino_t?
-    public init(callback: @escaping @Sendable (ObservationBridgeEvent) -> Void) { self.callback = callback }
+    private let withoutReceiver: (@Sendable () -> Void)?
+    /// `withoutReceiver` is called instead of `.failed` when this process owns
+    /// the activity file but cannot open the socket; it then keeps the lease.
+    public init(callback: @escaping @Sendable (ObservationBridgeEvent) -> Void,
+                withoutReceiver: (@Sendable () -> Void)? = nil) {
+        self.callback = callback; self.withoutReceiver = withoutReceiver
+    }
     public func start(directory: URL) { queue.async { self.open(directory) } }
     public func publish(_ snapshot: EstimatedActivitySnapshot) {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .millisecondsSince1970
@@ -118,7 +124,7 @@ public final class ObservationBridgeServer: @unchecked Sendable {
     /// App termination cleanup; callbacks never synchronously wait for the main queue.
     public func stopSynchronously() { queue.sync { self.shutdown() } }
     private func open(_ directory: URL) {
-        guard socketFD == -1 else { return }
+        guard socketFD == -1, leaseFD == -1 else { return }
         do {
             let fm = FileManager.default
             var status = stat()
@@ -137,25 +143,36 @@ public final class ObservationBridgeServer: @unchecked Sendable {
             guard fstat(lockFD, &status) == 0, status.st_uid == getuid(),
                   status.st_mode & S_IFMT == S_IFREG, status.st_mode & 0o077 == 0,
                   status.st_nlink == 1, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw BridgeError.unsafeLocation }
-            let path = directory.appendingPathComponent("observations.sock").path
-            guard path.utf8.count < 104 else { throw BridgeError.unsafeLocation }
-            try recoverStaleSocket(path)
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else { throw BridgeError.socketFailure }
-            socketFD = fd
-            var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
-            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-            withUnsafeMutableBytes(of: &address.sun_path) { bytes in
-                path.utf8CString.withUnsafeBytes { source in bytes.copyBytes(from: source) }
+            do { try listen(in: directory) }
+            catch BridgeError.receiverBusy { throw BridgeError.receiverBusy } // another receiver may own the file too
+            catch {
+                guard let withoutReceiver else { throw error }
+                closeListener(); withoutReceiver()
             }
-            let result = withUnsafePointer(to: &address) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-            guard result == 0 else { throw BridgeError.socketFailure }
-            ownedPath = path
-            if lstat(path, &status) == 0 { ownedInode = status.st_ino }
-            guard chmod(path, 0o600) == 0, listen(fd, 4) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw BridgeError.socketFailure }
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            listener = source; source.setEventHandler { [weak self] in self?.acceptClients() }; callback(.ready); source.resume()
         } catch { shutdown(); callback(.failed) }
+    }
+    /// The socket is only for editor extensions. A home folder too long for a
+    /// socket path must not stop the measurement that needs no extension.
+    private func listen(in directory: URL) throws {
+        var status = stat()
+        let path = directory.appendingPathComponent("observations.sock").path
+        guard path.utf8.count < 104 else { throw BridgeError.unsafeLocation }
+        try recoverStaleSocket(path)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw BridgeError.socketFailure }
+        socketFD = fd
+        var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { bytes in
+            path.utf8CString.withUnsafeBytes { source in bytes.copyBytes(from: source) }
+        }
+        let result = withUnsafePointer(to: &address) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        guard result == 0 else { throw BridgeError.socketFailure }
+        ownedPath = path
+        if lstat(path, &status) == 0 { ownedInode = status.st_ino }
+        guard chmod(path, 0o600) == 0, Darwin.listen(fd, 4) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw BridgeError.socketFailure }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        listener = source; source.setEventHandler { [weak self] in self?.acceptClients() }; callback(.ready); source.resume()
     }
     private func recoverStaleSocket(_ path: String) throws {
         var before = stat()
@@ -176,7 +193,7 @@ public final class ObservationBridgeServer: @unchecked Sendable {
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         // A live listener, access failure, or any ambiguous result is preserved.
-        guard result == -1, errno == ECONNREFUSED else { throw BridgeError.unsafeLocation }
+        guard result == -1, errno == ECONNREFUSED else { throw BridgeError.receiverBusy }
         var after = stat()
         guard lstat(path, &after) == 0, before.st_dev == after.st_dev,
               before.st_ino == after.st_ino, after.st_uid == getuid(),
@@ -190,8 +207,10 @@ public final class ObservationBridgeServer: @unchecked Sendable {
             var uid: uid_t = 0, gid: gid_t = 0
             guard clients.count < 4, getpeereid(fd, &uid, &gid) == 0, uid == getuid(),
                   fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { close(fd); continue }
+            // This fails for a peer that is already gone. Writing to it would
+            // then end the process with SIGPIPE, so it never becomes a client.
             var one: Int32 = 1
-            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else { close(fd); continue }
             let client = Client(fd); clients[fd] = client
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
             client.source = source; source.setEventHandler { [weak self] in self?.readClient(fd) }; source.resume()
@@ -208,19 +227,18 @@ public final class ObservationBridgeServer: @unchecked Sendable {
     private func readClient(_ fd: Int32) {
         guard let client = clients[fd] else { return }
         var bytes = [UInt8](repeating: 0, count: 1024)
-        // One bounded read per dispatch turn, at most four complete packets.
+        // One bounded read per dispatch turn. With at most 1 KiB left over from
+        // before, that also bounds the packets handled: an extension's queued
+        // packets arrive together after a pause, and an invalid one ends it.
         let n = Darwin.read(fd, &bytes, bytes.count)
         if n == 0 { drop(fd); return }
         if n < 0 { if errno != EAGAIN && errno != EWOULDBLOCK { drop(fd) }; return }
         client.buffer.append(contentsOf: bytes.prefix(n))
-        var packets = 0
         while let newline = client.buffer.firstIndex(of: 10) {
-            packets += 1
             let tick = DispatchTime.now().uptimeNanoseconds
             if tick - client.windowStart >= 1_000_000_000 { client.windowStart = tick; client.packetCount = 0 }
             client.packetCount += 1
             guard client.packetCount <= 64 else { drop(fd); return }
-            guard packets <= 4 else { drop(fd); return }
             let frame = client.buffer.prefix(upTo: newline)
             do {
                 let packet = try ObservationPacket.decode(Data(frame))
@@ -239,6 +257,10 @@ public final class ObservationBridgeServer: @unchecked Sendable {
     }
     private func shutdown() {
         for fd in Array(clients.keys) { drop(fd) }
+        closeListener()
+        if leaseFD >= 0 { close(leaseFD); leaseFD = -1 }
+    }
+    private func closeListener() {
         listener?.cancel(); listener = nil
         if socketFD >= 0 { close(socketFD); socketFD = -1 }
         if let path = ownedPath {
@@ -246,6 +268,5 @@ public final class ObservationBridgeServer: @unchecked Sendable {
             if lstat(path, &status) == 0, status.st_ino == ownedInode, (status.st_mode & S_IFMT) == S_IFSOCK { unlink(path) }
             ownedPath = nil; ownedInode = nil
         }
-        if leaseFD >= 0 { close(leaseFD); leaseFD = -1 }
     }
 }

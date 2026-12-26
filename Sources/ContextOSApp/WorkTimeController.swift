@@ -40,6 +40,15 @@ final class WorkTimeController: ObservableObject {
     private var automaticActivityRequested: Bool { foregroundEnabled && !terminating }
     private var observationSuspended: Bool { !suspensionReasons.isEmpty || terminating }
     private var isProductionApp: Bool { Bundle.main.bundleIdentifier == "com.contextos.app" }
+    /// Saved activity needs exclusive ownership; other builds keep it in memory.
+    private var savesActivity: Bool { isProductionApp || activityHome != nil }
+    private let activityHome: URL?
+    private let receiverRetryDelay: TimeInterval
+    private var receiverRetry: Timer?
+    private var supportFolder: URL {
+        (activityHome ?? FileManager.default.homeDirectoryForCurrentUser)
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+    }
     private static func currentSystemSuspensions() -> Set<SuspensionReason> {
         var reasons: Set<SuspensionReason> = []
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
@@ -67,7 +76,7 @@ final class WorkTimeController: ObservableObject {
         }
     }
     private var activityFile: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ContextOS/Activity/activity-day-v1.json")
+        supportFolder.appendingPathComponent("ContextOS/Activity/activity-day-v1.json")
     }
     private func activityPoint(_ body: (inout EstimatedActivityLedger, UInt64, Date) -> Void) {
         let wall = now(), tick = uptimeNanoseconds()
@@ -90,7 +99,7 @@ final class WorkTimeController: ObservableObject {
     /// Only elapsed time since input is sampled; no event tap or input contents.
     @discardableResult func refreshActivity() -> Bool {
         guard automaticActivityRequested, !observationSuspended,
-              !isProductionApp || receiverLease.isReady else { return false }
+              !savesActivity || receiverLease.isReady else { return false }
         let focused = foregroundEnabled && ForegroundEditors.label(for: frontmostBundleIdentifier()) != nil
         let idle = focused ? secondsSinceLastInput() : 0
         nativeSequence += 1
@@ -126,7 +135,10 @@ final class WorkTimeController: ObservableObject {
          }, preferences: UserDefaults = .standard,
          uptimeNanoseconds: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
          now: @escaping () -> Date = Date.init,
-         initialSuspensions: Set<SuspensionReason>? = nil) {
+         initialSuspensions: Set<SuspensionReason>? = nil,
+         activityHome: URL? = nil, receiverRetryDelay: TimeInterval = 60) {
+        self.activityHome = activityHome
+        self.receiverRetryDelay = receiverRetryDelay
         self.workspaceNotifications = workspaceNotifications ?? NSWorkspace.shared.notificationCenter
         self.distributedNotifications = distributedNotifications ?? DistributedNotificationCenter.default()
         self.applicationNotifications = applicationNotifications
@@ -140,6 +152,9 @@ final class WorkTimeController: ObservableObject {
         estimatedActivity = activityLedger.snapshot
         if let initialSuspensions { suspensionReasons = initialSuspensions }
         else if restoreConnections && isProductionApp { suspensionReasons = Self.currentSystemSuspensions() }
+        // Whatever is off now, someone must hear the unlock, or the reason
+        // would stay and block the timer and a later opt-in.
+        if !suspensionReasons.isEmpty { ensureBoundaries() }
         guard restoreConnections, isProductionApp || preferences !== UserDefaults.standard else { return }
         // Development observation defaults on; an explicit off choice survives.
         // Extension signals remain a separate, optional preference.
@@ -170,7 +185,8 @@ final class WorkTimeController: ObservableObject {
     }
     /// The master preference owns observation; an IDE never needs an extension.
     private func reconcileActivityReceiver() {
-        guard isProductionApp else { refreshActivity(); return }
+        receiverRetry?.invalidate(); receiverRetry = nil
+        guard savesActivity else { refreshActivity(); return }
         guard automaticActivityRequested != (bridgeServer != nil) else { refreshActivity(); return }
         let ownedPersistence = receiverLease.isReady
         let generation = receiverLease.begin()
@@ -181,29 +197,7 @@ final class WorkTimeController: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.automaticActivityRequested, self.receiverLease.accepts(generation) else { return }
                     switch event {
-                    case .ready:
-                        do {
-                            let directory = self.activityFile.deletingLastPathComponent()
-                            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                            var status = stat()
-                            guard lstat(directory.path, &status) == 0, status.st_uid == getuid(), status.st_mode & S_IFMT == S_IFDIR, status.st_mode & 0o077 == 0 else { throw BridgeError.unsafeLocation }
-                            let legacy = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ContextOS Observation Candidate/activity-day-v1.json")
-                            try EstimatedActivityStore.importLegacyIfAbsent(from: legacy, to: self.activityFile, now: self.now(), timeZone: .current)
-                            if let stored = try EstimatedActivityStore.read(from: self.activityFile) {
-                                self.activityLedger.restore(stored, now: self.now(), timeZone: .current,
-                                                            preservingCurrentAggregate: true)
-                            }
-                            self.receiverLease.ready(generation)
-                            self.bridgeStatus = self.bridgeEnabled ? "VS Code 확장 신호 대기" : "확장 연결 꺼짐"
-                            self.publishActivity()
-                            self.refreshActivity()
-                        } catch {
-                            self.receiverLease.invalidate()
-                            self.activityStoreStatus = "활동 저장 준비 실패 · 기존 기록 보존"
-                            self.bridgeStatus = "활동 저장 준비 실패 · 기존 기록 보존"
-                            self.suspendAutomaticActivity()
-                            self.bridgeServer?.stop(); self.bridgeServer = nil; self.releaseUnusedBoundaries()
-                        }
+                    case .ready: self.storageReady(generation, receiving: true)
                     case .packet(let packet):
                         guard self.bridgeEnabled, !self.observationSuspended, self.receiverLease.isReady else { return }
                         // Additional callbacks request a fresh native sample. They
@@ -227,11 +221,17 @@ final class WorkTimeController: ObservableObject {
                         self.bridgeStatus = "수신 시작 실패 · 기존 경로 보존"
                         self.suspendAutomaticActivity()
                         self.bridgeServer = nil; self.releaseUnusedBoundaries()
+                        self.retryReceiverLater()
                     }
+                }
+            } withoutReceiver: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.automaticActivityRequested, self.receiverLease.accepts(generation) else { return }
+                    self.storageReady(generation, receiving: false)
                 }
             }
             bridgeServer = server
-            let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ContextOS Observation Candidate", isDirectory: true)
+            let directory = supportFolder.appendingPathComponent("ContextOS Observation Candidate", isDirectory: true)
             server.start(directory: directory)
         } else {
             activityPoint { ledger, tick, wall in ledger.disconnect(id: nil, tick: tick, wall: wall, timeZone: .current) }
@@ -240,12 +240,69 @@ final class WorkTimeController: ObservableObject {
             bridgeFocused = nil; bridgeStatus = "확장 연결 꺼짐"; releaseUnusedBoundaries()
         }
     }
+    /// This process owns the activity file: restore today's aggregate and measure.
+    private func storageReady(_ generation: UUID, receiving: Bool) {
+        do {
+            let directory = activityFile.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var status = stat()
+            guard lstat(directory.path, &status) == 0, status.st_uid == getuid(), status.st_mode & S_IFMT == S_IFDIR, status.st_mode & 0o077 == 0 else { throw BridgeError.unsafeLocation }
+            let legacy = supportFolder.appendingPathComponent("ContextOS Observation Candidate/activity-day-v1.json")
+            // Before the import, which only fills an absent file.
+            _ = try EstimatedActivityStore.readSettingDamagedAside(from: activityFile, now: now())
+            // An old candidate that cannot be read is left alone, not waited for.
+            _ = try? EstimatedActivityStore.importLegacyIfAbsent(from: legacy, to: activityFile, now: now(), timeZone: .current)
+            if let stored = try EstimatedActivityStore.read(from: activityFile) {
+                activityLedger.restore(stored, now: now(), timeZone: .current,
+                                        preservingCurrentAggregate: true)
+            }
+            receiverLease.ready(generation)
+            activityStoreStatus = nil
+            bridgeStatus = !receiving ? "확장 연결을 열 수 없음 · 시간 기록은 계속돼요"
+                : bridgeEnabled ? "VS Code 확장 신호 대기" : "확장 연결 꺼짐"
+            publishActivity()
+            refreshActivity()
+        } catch {
+            receiverLease.invalidate()
+            activityStoreStatus = "활동 저장 준비 실패 · 기존 기록 보존"
+            bridgeStatus = "활동 저장 준비 실패 · 기존 기록 보존"
+            suspendAutomaticActivity()
+            bridgeServer?.stop(); bridgeServer = nil; releaseUnusedBoundaries()
+            retryReceiverLater()
+        }
+    }
+    /// The cause may pass by itself, such as another receiver that quits.
+    private func retryReceiverLater() {
+        receiverRetry?.invalidate()
+        let timer = Timer(timeInterval: receiverRetryDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.receiverRetry = nil
+                guard self.automaticActivityRequested, !self.observationSuspended, self.bridgeServer == nil else { return }
+                self.reconcileActivityReceiver()
+            }
+        }
+        timer.tolerance = receiverRetryDelay * 0.1
+        receiverRetry = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    /// Today's estimate. While recording is off nothing moves the aggregate to
+    /// a new day, so a kept value may belong to an earlier one.
+    func todayActivity() -> EstimatedActivitySnapshot {
+        let now = now()
+        guard estimatedActivity.timeZoneID == TimeZone.current.identifier,
+              estimatedActivity.day == EstimatedActivitySnapshot.dayKey(now, zone: .current) else {
+            return EstimatedActivitySnapshot(now: now)
+        }
+        return estimatedActivity
+    }
     private(set) var lastPublishTick: UInt64 = 0
     private var drawSamples: [Double] = []
     private var ledger = MeasuredTimeLedger()
     private(set) var editorNanoseconds: [String: UInt64] = [:]
     private var foregroundPartial = false
     private var uiVisible = false
+    private var timerVisible = false
     private var timer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var boundaries: [(NotificationCenter, NSObjectProtocol)] = []
@@ -254,6 +311,8 @@ final class WorkTimeController: ObservableObject {
     private var interrupted = false
 
     func setUIVisible(_ visible: Bool) { uiVisible = visible; capture(); schedule() }
+    /// The manual timer in settings shows seconds, so it needs them while it runs.
+    func setTimerVisible(_ visible: Bool) { timerVisible = visible; capture(); schedule() }
 
     func startManual() {
         guard !manualRunning, !observationSuspended else { return }
@@ -433,6 +492,7 @@ final class WorkTimeController: ObservableObject {
                     if ownedPersistence { try? EstimatedActivityStore.write(self.estimatedActivity, to: self.activityFile) }
                     // Freeze and persist before relinquishing the exclusive receiver.
                     self.receiverLease.invalidate()
+                    self.receiverRetry?.invalidate(); self.receiverRetry = nil
                     self.timer?.invalidate(); self.timer = nil
                     self.bridgeServer?.stopSynchronously(); self.bridgeServer = nil
                     return
@@ -448,12 +508,12 @@ final class WorkTimeController: ObservableObject {
         boundaries.removeAll()
     }
     private func schedule() {
-        let automaticReady = automaticActivityRequested && (receiverLease.isReady || !isProductionApp)
+        let automaticReady = automaticActivityRequested && (receiverLease.isReady || !savesActivity)
         guard !observationSuspended && (manualRunning || editorLabel != nil || automaticReady) else {
             timer?.invalidate(); timer = nil; return
         }
         // One checkpoint updates both daily activity and per-run measurements.
-        let interval: TimeInterval = uiVisible ? 1 : automaticReady ? 5 : 60
+        let interval: TimeInterval = uiVisible || (timerVisible && manualRunning) ? 1 : automaticReady ? 5 : 60
         guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in

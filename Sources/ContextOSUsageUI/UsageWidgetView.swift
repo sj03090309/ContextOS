@@ -119,20 +119,24 @@ public struct UsageWidgetView: View {
     /// day. Nor while the day is still being read: the app hides it then too,
     /// a total that is not all there yet reads as a quiet day.
     private var dayComparison: WidgetDayComparison? {
-        old || snapshot.health == "기록 집계 중" ? nil
+        old || reading ? nil
             : WidgetDayComparison(today: snapshot.today, yesterday: snapshot.yesterday)
     }
-    private var old: Bool { snapshot.stale(at: now) }
+    private var reading: Bool { snapshot.providers.contains { $0.isCollecting == true } }
+    /// Never connected, or collection turned off: there are no figures that
+    /// could be old, however long ago that was saved.
+    private var paused: Bool { !snapshot.providers.isEmpty && snapshot.providers.allSatisfy { $0.state == .paused } }
+    private var old: Bool { !snapshot.providers.isEmpty && !paused && snapshot.stale(at: now) }
     private var status: String {
         let value: String
         if old { value = "오래됨" }
         else if snapshot.providers.isEmpty { value = "연결 필요" }
-        else if snapshot.providers.allSatisfy({ $0.state == .paused }) { value = "로그 집계 꺼짐" }
+        else if paused { value = "로그 집계 꺼짐" }
         else if snapshot.providers.allSatisfy({ $0.state == .unsupported }) { value = "지원 안 됨" }
         else if snapshot.providers.contains(where: { $0.state == .unavailable }) {
             value = snapshot.today == nil ? "연결 끊김" : "일부 수집 불가"
         } else if snapshot.providers.contains(where: { $0.state == .partial }) {
-            value = snapshot.health == "기록 집계 중" ? "집계 중" : "일부 기록"
+            value = reading ? "집계 중" : "일부 기록"
         }
         else { value = snapshot.today == nil ? "기록 없음" : "정상" }
         return snapshot.isSample ? (value == "정상" ? "샘플 · 실제값 아님" : "샘플 · " + value) : value
@@ -143,13 +147,13 @@ public struct UsageWidgetView: View {
         VStack(alignment: .leading, spacing: contentSpacing) {
             switch size {
             case .small:
-                title(showsTime ? selectedMetric.label : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
+                title(showsTime ? metricTitle : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
                 VStack(alignment: .leading, spacing: 2) {
                     headline(snapshot.today, tokenPoints: 36, timePoints: 30)
                     if !showsTime, let dayComparison { comparisonLine(dayComparison).transition(.identity) }
                 }
             case .medium:
-                title(showsTime ? selectedMetric.label : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
+                title(showsTime ? metricTitle : old ? "마지막 집계 토큰" : "오늘 토큰", branded: true)
                 if showsTime {
                     headline(snapshot.today, tokenPoints: 38, timePoints: 38)
                     HStack(alignment: .firstTextBaseline) {
@@ -177,7 +181,7 @@ public struct UsageWidgetView: View {
                 }
             case .large:
                 VStack(alignment: .leading, spacing: 4) {
-                    title(showsTime ? selectedMetric.label : "7일 토큰", branded: true)
+                    title(showsTime ? metricTitle : "7일 토큰", branded: true)
                     headline(snapshot.weekTotal, tokenPoints: 38, timePoints: 38)
                 }
                 if showsTime {
@@ -243,7 +247,7 @@ public struct UsageWidgetView: View {
             .lineLimit(1).minimumScaleFactor(showsTime ? 0.7 : 0.65)
             .contentTransition(.identity)
             .transition(.identity)
-            .accessibilityLabel(showsTime ? selectedMetric.label : tokens.map { "\($0) 토큰" } ?? "확인 가능한 집계 없음")
+            .accessibilityLabel(showsTime ? metricTitle : tokens.map { "\($0) 토큰" } ?? "확인 가능한 집계 없음")
             .accessibilityValue(showsTime ? selectedNanoseconds == nil ? "확인 가능한 관측 없음" : duration : "")
     }
     private var empty: some View {
@@ -366,12 +370,22 @@ public struct UsageWidgetView: View {
         if selectedMetric == .activity { return snapshot.timing?.activity?.generatedAt ?? snapshot.generatedAt }
         return showsTime ? snapshot.timing?.generatedAt ?? snapshot.generatedAt : snapshot.generatedAt
     }
+    /// The saved figure is from another day than the one the widget shows.
+    private var stampIsAnotherDay: Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: snapshot.timeZoneID) ?? .current
+        return !calendar.isDate(footerStamp, inSameDayAs: now)
+    }
+    /// "오늘 활동" only for today's; `label` alone would call any day today.
+    private var metricTitle: String {
+        selectedMetric == .activity && snapshot.timing?.activity != nil && stampIsAnotherDay ? "마지막 활동 · 추정" : selectedMetric.label
+    }
     private var footerStampFormat: Date.FormatStyle {
-        !showsTime && old ? .dateTime.month().day().hour().minute() : .dateTime.hour().minute()
+        !showsTime && old || stampIsAnotherDay ? .dateTime.month().day().hour().minute() : .dateTime.hour().minute()
     }
     private var footerAccessibilityLabel: String {
         if showsTime {
-            return "\(selectedMetric.label). \(footerLabel). 표시 기준 \(footerStamp.formatted(date: .abbreviated, time: .shortened))."
+            return "\(metricTitle). \(footerLabel). 표시 기준 \(footerStamp.formatted(date: .abbreviated, time: .shortened))."
         }
         return "\(status). 마지막 집계 \(snapshot.generatedAt.formatted(date: .abbreviated, time: .shortened))."
     }

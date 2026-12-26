@@ -388,7 +388,7 @@ private struct PopoverDevelopmentRow: View {
     let open: () -> Void
 
     var body: some View {
-        let activity = model.estimatedActivity
+        let activity = model.todayActivity()
         let value = activity.estimatedNanoseconds.map { DashboardDuration.text($0) }
         PopoverRow(symbol: "clock", tint: Brand.accent, title: "코딩한 시간 · 추정",
                    value: value.map { $0 + (activity.partial ? " · 일부 기록" : "") } ?? model.developmentTimeStatus,

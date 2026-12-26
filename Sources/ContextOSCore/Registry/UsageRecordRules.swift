@@ -141,6 +141,28 @@ enum UsageRecordRules {
                               usage.cachedInput, usage.total].contains(.invalid)
     }
 
+    /// Record types that never report tokens, however long they are.
+    private static let claudeWithoutUsage: Set<String> = ["user", "attachment", "system", "queue-operation",
+        "file-history-snapshot", "file-history-delta", "api-request-blob"]
+    private static let codexWithoutUsage: Set<String> = ["response_item", "world_state", "compacted",
+        "inter_agent_communication_metadata"]
+
+    /// Whether a line skipped for its length may have been a usage record,
+    /// judged by the type at its start. An unknown type may be one.
+    static func mayCarryUsage(oversized prefix: UnsafeRawBufferPointer, claude: Bool) -> Bool {
+        guard let type = LineReader.envelopeType(in: prefix) else { return true }
+        return !(claude ? claudeWithoutUsage : codexWithoutUsage).contains(type)
+    }
+
+    /// FNV-1a. Unlike `Hasher` it gives the same value on every launch.
+    static func stableHash(_ text: String) -> UInt64 {
+        var text = text
+        return text.withUTF8 { stableHash(UnsafeRawBufferPointer($0)) }
+    }
+    static func stableHash(_ bytes: UnsafeRawBufferPointer, seed: UInt64 = 0xcbf2_9ce4_8422_2325) -> UInt64 {
+        bytes.reduce(seed) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+    }
+
     /// Raw-byte markers of a line that may carry usage. A line that fails to
     /// parse at all is a failed usage line only when it holds one of these.
     static let claudeUsageMarkers = ["\"usage\""]

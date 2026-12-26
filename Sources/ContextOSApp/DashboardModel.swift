@@ -43,8 +43,6 @@ final class DashboardModel: ObservableObject {
     private let widgetPublisher = WidgetSnapshotPublisher()
     private var pendingWidgetPreferenceChange = false
     private var timeSubscriptions = Set<AnyCancellable>()
-    private var lastTimeStates: [TimeObservationState] = []
-    private var lastActivityPhase: EstimatedActivitySnapshot.Phase?
     private let tokenRefresh = UsageRefreshCoalescer()
     private var evaluatingWorking = false
     private var pendingWorkingEvaluation = false
@@ -124,7 +122,15 @@ final class DashboardModel: ObservableObject {
     @Published var runtimeCheck: RuntimeCheck = .unknown { didSet { updateHealth() } }
     /// The status line and menu-bar dot, derived from the three facts above.
     @Published private(set) var health: ContextHealth = .unknown
-    private var agentsKnown = false
+    /// False until tools were looked for once, so "none found" is never a guess.
+    @Published private(set) var agentsKnown = false
+    /// Reads which tools are present and configured; replaced in tests.
+    var detectPresence: @Sendable () -> [DetectedAgent] = { AgentDetector.detect() }
+    /// Reads one calendar day's work from Git; nil when it could not be read.
+    var readDay: @Sendable (_ day: String) async -> DayDetail? = { await DashboardModel.loadDayDetail($0) }
+    /// The last day picked, read again on a refresh; and the newest read of it.
+    private var pickedDay: String?
+    private var detailRequest = 0
     private var loadingIndexStatus = false
     private var runtimeCheckRunning = false
     @Published var todaySaved = 0
@@ -137,6 +143,8 @@ final class DashboardModel: ObservableObject {
     @Published var connected = false
     /// Token usage grouped by project, broken down per AI agent.
     @Published var projectUsage: [ProjectAIUsage] = []
+    /// What the projects left out of `projectUsage` add up to.
+    @Published var otherProjects = OtherProjects()
     /// AI tokens per local day (`yyyy-MM-dd`), for the calendar.
     @Published var tokensByDay: [String: Int] = [:]
     /// Code shipped over the last 7 days.
@@ -184,7 +192,7 @@ final class DashboardModel: ObservableObject {
     private var usageTimer: Timer?
     private var dashboardVisibility = DashboardVisibility()
     private var panelOpen: Bool { dashboardVisibility.isVisible }
-    private var historyVisible = false
+    private var historyVisible: Bool { dashboardVisibility.showsHistory }
     private var isRefreshingUsage = false
     private var isRefreshingSavings = false
     private var queuedSavingsRefresh: Bool?
@@ -262,10 +270,9 @@ final class DashboardModel: ObservableObject {
         scheduleUsageRefresh()
         WorkTimeController.shared.$snapshot.sink { [weak self] value in
             guard let self else { return }
-            let states = [value.manualState, value.foregroundState]
-            let changed = states != self.lastTimeStates || value.activity?.phase != self.lastActivityPhase
-            self.lastTimeStates = states; self.lastActivityPhase = value.activity?.phase
-            self.shareMeasuredTime(force: changed, timing: value)
+            // The publisher saves a changed state at once, and asks for a new
+            // timeline only when the widget shows that figure.
+            self.shareMeasuredTime(timing: value)
         }.store(in: &timeSubscriptions)
         WorkTimeController.shared.$smallMetric.dropFirst().removeDuplicates().sink { [weak self] value in
             self?.shareMeasuredTime(force: true, metric: value, preferenceChange: true)
@@ -291,7 +298,7 @@ final class DashboardModel: ObservableObject {
             pendingWorkingEvaluation = false; pendingWorkingRescan = false
             mascot.setWorking(false)
             live.update(.empty)
-            aiTokens = 0; projectUsage = []; historyFormatWarnings = []
+            aiTokens = 0; projectUsage = []; otherProjects = OtherProjects(); historyFormatWarnings = []
             // Stop observing new logs without hiding the already saved calendar.
             agents = agents.map { agent in
                 var agent = agent
@@ -324,10 +331,12 @@ final class DashboardModel: ObservableObject {
     }
 
     private func refreshAgentPresence() {
+        let detect = detectPresence
         Task {
-            let found = await Task.detached(priority: .utility) { AgentDetector.detect() }.value
+            let found = await Task.detached(priority: .utility) { detect() }.value
             // Presence/configuration can be shown without opening session logs.
-            if !agentLogCollectionEnabled {
+            // While logs are collected this only fills in for the first read.
+            if !agentLogCollectionEnabled || !agentsKnown {
                 agentsKnown = true
                 agents = found
                 connected = found.contains { $0.connection.isConfigured }
@@ -337,9 +346,12 @@ final class DashboardModel: ObservableObject {
 
     /// Coalesce existing log-write notifications; keep the slow timer as a
     /// recovery path. This is not a promise of a fixed physical-display latency.
-    private func queueTokenRefresh() {
+    private func queueTokenRefresh(reading: Bool = false) {
         guard !logCollectionSuspended else { return }
-        tokenRefresh.schedule(after: UsageRefreshCoalescer.delay(visible: panelOpen, conservingEnergy: conservingEnergy)) { [weak self] in
+        // A write that arrived meanwhile must not hold a backlog to its longer delay.
+        if reading { tokenRefresh.cancel() }
+        tokenRefresh.schedule(after: UsageRefreshCoalescer.delay(visible: panelOpen, conservingEnergy: conservingEnergy,
+                                                                 reading: reading)) { [weak self] in
             guard let self else { return }
             self.refreshSlow(includeWeek: false, priority: self.panelOpen ? .userInitiated : .utility)
         }
@@ -409,6 +421,7 @@ final class DashboardModel: ObservableObject {
         } else {
             refreshFast()
             refreshSlow(includeWeek: panelOpen && historyVisible, priority: .utility)
+            if !agentLogCollectionEnabled { refreshAgentPresence() }
             watchSessionLogs()
             rescanWorking()
             scheduleUsageRefresh()
@@ -419,9 +432,16 @@ final class DashboardModel: ObservableObject {
     /// The panel just opened: bring everything on it up to date now, then keep
     /// it live while it stays open.
     func panelDidOpen(_ surface: DashboardSurface = .popover) {
-        guard dashboardVisibility.open(surface) else { return }
+        // With collection off nothing else looks at the tools again, and the
+        // person may have just connected one or approved Codex's hook.
+        if !agentLogCollectionEnabled { refreshAgentPresence() }
+        let hadHistory = historyVisible
+        guard dashboardVisibility.open(surface) else {
+            if historyVisible && !hadHistory { refreshHistory() }
+            return
+        }
         tokenRefresh.cancel() // opening reads immediately, including pending writes
-        dayDetails = [:]
+        rereadDayDetails()
         refreshFast(forceHistory: true)
         refreshSlow(includeWeek: historyVisible, priority: .userInitiated)
         rescanWorking()
@@ -438,13 +458,15 @@ final class DashboardModel: ObservableObject {
         scheduleUsageRefresh()
     }
 
-    func setHistoryVisible(_ visible: Bool) {
-        guard historyVisible != visible else { return }
-        historyVisible = visible
-        if visible && panelOpen {
-            if agentLogCollectionEnabled { refreshSlow(includeWeek: true, priority: .userInitiated) }
-            else { refreshFast(forceHistory: true) }
-        }
+    func setHistoryVisible(_ visible: Bool, surface: DashboardSurface) {
+        let hadHistory = historyVisible
+        dashboardVisibility.setHistory(visible, on: surface)
+        if historyVisible && !hadHistory { refreshHistory() }
+    }
+
+    private func refreshHistory() {
+        if agentLogCollectionEnabled { refreshSlow(includeWeek: true, priority: .userInitiated) }
+        else { refreshFast(forceHistory: true) }
     }
 
     private func scheduleUsageRefresh() {
@@ -477,6 +499,7 @@ final class DashboardModel: ObservableObject {
         refreshAgentPresence()
         checkRuntime()
         LogoStore.shared.reset()
+        rereadDayDetails()
         refreshFast(forceHistory: true)
         refreshSlow(force: true, includeWeek: historyVisible, priority: .userInitiated)
     }
@@ -621,7 +644,8 @@ final class DashboardModel: ObservableObject {
 
     // Cheap: savings counters from the local usage DB.
     private func refreshFast(forceHistory: Bool = false) {
-        guard !backgroundSuspended else { return }
+        // A preview or test model never opens the real database or logs.
+        guard servicesStarted, !backgroundSuspended else { return }
         // An older asynchronous read must not overwrite a newer count.
         guard !isRefreshingSavings else {
             queuedSavingsRefresh = forceHistory || queuedSavingsRefresh == true
@@ -663,6 +687,7 @@ final class DashboardModel: ObservableObject {
             update(\.tokensByDay, history.byDay)
             update(\.agentDayTokens, history.byAgentDay)
             if let week = s.week { update(\.week, week) }
+            if let projects = s.projects { showProjects(projects) }
         }
         update(\.queryCount, s.queryCount)
         markStatsChecked(force: force, now: now)
@@ -693,7 +718,7 @@ final class DashboardModel: ObservableObject {
     // Heavier: AI token usage (parses session logs) + agent detection, and — only
     // when the panel will show it — the week in code, which shells out to git.
     private func refreshSlow(force: Bool = false, includeWeek: Bool, priority: TaskPriority) {
-        guard !logCollectionSuspended else { return }
+        guard servicesStarted, !logCollectionSuspended else { return }
         // One at a time: a refresh that lands while another is still parsing
         // would only wait on the same lock and redo its work. Remember it instead.
         guard !isRefreshingUsage else {
@@ -727,7 +752,7 @@ final class DashboardModel: ObservableObject {
             agentsKnown = true
             update(\.agents, a.agents)
             update(\.connected, a.connected)
-            update(\.projectUsage, a.projectUsage)
+            showProjects(a.projectUsage)
             update(\.tokensByDay, a.tokensByDay)
             update(\.agentDayTokens, a.agentDayTokens)
             update(\.historyFormatWarnings, a.formatWarnings)
@@ -735,11 +760,18 @@ final class DashboardModel: ObservableObject {
             markStatsChecked(force: force)
             if usage.widget.providers.contains(where: { $0.isCollecting == true }) {
                 // Continue a bounded cold read even when no new log write arrives.
-                // The existing visible/background/low-power delays still apply.
-                queueTokenRefresh()
+                queueTokenRefresh(reading: true)
             }
         }
     }
+
+    /// The largest projects get a card; the rest still count towards the whole.
+    func showProjects(_ all: [ProjectAIUsage]) {
+        update(\.projectUsage, Array(all.prefix(Self.projectCards)))
+        let rest = all.dropFirst(Self.projectCards)
+        update(\.otherProjects, OtherProjects(count: rest.count, tokens: rest.reduce(0.0) { $0 + Double($1.total) }))
+    }
+    private static let projectCards = 8
 
     // MARK: - ContextOS status
 
@@ -759,9 +791,9 @@ final class DashboardModel: ObservableObject {
         guard servicesStarted, !runtimeCheckRunning, let executable = Bundle.main.executableURL else { return }
         runtimeCheckRunning = true
         Task {
-            let report = await Task.detached(priority: .utility) { RuntimeDoctor.inspect(executable: executable) }.value
+            let check = await Task.detached(priority: .utility) { RuntimeCheck.read(executable: executable) }.value
             runtimeCheckRunning = false
-            update(\.runtimeCheck, RuntimeCheck.from(report))
+            update(\.runtimeCheck, check)
         }
     }
 
@@ -785,17 +817,34 @@ final class DashboardModel: ObservableObject {
 
     /// Load a picked day's commits and lines, unless they are already known.
     func loadDetail(for day: String) {
-        let generation = collectionGeneration
+        pickedDay = day
         guard dayDetails[day] == nil else { return }
+        readDetail(for: day)
+    }
+
+    /// Commits may have been made since. The picked day keeps its figures until
+    /// the new ones arrive; the others are read again when they are picked.
+    private func rereadDayDetails() {
+        guard let day = pickedDay, dayDetails[day] != nil else { dayDetails = [:]; return }
+        dayDetails = dayDetails.filter { $0.key == day }
+        if historyVisible { readDetail(for: day) } else { dayDetails = [:] }
+    }
+
+    private func readDetail(for day: String) {
+        let generation = collectionGeneration, read = readDay
+        detailRequest += 1
+        let request = detailRequest
         Task(priority: .userInitiated) {
-            let detail = await Self.loadDayDetail(day)
-            guard generation == collectionGeneration else { return }
+            let detail = await read(day)
+            guard let detail, generation == collectionGeneration else { return }
+            // An older read of a day may only fill a gap, never replace.
+            guard request == detailRequest || dayDetails[day] == nil else { return }
             dayDetails[day] = detail
         }
     }
 
-    private nonisolated static func loadDayDetail(_ day: String) async -> DayDetail {
-        guard let usage = try? AgentSessionReader.historySnapshot() else { return DayDetail() }
+    private nonisolated static func loadDayDetail(_ day: String) async -> DayDetail? {
+        guard let usage = try? AgentSessionReader.historySnapshot() else { return nil }
         let log = BuildLogReader.log(since: BuildLogReader.dayStart(day), snapshot: usage)
         guard let entry = log.days.first(where: { $0.day == day }) else { return DayDetail() }
         return DayDetail(commits: entry.commits.count, added: entry.added, deleted: entry.deleted)
@@ -920,7 +969,13 @@ final class DashboardModel: ObservableObject {
         var contextUse: ContextUse?
         var history: AgentUsageSnapshot?
         var week: BuildSummary?
+        /// Every project in the saved history; nil when it was not read.
+        var projects: [ProjectAIUsage]?
         var unavailable = false
+    }
+    struct OtherProjects: Sendable, Equatable {
+        var count = 0
+        var tokens = 0.0
     }
     /// One calendar day's work in Git.
     struct DayDetail: Sendable, Equatable {
@@ -948,19 +1003,21 @@ final class DashboardModel: ObservableObject {
                 let totals = try store.checkedSavingsTotals(
                     since: Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)
                 let history = includeHistory ? try AgentSessionReader.checkedSavedSnapshot(from: store) : nil
-                // Two months of counters cover the calendar's current and previous month.
-                let since = ToolCallReport.period(days: 62).firstDay
+                // As long as the counters are kept: the calendar has no earliest
+                // month, and a tool's last call may be long ago.
+                let since = ToolCallReport.period(days: 365).firstDay
                 let use = ContextUse.make(rows: try store.toolCallRows(since: since),
                                           clientRows: try store.clientCallRows(since: since))
                 let weekStart = Calendar.current.date(byAdding: .day, value: -6,
                     to: Calendar.current.startOfDay(for: Date()))?.timeIntervalSince1970 ?? 0
-                let weekSaved = store.savingsByDay(since: weekStart).values.reduce(0, +)
+                let weekSaved = store.savingsByDay(since: weekStart).values.reduce(0) { Int(UsageNumbers.add(Int64($0), Int64($1))) }
                 return Savings(todaySaved: totals.todaySaved, weekSaved: weekSaved, totalSaved: totals.totalSaved,
                                queryCount: totals.queryCount, recent: try store.checkedRecentEvents(limit: 30),
                                contextUse: use, history: history)
             }
             if includeWeek, let history = result.history {
-                result.week = BuildLogReader.log(since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970 - 6 * 86_400), snapshot: history).summary
+                result.week = BuildLogReader.log(since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970, daysBefore: 6), snapshot: history).summary
+                result.projects = ProjectAITokenReader.topProjects(limit: .max, snapshot: history)
             }
             return result
         } catch {
@@ -981,14 +1038,14 @@ final class DashboardModel: ObservableObject {
         let usage = AgentSessionReader.snapshot(maxAge: 5, force: force)
         let week = includeWeek
             ? BuildLogReader.log(
-                since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970 - 6 * 86_400),
+                since: TimeKeys.localStartOfDay(Date().timeIntervalSince1970, daysBefore: 6),
                 snapshot: usage).summary
             : nil
         let agents = AgentDetector.detect(usage: usage)
         return AgentsUsage(aiTokens: usage.totalTokens,
                            agents: agents,
                            connected: agents.contains { $0.connection.isConfigured },
-                           projectUsage: ProjectAITokenReader.topProjects(snapshot: usage),
+                           projectUsage: ProjectAITokenReader.topProjects(limit: .max, snapshot: usage),
                            tokensByDay: usage.byDay,
                            agentDayTokens: usage.byAgentDay,
                            formatWarnings: usage.formatWarningAgents,
