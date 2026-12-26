@@ -77,7 +77,7 @@ struct BuildPeriodTests {
     @Test("labels are stable and distinct")
     func labels() {
         let labels = BuildPeriod.allCases.map(\.label)
-        #expect(labels == ["이번 주", "이번 달", "90일"])
+        #expect(labels == ["7일", "30일", "90일"])
         #expect(Set(labels).count == labels.count)
     }
 }

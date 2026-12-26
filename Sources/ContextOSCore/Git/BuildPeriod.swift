@@ -22,8 +22,9 @@ public enum BuildPeriod: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .week: return "이번 주"
-        case .month: return "이번 달"
+        // A rolling span, not the calendar week or month.
+        case .week: return "7일"
+        case .month: return "30일"
         case .quarter: return "90일"
         }
     }
@@ -31,7 +32,16 @@ public enum BuildPeriod: String, CaseIterable, Sendable {
     /// Epoch seconds this period starts at, snapped to local midnight so a day
     /// is either wholly in or wholly out.
     public func since(now: Double = Date().timeIntervalSince1970) -> Double {
-        TimeKeys.localStartOfDay(now - Double(days - 1) * 86_400)
+        since(now: now, timeZone: .current)
+    }
+
+    /// Counts calendar days: one is 23 or 25 hours long when clocks change.
+    func since(now: Double, timeZone: TimeZone) -> Double {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = calendar.startOfDay(for: Date(timeIntervalSince1970: now))
+        let first = calendar.date(byAdding: .day, value: 1 - days, to: today) ?? today
+        return calendar.startOfDay(for: first).timeIntervalSince1970
     }
 
     /// The narrowest period that reaches back far enough to include `day`, or

@@ -17,6 +17,10 @@ public struct BuildCommit: Sendable, Identifiable {
     /// session that was live in this project when the commit was made.
     public var agents: [String]
 
+    /// The full object name when known: what tells a commit seen from two
+    /// checkouts apart from two commits.
+    var objectName = ""
+
     public var id: String { project + ":" + hash }
     public var isAIAssisted: Bool { !agents.isEmpty }
 
@@ -105,12 +109,15 @@ public enum BuildLogReader {
     /// - Parameters:
     ///   - since: epoch seconds; commits older than this are ignored.
     ///   - snapshot: AI usage, for per-day tokens and commit attribution.
-    ///   - repos: repo roots to scan. Defaults to every project with local AI history.
+    ///   - repos: repo roots to scan. Defaults to every project with local AI
+    ///     history, and the linked worktrees that history came from.
     public static func log(since: Double,
                            snapshot: AgentUsageSnapshot? = nil,
                            repos: [String]? = nil) -> BuildLog {
         let usage = snapshot ?? AgentSessionReader.snapshot()
-        let roots = repos ?? repositories(in: usage)
+        let roots = repos ?? checkouts(in: usage)
+        // Worktrees and forks share history; a commit counts once.
+        var counted: Set<String> = []
         let today = TimeKeys.localDay(Date().timeIntervalSince1970)
 
         var byDay: [String: BuildDay] = [:]
@@ -119,7 +126,7 @@ public enum BuildLogReader {
         for root in roots {
             let url = URL(fileURLWithPath: root)
             let commits = self.commits(in: url, since: since, usage: usage)
-            for commit in commits {
+            for commit in commits where commit.objectName.isEmpty || counted.insert(commit.objectName).inserted {
                 let day = TimeKeys.localDay(commit.timestamp)
                 var entry = byDay[day] ?? BuildDay(day: day)
                 entry.commits.append(commit)
@@ -172,16 +179,30 @@ public enum BuildLogReader {
     /// Repo roots for every project with local AI history, de-duplicated by
     /// canonical identity so two checkouts of one repo don't double-count.
     public static func repositories(in usage: AgentUsageSnapshot) -> [String] {
-        var seen: Set<String> = []
-        var roots: [String] = []
+        chosenRoots(in: usage).values.sorted()
+    }
+
+    /// One root per identity. Sorted input, so the same clone is picked each time.
+    private static func chosenRoots(in usage: AgentUsageSnapshot) -> [String: String] {
+        var chosen: [String: String] = [:]
+        for project in usage.byProjectAgent.keys.sorted() {
+            let id = ProjectAITokenReader.canonicalProject(project)
+            guard chosen[id.key] == nil, FileManager.default.fileExists(atPath: id.path + "/.git") else { continue }
+            chosen[id.key] = id.path
+        }
+        return chosen
+    }
+
+    /// `repositories`, then the linked worktrees of those same roots: a branch
+    /// that is not merged yet, or not committed, exists only there.
+    static func checkouts(in usage: AgentUsageSnapshot) -> [String] {
+        let chosen = chosenRoots(in: usage)
+        var worktrees: Set<String> = []
         for project in usage.byProjectAgent.keys {
             let id = ProjectAITokenReader.canonicalProject(project)
-            guard !seen.contains(id.key) else { continue }
-            guard FileManager.default.fileExists(atPath: id.path + "/.git") else { continue }
-            seen.insert(id.key)
-            roots.append(id.path)
+            if id.checkout != id.path, chosen[id.key] == id.path { worktrees.insert(id.checkout) }
         }
-        return roots.sorted()
+        return chosen.values.sorted() + worktrees.sorted()
     }
 
     /// Local midnight that starts a `yyyy-MM-dd` key.
@@ -238,11 +259,14 @@ public enum BuildLogReader {
             memoLock.unlock()
         }
 
-        let name = ProjectAITokenReader.lastComponent(root.path)
+        // Work in a linked worktree belongs to its repository.
+        let identity = ProjectAITokenReader.canonicalProject(root.path)
+        let project = identity.checkout == identity.path ? root.path : identity.path
+        let name = ProjectAITokenReader.lastComponent(project)
         // Session logs can arrive after the commit; cache only Git's history
         // and calculate attribution against this refresh's usage snapshot.
         return out.components(separatedBy: record).compactMap {
-            parse($0, project: root.path, projectName: name, usage: usage)
+            parse($0, project: project, projectName: name, usage: usage)
         }.filter { $0.timestamp >= since }
     }
 
@@ -260,11 +284,13 @@ public enum BuildLogReader {
         let body = fields[3]
         let stats = numstat(fields[4])
 
-        return BuildCommit(
+        var commit = BuildCommit(
             hash: String(hash.prefix(7)), subject: subject, timestamp: seconds,
             project: project, projectName: projectName,
             added: stats.added, deleted: stats.deleted, files: stats.files,
             agents: attribute(body: body, at: seconds, project: project, usage: usage))
+        commit.objectName = hash
+        return commit
     }
 
     /// Sum `--numstat` lines, skipping paths that aren't the developer's work.
@@ -273,7 +299,7 @@ public enum BuildLogReader {
         for line in text.split(separator: "\n") {
             let cols = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
             guard cols.count == 3 else { continue }
-            let path = renameTarget(String(cols[2]))
+            let path = unquoted(renameTarget(String(cols[2])))
             guard !isNoise(path) else { continue }
             // Binary files report "-" — real changes, but with no lines to count.
             guard let a = Int(cols[0]), let d = Int(cols[1]) else { continue }
@@ -282,6 +308,13 @@ public enum BuildLogReader {
             files += 1
         }
         return (added, deleted, files)
+    }
+
+    /// Git still quotes a path holding a quote, a backslash or a control
+    /// character, which would defeat the suffix and folder comparisons.
+    static func unquoted(_ path: String) -> String {
+        guard path.count >= 2, path.hasPrefix("\""), path.hasSuffix("\"") else { return path }
+        return path.dropFirst().dropLast().replacingOccurrences(of: "\\\"", with: "\"")
     }
 
     /// `--numstat` writes renames as `old => new` or `dir/{a => b}/file`.
@@ -377,9 +410,31 @@ public enum BuildLogReader {
 
     /// Lines changed but not yet committed, noise-filtered. Nil outside a repo.
     static func uncommitted(in root: URL) -> (added: Int, deleted: Int)? {
-        guard let out = GitRunner.run(["diff", "--numstat", "HEAD"], in: root) else { return nil }
+        guard let out = GitRunner.run(["diff", "--numstat", "--no-ext-diff", "--ignore-submodules=all", "HEAD"], in: root) else { return nil }
         let stats = numstat(out)
-        return (stats.added, stats.deleted)
+        return (stats.added + untrackedLines(in: root), stats.deleted)
+    }
+
+    /// Lines in new files git does not track yet, which `diff` leaves out.
+    /// Bounded: this is a headline figure, not worth reading a data dump for.
+    private static func untrackedLines(in root: URL) -> Int {
+        guard let out = GitRunner.run(["ls-files", "--others", "--exclude-standard", "-z"], in: root),
+              let access = try? ProjectFileAccess(root: root) else { return 0 }
+        var lines = 0, files = 0, bytes = 0
+        for entry in out.split(separator: "\0") {
+            let path = String(entry)
+            // A trailing slash is a nested repository, listed but not entered.
+            guard !path.hasSuffix("/"), !isNoise(path) else { continue }
+            guard files < 1_000, bytes < 20_000_000 else { break }
+            files += 1
+            // Refuses links, credentials and files over 2 MB.
+            guard let data = try? access.read(path), !data.isEmpty else { continue }
+            bytes += data.count
+            // Git's own test for a binary file.
+            guard !data.prefix(8_000).contains(0) else { continue }
+            lines += data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) } + (data.last == 0x0A ? 0 : 1)
+        }
+        return lines
     }
 
     /// Forget memoized history (tests, or a forced refresh).

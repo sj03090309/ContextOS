@@ -65,13 +65,18 @@ public enum ProjectAITokenReader {
         return projects.sorted { $0.total > $1.total }.prefix(limit).map { $0 }
     }
 
-    public struct ProjectIdentity: Sendable { public var key: String; public var name: String; public var path: String }
+    public struct ProjectIdentity: Sendable {
+        public var key: String; public var name: String; public var path: String
+        /// The checkout the input is in: `path`, or a linked worktree of it.
+        var checkout: String
+    }
 
     /// Resolve a project path to a stable identity that survives renames, moves,
     /// symlinks, and different working directories:
     /// 1. follow symlinks to the real path,
     /// 2. walk up to the enclosing git repo root,
-    /// 3. key by the repo's normalized **remote URL** when present (so any local
+    /// 3. go from a linked git worktree to the repository it belongs to,
+    /// 4. key by the repo's normalized **remote URL** when present (so any local
     ///    copy of the same repo collapses to one), else by the real repo path.
     /// The display name/path always come from the current on-disk location.
     public static func canonicalProject(_ input: String) -> ProjectIdentity {
@@ -112,11 +117,16 @@ public enum ProjectAITokenReader {
             if fm.fileExists(atPath: dir + "/.git") { root = dir; break }
             dir = (dir as NSString).deletingLastPathComponent
         }
-        let displayPath = root ?? resolved
-        if let root, let remote = gitRemote(atRepoRoot: root) {
-            return ProjectIdentity(key: "git:" + remote, name: lastComponent(displayPath), path: displayPath)
+        let checkout = root ?? resolved
+        // A worktree's `.git` is a file without a config of its own. The same
+        // spelling as above, so both reach one key.
+        let main = root.flatMap { LinkedWorktree.mainRoot(of: URL(fileURLWithPath: $0, isDirectory: true)) }
+            .map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path }
+        let displayPath = main ?? checkout
+        if root != nil, let remote = gitRemote(atRepoRoot: displayPath) {
+            return ProjectIdentity(key: "git:" + remote, name: lastComponent(displayPath), path: displayPath, checkout: checkout)
         }
-        return ProjectIdentity(key: displayPath, name: lastComponent(displayPath), path: displayPath)
+        return ProjectIdentity(key: displayPath, name: lastComponent(displayPath), path: displayPath, checkout: checkout)
     }
 
     /// Read the `origin` remote URL from `<root>/.git/config`, normalized so the

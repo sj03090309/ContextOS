@@ -33,8 +33,7 @@ public struct ProjectScanner: Sendable {
         // Explicit stack so we control directory pruning precisely. Each
         // directory carries its project-relative path, so a child's path is one
         // append instead of standardizing and prefix-matching its URL.
-        struct IgnoreScope { var prefix: String; var matcher: GitignoreMatcher }
-        var stack: [(url: URL, relative: String, scopes: [IgnoreScope])] = [(scanRoot, "", [])]
+        var stack: [(url: URL, relative: String, scopes: [IgnoreScope])] = [(scanRoot, "", Self.enclosingScopes(of: scanRoot))]
 
         while let (dir, dirRelative, inherited) = stack.popLast() {
             let entries: [URL]
@@ -55,13 +54,7 @@ public struct ProjectScanner: Sendable {
                 scopes.append(IgnoreScope(prefix: dirRelative.isEmpty ? "" : dirRelative + "/", matcher: matcher))
             }
             func ignored(_ path: String, isDirectory: Bool) -> Bool {
-                var ignored = false
-                for scope in scopes where path.hasPrefix(scope.prefix) {
-                    if let decision = scope.matcher.decision(String(path.dropFirst(scope.prefix.count)), isDirectory: isDirectory) {
-                        ignored = decision
-                    }
-                }
-                return ignored
+                Self.ignored(path, isDirectory: isDirectory, by: scopes)
             }
 
             // Names in this listing, built only when a context-dependent
@@ -125,6 +118,60 @@ public struct ProjectScanner: Sendable {
 
         results.sort { $0.relativePath < $1.relativePath }
         return results
+    }
+
+    /// One `.gitignore` and where it stands: below the project root (`prefix`
+    /// is removed from a project-relative path) or above it (`lead` is added).
+    private struct IgnoreScope {
+        var prefix = ""
+        var lead = ""
+        var matcher: GitignoreMatcher
+    }
+
+    private static func ignored(_ path: String, isDirectory: Bool, by scopes: [IgnoreScope]) -> Bool {
+        var ignored = false
+        for scope in scopes where path.hasPrefix(scope.prefix) {
+            if let decision = scope.matcher.decision(scope.lead + path.dropFirst(scope.prefix.count), isDirectory: isDirectory) {
+                ignored = decision
+            }
+        }
+        return ignored
+    }
+
+    /// The `.gitignore` files between the top of the enclosing repository and
+    /// the project, outermost first, as Git applies them. Only those files are
+    /// read outside the project. A project that is itself ignored there (a
+    /// scratch checkout) was opened on purpose, so those rules are left out
+    /// rather than hiding all of it.
+    private static func enclosingScopes(of root: URL) -> [IgnoreScope] {
+        let project = root.path
+        var folders: [String] = [], folder = project
+        while !exists(folder + "/.git") {
+            let parent = (folder as NSString).deletingLastPathComponent
+            guard !parent.isEmpty, parent != folder, parent != "/" else { return [] }
+            folder = parent
+            folders.append(folder)
+        }
+        var scopes: [IgnoreScope] = []
+        for folder in folders.reversed() where exists(folder + "/.gitignore") {
+            guard let matcher = GitignoreMatcher.load(projectRoot: URL(fileURLWithPath: folder, isDirectory: true)) else { continue }
+            let lead = String(project.dropFirst(folder.count + 1)) + "/"
+            scopes.append(IgnoreScope(lead: lead.precomposedStringWithCanonicalMapping, matcher: matcher))
+        }
+        guard !scopes.isEmpty else { return [] }
+        // Is the project folder, or a folder on the way to it, ignored?
+        var on = project
+        while on != folder {
+            var hidden = false
+            for scope in scopes {
+                let base = String(project.dropLast(scope.lead.count - 1)) // the scope's folder with its slash
+                guard on.hasPrefix(base) else { continue }
+                hidden = scope.matcher.decision(String(on.dropFirst(base.count)), isDirectory: true) ?? hidden
+            }
+            if hidden { return [] }
+            on = (on as NSString).deletingLastPathComponent
+        }
+        return scopes
     }
 
     /// Whether anything (file, directory or link) is at `path`, not following links.

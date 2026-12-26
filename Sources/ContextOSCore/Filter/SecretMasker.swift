@@ -89,40 +89,86 @@ public enum SecretMasker {
         return (pem, token, named, url)
     }
 
+    /// At least `count` characters of `set`. ICU keeps a state for every turn
+    /// of `{n,}` (and of a possessive loop) and gives up silently, dropping all
+    /// later matches, once a run is about 50,000 characters long; a plain `*`
+    /// over one set keeps a single state.
+    private static func run(_ set: String, _ count: Int) -> String { "[\(set)]{\(count)}[\(set)]*" }
+
     private static let token = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])(?:" + [
-        "(?:AKIA|ASIA)[A-Z0-9]{16}", "gh[pousr]_[A-Za-z0-9]{36,}", "github_pat_[A-Za-z0-9_]{22,}",
-        "xox[abprs]-[A-Za-z0-9-]{10,}", "sk-ant-[A-Za-z0-9_-]{20,}", "sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}",
+        "(?:AKIA|ASIA)[A-Z0-9]{16}", "gh[pousr]_" + run("A-Za-z0-9", 36), "github_pat_" + run("A-Za-z0-9_", 22),
+        "xox[abprs]-" + run("A-Za-z0-9_-", 10), "sk-ant-" + run("A-Za-z0-9_-", 20),
+        "sk-(?:proj|svcacct|admin)-" + run("A-Za-z0-9_-", 20),
         // OpenAI's older keys: no named prefix, but "T3BlbkFJ" (base64 "OpenAI") in the middle.
         "sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}",
-        "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_[A-Za-z0-9]{20,}",
-        "glpat-[A-Za-z0-9_-]{20,}", "npm_[A-Za-z0-9]{36}", "hf_[A-Za-z0-9]{34,}",
-        #"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"#, "shp(?:at|ca|pa|ss)_[a-f0-9]{32}",
-        "dop_v1_[a-f0-9]{64}", "pypi-AgE[A-Za-z0-9_-]{50,}", #"ya29\.[A-Za-z0-9_-]{20,}"#,
-        "whsec_[A-Za-z0-9]{24,}", #"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}"#,
-        #"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"#
+        "AIza[0-9A-Za-z_-]{35}", "(?:sk|rk)_live_" + run("A-Za-z0-9", 20),
+        "glpat-" + run("A-Za-z0-9_-", 20), "npm_[A-Za-z0-9]{36}", "hf_" + run("A-Za-z0-9", 34),
+        #"SG\."# + run("A-Za-z0-9_-", 16) + #"\."# + run("A-Za-z0-9_-", 16), "shp(?:at|ca|pa|ss)_[a-f0-9]{32}",
+        "dop_v1_[a-f0-9]{64}", "pypi-AgE" + run("A-Za-z0-9_-", 50), #"ya29\."# + run("A-Za-z0-9_-", 20),
+        "whsec_" + run("A-Za-z0-9", 24),
+        #"https://hooks\.slack\.com/services/T"# + run("A-Z0-9", 1) + "/B" + run("A-Z0-9", 1) + "/" + run("A-Za-z0-9", 20)
     ].joined(separator: "|") + ")(?![A-Za-z0-9_])")
 
+    /// A JWT, matched from the start of its first run of token characters:
+    /// trying every `eyJ` inside one long run would take quadratic time.
+    private static let jwt = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_-])(" + run("A-Za-z0-9_-", 13)
+        + #")\.eyJ"# + run("A-Za-z0-9_-", 10) + #"\."# + run("A-Za-z0-9_-", 10))
+    /// Where the token begins inside that first run.
+    private static let jwtHeader = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])eyJ")
+
+    private static func jwtRanges(_ text: String) -> [NSRange] {
+        let ns = text as NSString
+        var ranges: [NSRange] = [], from = 0
+        while from < ns.length, let match = jwt.firstMatch(in: text, options: .withTransparentBounds,
+                                                          range: NSRange(location: from, length: ns.length - from)) {
+            let run = match.range(at: 1)
+            if let header = jwtHeader.firstMatch(in: text, options: .withTransparentBounds, range: run),
+               NSMaxRange(run) - header.range.location >= 13 {
+                ranges.append(NSRange(location: header.range.location, length: NSMaxRange(match.range) - header.range.location))
+                from = NSMaxRange(match.range)
+            } else {
+                from = NSMaxRange(run) // the next run may start one
+            }
+        }
+        return ranges
+    }
+
     private static func maskTokens(_ text: inout String) -> Int {
-        let matches = token.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        guard !matches.isEmpty else { return 0 }
+        let ranges = token.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+        let count = replace(ranges, in: &text)
+        guard text.contains(".eyJ") else { return count }
+        return count + replace(jwtRanges(text), in: &text)
+    }
+
+    /// Puts the marker over ascending, separate ranges.
+    private static func replace(_ ranges: [NSRange], in text: inout String) -> Int {
+        guard !ranges.isEmpty else { return 0 }
         var out = "", last = text.startIndex
         out.reserveCapacity(text.utf8.count)
-        for match in matches {
-            guard let range = Range(match.range, in: text) else { continue }
+        for match in ranges {
+            guard let range = Range(match, in: text) else { continue }
             out.append(contentsOf: text[last..<range.lowerBound]); out.append(marker); last = range.upperBound
         }
         out.append(contentsOf: text[last...])
         text = out
-        return matches.count
+        return ranges.count
     }
 
     /// `AWS_SECRET_ACCESS_KEY = "…"`, `aws_secret_access_key: …`,
     /// `SecretAccessKey => "…"`, `env["AWS_SECRET_ACCESS_KEY"] = "…"` or
     /// `setdefault("AWS_SECRET_ACCESS_KEY", "…")`: the name, at most two closing
-    /// quotes or brackets, a separator, an optional opening quote, then exactly
-    /// 40 key characters. Only the value (group 1) is masked.
-    private static let namedValue = try! NSRegularExpression(pattern:
-        #"(?i:(?<![A-Za-z0-9])(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key(?![A-Za-z0-9]))["'`\]\)]{0,2}\s*(?::=|=>|[:=,])\s*(?:[@rRbB]?["'`])?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=_-])"#)
+    /// quotes or brackets, an optional type (`: String`, `string`), a
+    /// separator, an optional fallback expression (`process.env.X ||`), an
+    /// optional opening quote, then exactly 40 key characters. Only the value
+    /// (group 1) is masked.
+    private static let namedValue = try! NSRegularExpression(pattern: [
+        #"(?:(?<![A-Za-z0-9])(?i:(?:aws[_-]?)?secret[_-]?(?:access[_-]?)?key)|(?<=[a-z0-9])(?:Aws|AWS)?Secret(?:Access)?Key)(?![A-Za-z0-9])"#,
+        #"["'`\]\)]{0,2}(?:\[\])?"#,
+        #"(?:\s{0,8}\??:\s{0,8}[^\n=,;(){}"`]{1,60}?(?=\s{0,8}=)|[ \t]{1,8}[A-Za-z][\w.*\[\]]{0,30}(?=\s{0,8}=))?"#,
+        #"\s*(?::=|=>|\?\?|\|\||\?:|[:=,]|or\b)"#,
+        #"(?:[^\n"'`;]{0,120}(?:["'`][^\n"'`;]{0,80}["'`][^\n"'`;]{0,20})?(?:\|\||\?\?|\?:|\bor\b))?\s*"#,
+        #"(?:[@rRbB]?["'`])?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=_-])"#
+    ].joined())
 
     private static func maskNamedValues(_ text: inout String) -> Int {
         let ns = text as NSString
@@ -130,43 +176,44 @@ public enum SecretMasker {
         // (another variable's name) does not.
         let ranges = namedValue.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { $0.range(at: 1) }
             .filter { ns.substring(with: $0).contains { $0.isNumber || $0 == "/" || $0 == "+" } }
-        guard !ranges.isEmpty else { return 0 }
-        let out = NSMutableString(string: ns)
-        for range in ranges.reversed() { out.replaceCharacters(in: range, with: marker) }
-        text = out as String
-        return ranges.count
+        return replace(ranges, in: &text)
     }
 
     /// `postgres://app:s3cr3t@db:5432/x` or Redis's `redis://:s3cr3t@cache`:
     /// group 2 is the password, group 1 the (possibly empty) user. The user
-    /// name and host stay, so the agent still sees where the URL points.
+    /// name and host stay, so the agent still sees where the URL points. A raw
+    /// `@` inside the password belongs to it: the last one before the host counts.
     private static let urlPassword = try! NSRegularExpression(pattern:
-        #"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s/:@'"`<>]*):([^\s/@'"`<>]+)@"#)
+        #"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s/:@'"`<>]*):([^\s/@'"`<>][^\s/@'"`<>]*(?:@[^\s/@'"`<>?#,;&=][^\s/@'"`<>?#,;&=]*){0,4})@"#)
     /// Values a URL in code or docs holds in place of a password: a template
-    /// or format slot (`${DB_PASSWORD}`, `{password}`, `%s`, `<password>`), a
-    /// mask, or a stock local-development word. Hiding them would hide the
-    /// variable an agent needs, not a secret.
-    private static let placeholderPassword = try! NSRegularExpression(pattern:
-        #"^(?:[$%{<\[*].*|.*\$\{.*|(?i:pass(?:word|wd)?|pwd|secret|changeme|example|test|dummy|user(?:name)?|admin|root|postgres|mysql|redis|guest|x{3,}))$"#)
+    /// or format slot (`${DB_PASSWORD}`, `$DB_PASSWORD`, `{password}`, `\(password)`,
+    /// `#{password}`, `%s`, `%(password)s`), a mask, or a stock local-development
+    /// word. Hiding them would hide the variable an agent needs, not a secret.
+    /// The whole value must be the slot: `%40…` is an encoded character and
+    /// `$up3r…` a real password.
+    private static let placeholderPassword = try! NSRegularExpression(pattern: "^(?:" + [
+        #".*(?:\$\{|\\\(.*\)|#\{.*\}).*"#, #"\$(?:[A-Z_][A-Z0-9_]*|[A-Za-z_]+|[0-9]|\(.*\))"#,
+        #"%[-+#0-9.$\[\]]*[sdvq]"#, #"%\([A-Za-z0-9_.]+\)s"#, #"%[A-Za-z_][A-Za-z0-9_]*%"#, #"%?\{.*\}"#, #"\[.*\]"#, #"\*+"#,
+        "(?i:pass(?:word|wd)?|pwd|secret|changeme|example|test|dummy|user(?:name)?|admin|root|postgres|mysql|redis|guest|x{3,})"
+    ].joined(separator: "|") + ")$")
 
     private static func maskURLPasswords(_ text: inout String) -> Int {
         let ns = text as NSString
         let ranges = urlPassword.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match -> NSRange? in
             let user = ns.substring(with: match.range(at: 1)), password = ns.substring(with: match.range(at: 2))
             let whole = NSRange(location: 0, length: (password as NSString).length)
-            guard password != user, placeholderPassword.firstMatch(in: password, range: whole) == nil else { return nil }
+            guard password != user, whole.length > 256 || placeholderPassword.firstMatch(in: password, range: whole) == nil else { return nil }
             return match.range(at: 2)
         }
-        guard !ranges.isEmpty else { return 0 }
-        let out = NSMutableString(string: ns)
-        for range in ranges.reversed() { out.replaceCharacters(in: range, with: marker) }
-        text = out as String
-        return ranges.count
+        return replace(ranges, in: &text)
     }
 
     private static let pemMark = try! NSRegularExpression(pattern: "-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
     // Base64 runs; an escape such as `\n` splits a run and is skipped.
-    private static let base64Run = try! NSRegularExpression(pattern: #"\\.|[A-Za-z0-9+/=]+"#)
+    private static let base64Run = try! NSRegularExpression(pattern: #"\\.|[A-Za-z0-9+/=][A-Za-z0-9+/=]*"#)
+    // `120: `, `120:`, `120\t`, `120 | ` or `src/key.py:120:` in front of a line:
+    // hook output numbers the lines before the text reaches the masker.
+    private static let gutter = try! NSRegularExpression(pattern: #"^(?:[^\s"'`]*[:-])?[ \t]*[0-9]{1,9}(?:[:\t→]|[ \t]*[|│]|-)[ \t]?"#)
 
     /// Masks key bodies line by line, so line count stays the same. A block
     /// cut off by slicing is followed only across lines that look like key data.
@@ -189,9 +236,13 @@ public enum SecretMasker {
             return pemMark.matches(in: lines[i], range: NSRange(location: 0, length: line.length))
                 .map { (line.substring(with: $0.range(at: 1)) == "BEGIN", $0.range) }
         }
-        func runs(_ i: Int, from: Int = 0, to: Int? = nil) -> [NSRange] {
+        func numbering(_ i: Int) -> Int {
+            gutter.firstMatch(in: lines[i], range: NSRange(location: 0, length: lines[i].utf16.count)).map { NSMaxRange($0.range) } ?? 0
+        }
+        func runs(_ i: Int, from start: Int? = nil, to: Int? = nil) -> [NSRange] {
             let line = lines[i] as NSString
-            return base64Run.matches(in: lines[i], range: NSRange(location: from, length: (to ?? line.length) - from))
+            let end = to ?? line.length, from = min(start ?? numbering(i), end)
+            return base64Run.matches(in: lines[i], range: NSRange(location: from, length: end - from))
                 .map(\.range).filter { line.character(at: $0.location) != 0x5C }
         }
         // A full body line carries a digit, `+` or `/`; identifiers rarely do.
@@ -209,7 +260,7 @@ public enum SecretMasker {
         }
         func replace(_ i: Int, _ range: NSRange) { lines[i] = (lines[i] as NSString).replacingCharacters(in: range, with: marker) }
         // Key data beside a header or footer on the same line.
-        func span(_ i: Int, from: Int, to: Int, minimum: Int) -> Bool {
+        func span(_ i: Int, from: Int?, to: Int, minimum: Int) -> Bool {
             let kept = runs(i, from: from, to: to)
             guard kept.contains(where: { payload(i, $0, minimum: minimum) }),
                   let first = kept.first(where: { $0.length >= 3 }), let last = kept.last(where: { $0.length >= 3 }) else { return false }
@@ -229,7 +280,7 @@ public enum SecretMasker {
                 while j < lines.count {
                     if let mark = marks(j).first {
                         if !mark.begin {
-                            masked = span(j, from: 0, to: mark.range.location, minimum: sawBody ? 3 : 16) || masked
+                            masked = span(j, from: nil, to: mark.range.location, minimum: sawBody ? 3 : 16) || masked
                             j += 1
                         }
                         break
@@ -248,7 +299,7 @@ public enum SecretMasker {
             }
             if let first = found.first, !first.begin {
                 // A footer whose header was cut off: walk back over key lines.
-                var masked = span(i, from: 0, to: first.range.location, minimum: 16)
+                var masked = span(i, from: nil, to: first.range.location, minimum: 16)
                 var j = i - 1
                 // A short last line counts only after a full body line.
                 if j > 0, body(j) == nil, let tail = body(j, minimum: 3), body(j - 1) != nil { replace(j, tail); masked = true; j -= 1 }

@@ -49,13 +49,13 @@ struct QueryPathEfficiencyTests {
         return paths + [""]
     }
 
-    @Test("byte-comparison shortcuts decide exactly as the rule's regex does")
-    func gitignoreShortcutsMatchTheRegex() {
+    @Test("byte-comparison shortcuts decide exactly as the rule's glob does")
+    func gitignoreShortcutsMatchTheGlob() {
         let paths: [String] = Self.paths
         let patterns: [String] = Self.patterns
         var compared = 0
         var matchers: [GitignoreMatcher] = patterns.map { GitignoreMatcher(patterns: [$0]) }
-        // Last-match-wins across mixed shortcut and regex rules.
+        // Last-match-wins across mixed shortcut and glob rules.
         matchers.append(GitignoreMatcher(patterns: patterns))
         matchers.append(GitignoreMatcher(patterns: Array(patterns.reversed())))
         for matcher in matchers {
@@ -64,7 +64,7 @@ struct QueryPathEfficiencyTests {
                     let fast = matcher.decision(path, isDirectory: isDirectory, shortcuts: true)
                     let reference = matcher.decision(path, isDirectory: isDirectory, shortcuts: false)
                     if fast != reference {
-                        Issue.record("\(path.debugDescription) dir=\(isDirectory): shortcut \(String(describing: fast)), regex \(String(describing: reference))")
+                        Issue.record("\(path.debugDescription) dir=\(isDirectory): shortcut \(String(describing: fast)), glob \(String(describing: reference))")
                     }
                     compared += 1
                 }
@@ -150,7 +150,7 @@ struct QueryPathEfficiencyTests {
         let separate = analyzer.changedFiles(root)
         #expect(signals.changedPaths == separate)
         let reported: [String] = ["modified.swift", "deleted.swift", "renamed new.swift", "conflict.swift",
-                                  "staged new.swift", "untracked.swift", "untracked dir/", "src/한글 파일.swift"]
+                                  "staged new.swift", "untracked.swift", "untracked dir/inner.swift", "src/한글 파일.swift"]
         for expected in reported {
             #expect(separate.contains(expected), "\(expected) missing from \(separate.sorted())")
         }
@@ -203,8 +203,9 @@ struct QueryPathEfficiencyTests {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("pkg"))
 
         let signals = GitAnalyzer().signals(link)
-        #expect(signals.changedPaths == ["pkg/one.swift"])
-        #expect(signals.recentPaths == ["pkg/one.swift"])
+        // Project-relative, as the index spells them, not repository-relative.
+        #expect(signals.changedPaths == ["one.swift"])
+        #expect(signals.recentPaths == ["one.swift"])
     }
 
     @Test("looking for a repository above a path always ends, including at the root")
