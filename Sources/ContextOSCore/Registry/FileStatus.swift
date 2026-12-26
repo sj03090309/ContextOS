@@ -8,6 +8,7 @@ import Darwin
 /// each of hundreds of transcripts on every refresh while an agent works.
 struct FileStatus: Equatable {
     var isRegular: Bool
+    var isDirectory: Bool
     var size: Int
     var inode: UInt64
     var permissions: Int
@@ -20,6 +21,7 @@ struct FileStatus: Equatable {
         var info = stat()
         guard lstat(path, &info) == 0 else { return nil }
         isRegular = info.st_mode & S_IFMT == S_IFREG
+        isDirectory = info.st_mode & S_IFMT == S_IFDIR
         size = Int(info.st_size)
         inode = UInt64(info.st_ino)
         permissions = Int(info.st_mode & 0o7777)

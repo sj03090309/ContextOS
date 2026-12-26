@@ -33,7 +33,8 @@ public struct SessionActivitySnapshot: Sendable, Equatable {
 }
 
 enum SessionActivityEvent: Sendable {
-    case started, activity, toolStarted(String, String), toolFinished(String), ended, interrupted
+    /// `command`: something was entered that may or may not start a turn.
+    case started, command, activity, toolStarted(String, String), toolFinished(String), ended, interrupted
 }
 
 /// A silence changes working → waiting → unknown; it never invents a completion.
@@ -47,6 +48,8 @@ struct SessionTurnState: Sendable {
     var project: String?
     var pending: [String: String] = [:]
     private var lifecycle = Date.distantPast
+    /// A command after the last turn that no assistant record answered yet.
+    private var unconfirmedStart: Date?
 
     mutating func apply(_ event: SessionActivityEvent, at date: Date, now: Date) {
         // Replayed or delayed events from a finished turn cannot reopen it.
@@ -57,13 +60,21 @@ struct SessionTurnState: Sendable {
             // A repeated start (log replay, duplicate user envelope) is idempotent.
             if startedAt == date { return }
             phase = .working; startedAt = date; endedAt = nil
-            pending.removeAll(); lifecycle = date
+            pending.removeAll(); lifecycle = date; unconfirmedStart = nil
+        case .command:
+            // `/model` and `/clear` finish on their own without a closing
+            // record; a custom command goes on to an assistant record.
+            guard !phase.isWorking else { return }
+            unconfirmedStart = date
+            return
         case .activity:
+            confirmStart()
             // In a bounded bootstrap tail the original prompt can be absent.
             // A real assistant/tool event is evidence of work, without a made-up start.
             if phase == .unknown { phase = .working }
             guard phase.isWorking else { return }
         case .toolStarted(let id, let name):
+            confirmStart()
             if !phase.isWorking && phase != .unknown && date == lifecycle { return }
             if !phase.isWorking { phase = .working; startedAt = nil; endedAt = nil }
             pending[id] = name
@@ -72,9 +83,15 @@ struct SessionTurnState: Sendable {
             pending.removeValue(forKey: id)
         case .ended, .interrupted:
             phase = { if case .ended = event { return .completed }; return .interrupted }()
-            endedAt = date; pending.removeAll(); lifecycle = date
+            endedAt = date; pending.removeAll(); lifecycle = date; unconfirmedStart = nil
         }
         lastEventAt = max(lastEventAt ?? date, date)
+    }
+
+    private mutating func confirmStart() {
+        guard let start = unconfirmedStart else { return }
+        phase = .working; startedAt = start; endedAt = nil
+        pending.removeAll(); lifecycle = start; unconfirmedStart = nil
     }
 
     func status(session: String, agent: String, now: Date, readable: Bool = true) -> SessionActivityStatus {
@@ -237,6 +254,14 @@ public final class SessionActivityTracker: @unchecked Sendable {
         path.contains("/.claude/") ? "Claude Code" : "Codex"
     }
 
+    /// What Claude Code records for a slash command, a `!` command and their
+    /// output. None of them says that the model was asked anything.
+    private static func isCommandRecord(_ text: String) -> Bool {
+        let text = text.drop { $0.isWhitespace }
+        return ["<command-name>", "<command-message>", "<command-args>", "<local-command-",
+                "<bash-input>", "<bash-stdout>", "<bash-stderr>"].contains { text.hasPrefix($0) }
+    }
+
     @discardableResult
     static func consume(_ obj: [String: Any], state: inout SessionTurnState, now: Date) -> Bool {
         let type = obj["type"] as? String ?? ""
@@ -286,6 +311,9 @@ public final class SessionActivityTracker: @unchecked Sendable {
             ?? blocks.first(where: { $0["type"] as? String == "text" })?["text"] as? String ?? ""
         if type == "user", firstText.hasPrefix("[Request interrupted by user") {
             state.apply(.interrupted, at: at, now: now); return true
+        }
+        if type == "user", obj["isCompactSummary"] as? Bool == true || isCommandRecord(firstText) {
+            state.apply(.command, at: at, now: now); return true
         }
         if type == "user", obj["isMeta"] as? Bool != true,
            !blocks.contains(where: { $0["type"] as? String == "tool_result" }),
