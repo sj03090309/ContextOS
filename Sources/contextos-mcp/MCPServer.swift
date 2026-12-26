@@ -318,7 +318,11 @@ final class MCPServer {
 
     private func toolProjectRules(_ args: [String: Any]) throws -> String {
         let root = try projectRoot(from: args)
-        guard let rules = service.projectRules(projectRoot: root) else {
+        let answer: String?
+        do { answer = try service.projectRulesAnswer(projectRoot: root) } catch {
+            throw ToolError.rejected("규칙 파일을 확인하지 못했습니다. 폴더가 없거나 읽을 수 없습니다: \(root.path)")
+        }
+        guard let rules = answer else {
             return "No project rule files found (looked for: \(ContextService.ruleFileCandidates.joined(separator: ", "))). "
                  + "Create .contextos/rules.md to add project-specific rules."
         }

@@ -441,7 +441,8 @@ public struct ContextService: Sendable {
             .filter(wanted)
         guard let symbol = candidates.min(by: { $0.endLine - $0.line < $1.endLine - $1.line }) else { return nil }
         let name = symbol.name
-        let lines = source.sourceLines()
+        // Masked before the line numbers go in front; the mask below is a second pass.
+        let lines = source.maskedSourceLines()
         let start = symbol.line, end = min(symbol.endLine, lines.count)
         guard start >= 1, start <= end else { return nil }
         var body = "", shownEnd = start - 1

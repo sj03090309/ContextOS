@@ -188,8 +188,11 @@ public enum ProjectMemory {
                     }
                     old = found
                 }
+                // This reply is a delivery too: a note `recall` would withhold
+                // is not quoted here, and does not count as already saved.
+                let deliverable = earlier.filter(MemoryNotes.isSafeToDeliver(_:))
                 let key = MemoryNotes.duplicateKey(text)
-                if let same = earlier.first(where: { $0.id != old?.id && MemoryNotes.duplicateKey($0.text) == key }) {
+                if let same = deliverable.first(where: { $0.id != old?.id && MemoryNotes.duplicateKey($0.text) == key }) {
                     return (nil, Reply(text: "이미 같은 기억이 있어 저장하지 않았습니다: \(same.id)", isError: false))
                 }
                 guard old != nil || notes.count < MemoryNotes.maximumNotes else {
@@ -203,16 +206,29 @@ public enum ProjectMemory {
                 let others = earlier.filter { $0.id != old?.id }
 
                 var lines = ["기억했습니다: \(note.id) · \(kind.label)"]
-                if let old { lines.append("\(old.id)를 대체했습니다. 이전 내용: \(old.text)") }
+                var framed = false
+                /// Stored text goes out behind the preface, here as elsewhere.
+                func quote(_ stored: [String]) {
+                    if !framed { lines.append(MemoryNotes.preface); framed = true }
+                    lines += stored
+                }
+                if let old {
+                    if MemoryNotes.isSafeToDeliver(old) {
+                        lines.append("\(old.id)를 대체했습니다.")
+                        quote(["이전 내용: \(MemoryNotes.shortened(old.text, limit: MemoryNotes.maximumTextLength))"])
+                    } else {
+                        lines.append("\(old.id)를 대체했습니다. 이전 내용은 안전 검사에 걸려 보여 드리지 않습니다.")
+                    }
+                }
                 if !dropped.isEmpty {
                     lines.append("빼고 저장한 경로: \(dropped.joined(separator: ", ")) (프로젝트 밖·민감 파일이거나 \(MemoryNotes.maximumFiles)개 초과)")
                 }
                 let missing = files.filter { !exists($0, in: file.root) }
                 if !missing.isEmpty { lines.append("아직 없는 파일(그대로 저장): \(missing.joined(separator: ", "))") }
-                let similar = MemoryNotes.similar(to: text, files: files, in: others)
+                let similar = MemoryNotes.similar(to: text, files: files, in: deliverable.filter { $0.id != old?.id })
                 if !similar.isEmpty {
                     lines.append("비슷한 기억이 있습니다. 같은 내용을 고친 것이면 replaces로 하나만 남기세요:")
-                    lines += similar.map { MemoryNotes.line($0, limit: passiveTextLimit) }
+                    quote(similar.map { MemoryNotes.line($0, limit: passiveTextLimit) })
                 }
                 if let shared = file.sharedRoot {
                     lines.append("이 프로젝트의 기억: \(others.count + 1)개 (git 워크트리가 함께 쓰는 주 워크트리의 \(MemoryNotes.relativePath): \(shared.path))")
@@ -304,7 +320,11 @@ public enum ProjectMemory {
         let root = (try? ProjectFileAccess(root: projectRoot).root) ?? projectRoot
         for note in shown {
             let missing = note.files.filter { !exists($0, in: root) }
-            lines.append(MemoryNotes.line(note, notes: missing.isEmpty ? "" : " ⚠ 지금 없는 파일: \(missing.joined(separator: ", "))"))
+            var extra = missing.isEmpty ? "" : " ⚠ 지금 없는 파일: \(missing.joined(separator: ", "))"
+            if MemoryNotes.shortened(note.text, limit: MemoryNotes.recallTextLimit) != note.text {
+                extra += " (길어서 줄임, 전체는 \(MemoryNotes.relativePath))"
+            }
+            lines.append(MemoryNotes.line(note, limit: MemoryNotes.recallTextLimit, notes: extra))
         }
         if let skipped { lines.append(skipped) }
         return Reply(text: lines.joined(separator: "\n"), isError: false)

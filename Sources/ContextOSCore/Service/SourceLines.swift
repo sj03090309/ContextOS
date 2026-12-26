@@ -14,4 +14,17 @@ extension String {
             Substring(line.last == UInt8(ascii: "\r") ? line.dropLast() : line)
         }
     }
+
+    /// `sourceLines()` with secret values masked while the text is still whole.
+    /// A line number put in front, a cut at a length cap or a slice without its
+    /// `BEGIN` line each hide a secret's shape from `SecretMasker`, so whatever
+    /// is numbered, cut or sliced must come from these lines. The masker keeps
+    /// the line count; should it ever not, each line is masked alone.
+    func maskedSourceLines() -> [Substring] {
+        let lines = sourceLines()
+        let (safe, count) = SecretMasker.mask(self)
+        guard count > 0 else { return lines }
+        let masked = safe.sourceLines()
+        return masked.count == lines.count ? masked : lines.map { Substring(SecretMasker.masked(String($0))) }
+    }
 }

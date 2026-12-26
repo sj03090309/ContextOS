@@ -489,7 +489,10 @@ extension ContextService {
             if !meaningful.isEmpty, shown * 2 >= meaningful.count { continue }
             let header = "[ContextOS] 정의: \(paths.shown(site.path)):\(start) `\(name)`\n"
             var block = header, last = start - 1
-            for (offset, line) in wanted.enumerated() {
+            // Compared as written above, sent masked: with a line number in
+            // front, a key's body no longer looks like one.
+            let safe = source.maskedSourceLines()[(start - 1)..<(start - 1 + wanted.count)]
+            for (offset, line) in safe.enumerated() {
                 let text = "\(start + offset): \(line)\n"
                 if used + block.count + text.count > SearchFollowUp.maxCharacters - 16 { break }
                 block += text

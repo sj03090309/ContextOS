@@ -15,13 +15,26 @@ struct ContextOS: ParsableCommand {
     )
 }
 
+/// The file this process runs from. `CommandLine.arguments[0]` is only what
+/// the caller typed: run through `PATH` it is a bare `contextos`, which as a
+/// path means a file of that name in the current folder — and `connect` then
+/// offered to register whatever a cloned project had put there.
+func runningExecutable() throws -> URL {
+    if let url = Bundle.main.executableURL { return url }
+    let typed = CommandLine.arguments[0]
+    guard typed.contains("/") || typed.contains("\\") else {
+        throw ValidationError("실행 중인 ContextOS 파일의 위치를 알 수 없습니다. 전체 경로로 실행해 주세요.")
+    }
+    return URL(fileURLWithPath: typed)
+}
+
 /// Does not register MCP, read agent settings or index a project.
 struct Doctor: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Check this installation and shared CLI/MCP versions without changing settings.")
     @Flag(help: "Print a machine-readable installation report.") var json = false
 
     func run() throws {
-        let report = RuntimeDoctor.inspect(executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+        let report = RuntimeDoctor.inspect(executable: try runningExecutable())
         if json {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
@@ -65,6 +78,8 @@ struct Connect: ParsableCommand {
         let names = agent.map { [$0] } ?? AgentDetector.detect(home: manager.home).map(\.name)
         let agents = names.compactMap(ManagedAgent.init(rawValue:))
         guard !agents.isEmpty else { throw ValidationError("Claude Code 또는 Codex를 지정하거나 먼저 설치해 주세요.") }
+        // What the settings will run, so a wrong copy is seen before --apply.
+        print("등록할 실행 파일: \(manager.cliBinaryPath)")
         for selected in agents {
             try Self.present(manager.previewConnect(selected), manager: manager, apply: apply)
         }
@@ -75,7 +90,7 @@ struct Connect: ParsableCommand {
 
     #if os(macOS) && !CONTEXTOS_PORTABLE_BUILD
     static func manager() throws -> ConnectionManager {
-        guard let binaries = RuntimeBinaries.resolve(executable: URL(fileURLWithPath: CommandLine.arguments[0])) else {
+        guard let binaries = RuntimeBinaries.resolve(executable: try runningExecutable()) else {
             throw ValidationError("ContextOS 실행 파일을 찾지 못했습니다. 앱 또는 Release 빌드 폴더에서 실행해 주세요.")
         }
         return ConnectionManager(mcpBinaryPath: binaries.mcp.path, cliBinaryPath: binaries.cli.path)

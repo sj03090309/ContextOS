@@ -233,6 +233,9 @@ public enum PromptSearch {
             guard !present.isEmpty else { continue }
             let text = String(decoding: data, as: UTF8.self)
             let document = isDocument(path) ? 1 : 0
+            // Matched as written, shown masked: a key's body line is only
+            // recognised while its `BEGIN` line is still in the text.
+            let shown = text.maskedSourceLines()
             for (number, line) in text.sourceLines().enumerated() {
                 for index in present where line.contains(terms[index].text) {
                     let whole = !terms[index].isCode || standsAlone(terms[index].text, in: line)
@@ -240,7 +243,7 @@ public enum PromptSearch {
                     let slot = (whole ? 0 : 2) + document
                     guard kept[index][slot] <= maxCodeHits * 2 else { continue }
                     kept[index][slot] += 1
-                    let hit = Hit(path: path, line: number + 1, text: String(line))
+                    let hit = Hit(path: path, line: number + 1, text: String(shown[number]))
                     if whole { result.hits[index].append(hit) } else { result.partial[index].append(hit) }
                 }
             }
@@ -337,7 +340,8 @@ public enum PromptSearch {
                 paths.insert(hit.path)
             }
             for hit in listed {
-                let line = SecretMasker.masked(String(hit.text.trimmingCharacters(in: .whitespaces).prefix(lineCharacters)))
+                // Masked before the cut: half a token no longer looks like one.
+                let line = String(SecretMasker.masked(hit.text.trimmingCharacters(in: .whitespaces)).prefix(lineCharacters))
                 out.append("  \(agent.shown(hit.path)):\(hit.line): \(line)")
                 paths.insert(hit.path)
             }
