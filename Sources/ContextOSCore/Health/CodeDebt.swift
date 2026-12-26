@@ -101,6 +101,9 @@ public struct CodeDebt: Sendable {
     /// no baseline yet — snapshots only start accumulating once you run this.
     public var deltas: [DebtKind: Int] = [:]
     public var filesScanned = 0
+    /// The project folder could not be read, so nothing here was measured:
+    /// empty counts do not mean a clean project.
+    public var isUnreadable = false
     public var thresholds = DebtThresholds()
 
     public init() {}
@@ -110,7 +113,7 @@ public struct CodeDebt: Sendable {
         items.filter { $0.kind == kind }.sorted { $0.severity > $1.severity }
     }
 
-    public var isClean: Bool { items.isEmpty }
+    public var isClean: Bool { items.isEmpty && !isUnreadable }
 }
 
 /// Measures code debt from the project's own files.
@@ -155,6 +158,8 @@ public enum CodeDebtReader {
             if let hit, now - hit.at < maxAge { return hit.debt }
         }
         var debt = build(root: root, thresholds: thresholds)
+        // Not remembered and not compared: every count would look like progress.
+        guard !debt.isUnreadable else { return debt }
         debt.deltas = recordAndCompareSnapshot(root: root, counts: debt.counts)
         memoLock.lock()
         memo[root.path] = Memo(debt: debt, at: now)
@@ -192,7 +197,10 @@ public enum CodeDebtReader {
         var debt = CodeDebt()
         debt.thresholds = thresholds
 
-        guard let scanned = try? ProjectScanner().scan(root: root) else { return debt }
+        guard let scanned = try? ProjectScanner().scan(root: root) else {
+            debt.isUnreadable = true
+            return debt
+        }
         let parser = HeuristicParser()
         let candidates = scanned.filter { parser.supports($0.language) }
         guard !candidates.isEmpty else { return debt }
@@ -233,7 +241,9 @@ public enum CodeDebtReader {
     /// Everything one file contributes, computed from a single read.
     static func examine(_ file: ScannedFile, parser: HeuristicParser,
                         thresholds: DebtThresholds) -> FileFindings? {
-        guard let source = try? String(contentsOf: file.absoluteURL, encoding: .utf8) else { return nil }
+        guard var source = try? String(contentsOf: file.absoluteURL, encoding: .utf8) else { return nil }
+        // Swift treats CRLF as one character, equal to neither half.
+        if source.utf8.contains(0x0D) { source = source.replacingOccurrences(of: "\r\n", with: "\n") }
         var findings = FileFindings()
         findings.path = file.relativePath
         findings.todos = markers(in: source)
@@ -437,8 +447,11 @@ public enum CodeDebtReader {
         return nil
     }
 
+    /// A declared target path as a prefix of project-relative paths: `./Src`
+    /// is `Src/`, and `.` is every path.
     private static func trailingSlash(_ path: String) -> String {
-        path.hasSuffix("/") ? path : path + "/"
+        let parts = path.split(separator: "/").filter { $0 != "." }
+        return parts.isEmpty ? "" : parts.joined(separator: "/") + "/"
     }
 
     /// Every identifier-looking token in a source text.
@@ -511,21 +524,25 @@ public enum CodeDebtReader {
     /// line → author time, from one `git blame` per file.
     static func blameTimes(root: URL, path: String) -> [Int: Double] {
         guard let out = GitRunner.run(["blame", "--porcelain", "--", path], in: root) else { return [:] }
-        var times: [Int: Double] = [:]
-        var pending: [Int] = []
-        out.enumerateLines { line, _ in
-            // Header: "<sha> <origLine> <finalLine> [<count>]"
-            if line.count > 40, let first = line.split(separator: " ").first,
-               first.count == 40, first.allSatisfy({ $0.isHexDigit }) {
-                let parts = line.split(separator: " ")
-                if parts.count >= 3, let final = Int(parts[2]) { pending = [final] }
-            } else if line.hasPrefix("author-time "),
-                      let seconds = Double(line.dropFirst("author-time ".count)) {
-                for number in pending { times[number] = seconds }
-                pending = []
+        // The details of a commit, its time among them, are written only once:
+        // at the first line it is credited with. Later lines name the commit.
+        var commitOf: [Int: Substring] = [:], timeOf: [Substring: Double] = [:]
+        var current: Substring = ""
+        // Bytes, not characters: a source line may end in CR.
+        for bytes in out.utf8.split(separator: 0x0A) {
+            guard bytes.first != 0x09 else { continue } // tab: the source line itself
+            let line = Substring(bytes)
+            // Header: "<sha> <origLine> <finalLine> [<count>]", SHA-1 or SHA-256.
+            let parts = line.split(separator: " ")
+            if parts.count >= 3, parts[0].count == 40 || parts[0].count == 64,
+               parts[0].allSatisfy(\.isHexDigit), let final = Int(parts[2]) {
+                current = parts[0]
+                commitOf[final] = current
+            } else if line.hasPrefix("author-time "), let seconds = Double(line.dropFirst("author-time ".count)) {
+                timeOf[current] = seconds
             }
         }
-        return times
+        return commitOf.compactMapValues { timeOf[$0] }
     }
 
     static func humanAge(_ seconds: Double) -> String {
@@ -558,13 +575,20 @@ public enum CodeDebtReader {
 
     /// Blank out string literals and comments so their contents can't be counted
     /// as code — a `"if you see this"` message is not a branch.
-    static func stripLiteralsAndComments(_ source: String, language: Language) -> String {
+    ///
+    /// `keepingStrings` drops the comments only, and writes the blanks inside a
+    /// string as control characters so later whitespace cleanup leaves them be.
+    static func stripLiteralsAndComments(_ source: String, language: Language, keepingStrings: Bool = false) -> String {
+        let source = source.utf8.contains(0x0D) ? source.replacingOccurrences(of: "\r\n", with: "\n") : source
         let hashComments = language == .python || language == .ruby || language == .php
         let slashComments = language != .python && language != .ruby
         var out = ""
         var inString: Character?
         var inLineComment = false
         var inBlockComment = false
+        var escaped = false
+        // The character before, when it is code: a comment must not lend its
+        // last `/` to the text after it.
         var previous: Character = " "
 
         for character in source {
@@ -573,24 +597,32 @@ public enum CodeDebtReader {
                 continue
             }
             if inBlockComment {
-                if previous == "*" && character == "/" { inBlockComment = false }
-                previous = character
+                if previous == "*" && character == "/" { inBlockComment = false; previous = " " } else { previous = character }
                 continue
             }
             if let quote = inString {
-                if character == quote && previous != "\\" { inString = nil }
+                if keepingStrings { out.append(character == " " ? "\u{1}" : character == "\t" ? "\u{2}" : character) }
+                if escaped { escaped = false }
+                else if character == "\\" { escaped = true }
+                else if character == quote { inString = nil }
                 previous = character
                 continue
             }
-            if character == "\"" || character == "'" { inString = character; previous = character; continue }
-            if hashComments, character == "#" { inLineComment = true; continue }
+            if character == "\"" || character == "'" {
+                inString = character; previous = character
+                if keepingStrings { out.append(character) }
+                continue
+            }
+            if hashComments, character == "#" { inLineComment = true; previous = " "; continue }
             if slashComments, previous == "/", character == "/" {
                 inLineComment = true
+                previous = " "
                 out.removeLast()          // drop the first slash already emitted
                 continue
             }
             if slashComments, previous == "/", character == "*" {
                 inBlockComment = true
+                previous = " "
                 out.removeLast()
                 continue
             }
@@ -609,7 +641,7 @@ public enum CodeDebtReader {
     /// reformatted. Copies with renamed variables slip through — catching those
     /// needs real clone detection, which is a different project.
     static func normalizedBodyHash(_ body: String, language: Language, minLines: Int) -> String? {
-        let code = stripLiteralsAndComments(body, language: language)
+        let code = stripLiteralsAndComments(body, language: language, keepingStrings: true)
         let meaningful = code.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
