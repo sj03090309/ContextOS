@@ -14,11 +14,11 @@ python3 scripts/dev_auto_update.py disable
 
 소스 확인은 FSEvents 헬퍼(`app-watch`, 서비스가 시작될 때 `dev_app_control.swift`에서 컴파일)가 변경을 알릴 때만 합니다. 쉬는 동안에는 CPU를 거의 쓰지 않습니다. 헬퍼를 만들지 못하거나 멈추면 예전처럼 0.5초마다 확인하고 30초마다 헬퍼를 다시 띄워 봅니다. 알림을 놓칠 때를 위해 조용해도 30초마다 한 번은 확인합니다.
 
-저장 후 약 2초 동안 편집이 없으면 Release 빌드, 기존 위젯 패키징·서명·번들 검증을 진행합니다. 이어서 번들 안의 `contextos`·`contextos-mcp`(설치될 바로 그 파일)로 CI와 같은 `verify_contract.py`와 `smoke_hook.py`를 각각 60초 상한으로 돌립니다(약 2초). 두 검사는 임시 HOME에서 실행되어 실제 에이전트 설정·ContextOS 데이터를 건드리지 않습니다. 전체 `swift test`는 몇 분이 걸려 저장마다 돌리기엔 느리므로 CI에만 둡니다. 검증이 끝난 뒤 대상 앱만 정상 종료하고 같은 경로에 설치하여 다시 실행합니다. 다시 실행한 뒤에는 그 앱의 위젯 확장 프로세스도 종료합니다. WidgetKit은 앱을 바꿔 설치해도 확장 프로세스를 계속 두어 옛 코드로 그리기 때문이며(2026-12-07~17에 설치 네 번 동안 같은 프로세스가 남았음), 새 확장은 위젯이 다음에 갱신을 요청할 때 시작됩니다. 반영 시간에는 Swift·WidgetKit 빌드 시간이 포함됩니다. SwiftUI 코드를 실행 중에 주입하는 방식은 아닙니다.
+저장 후 약 2초 동안 편집이 없으면 Release 빌드, 기존 위젯 패키징·서명·번들 검증을 진행합니다. 이어서 번들 안의 `contextos`·`contextos-mcp`(설치될 바로 그 파일)로 CI와 같은 `verify_contract.py`와 `smoke_hook.py`를 각각 180초 상한으로 돌립니다(보통 합쳐 11~17초). 두 검사는 임시 HOME에서 실행되어 실제 에이전트 설정·ContextOS 데이터를 건드리지 않습니다. 전체 `swift test`는 몇 분이 걸려 저장마다 돌리기엔 느리므로 CI에만 둡니다. 검증이 끝난 뒤 대상 앱만 정상 종료하고 같은 경로에 설치하여 다시 실행합니다. 다시 실행한 뒤에는 그 앱의 위젯 확장 프로세스도 종료합니다. WidgetKit은 앱을 바꿔 설치해도 확장 프로세스를 계속 두어 옛 코드로 그리기 때문이며(2026-12-07~17에 설치 네 번 동안 같은 프로세스가 남았음), 새 확장은 위젯이 다음에 갱신을 요청할 때 시작됩니다. 반영 시간에는 Swift·WidgetKit 빌드 시간이 포함됩니다. SwiftUI 코드를 실행 중에 주입하는 방식은 아닙니다.
 
 - `Sources/`, `NativeWidgets/`, `scripts/`, 라이선스·아이콘·패키지 설정과 번들에 포함되는 문서를 감시합니다. `Tests/`와 일반 문서 편집은 설치 앱을 바꾸지 않습니다.
-- `.build/`, `dist/`, Git·인덱스·캐시 출력은 감시하지 않습니다. 연속 저장을 묶고, 빌드 중 소스가 바뀌면 그 후보를 설치하지 않은 채 최신 내용으로 다시 빌드합니다.
-- 빌드·서명·검증·계약/훅 검사 실패 시 설치하지 않고 기존 실행 앱을 유지합니다. 같은 실패를 무한 반복하지 않고 다음 편집에서 재시도합니다. 재실행 실패 시 이전 번들로 복구를 시도하고 오류를 남깁니다.
+- `.build/`, `dist/`, Git·인덱스·캐시 출력은 감시하지 않습니다. 연속 저장을 묶고, 빌드 중 소스가 바뀌면 그 후보를 설치하지 않은 채 최신 내용으로 다시 빌드합니다. 빌드 중 허용하지 않은 브랜치로 바뀌면 멈추고 설치하지 않으며, `main`으로 돌아오면 다시 빌드합니다.
+- 빌드·서명·검증·계약/훅 검사 실패 시 설치하지 않고 기존 실행 앱을 유지합니다. 같은 실패를 무한 반복하지 않고 다음 편집에서 재시도합니다. 재실행 실패 시 이전 번들로 복구를 시도하고 오류를 남깁니다. 앱이 20초 안에 꺼지지 않으면 설치하지 않고, 2분 더 지켜보다 늦게 꺼지면 기존 앱을 다시 켭니다.
 - 실패하면 macOS 알림(예: "실패: 훅 검사 실패 · 기존 앱 유지 · build.log·watcher.log 확인")을 띄웁니다. 같은 소스 상태가 같은 단계에서 다시 실패하면(서비스 재시작 뒤 포함) 알리지 않고 로그에만 남깁니다. 알린 실패 뒤 설치에 성공하면 "다시 정상"을 한 번 알립니다. `once`는 터미널에 오류를 내므로 알림을 띄우지 않습니다.
 - 최초 자동 업데이트 전 앱과 가장 최근 이전 앱을 보관합니다. 교체된 앱은 새 앱이 실행된 것을 확인한 뒤 zip(`~/Library/Application Support/ContextOS/DevAutoUpdate/<키>/previous/`)으로 옮기고 번들은 지웁니다. 같은 번들 ID의 `.app`이 `/Applications`에 남아 있으면 Launch Services와 Spotlight가 ContextOS를 하나 더 있는 것으로 보기 때문입니다. zip을 만들거나 검사하지 못하면 번들을 그대로 두고 로그에 남깁니다. 이 서비스가 만든 중간 백업만 정리하고 수동 설치 백업은 건드리지 않습니다. 서비스를 시작할 때 예전 방식으로 남은 백업도 zip으로 옮깁니다.
 - 기존 인증서와 승인된 위젯 App Group을 그대로 사용합니다. 현재 `sign_production_widgets.sh`와 일치하는 설치가 필요하며, 키체인에 해당 서명 키가 없으면 업데이트를 중단합니다. 인증서·계정을 새로 만들지 않습니다.
@@ -29,7 +29,7 @@ python3 scripts/dev_auto_update.py disable
 
 빌드 `2139`까지의 MCP에는 자동 교체 루프가 없습니다. 이 기능을 포함한 버전으로 처음 전환할 때는 MCP를 한 번 다시 연결해야 하며, 클라이언트에 개별 재연결 기능이 없으면 ChatGPT 등 해당 클라이언트를 한 번 다시 시작해야 합니다. 새 앱 설치만으로 이미 실행 중인 구버전 MCP에 이 기능을 소급 적용할 수는 없습니다. 이후 자동 교체 기능을 실행한 연결부터 위 동작을 사용합니다.
 
-이전 앱으로 되돌릴 때는 zip을 풀어 `install_app.py --restore`로 설치합니다. 앱을 먼저 종료해야 하고, 복원 뒤 `/Applications`에 생기는 `ContextOS.previous-*.app`은 직접 지웁니다.
+이전 앱으로 되돌릴 때는 먼저 `python3 scripts/dev_auto_update.py disable`을 실행합니다. 자동 업데이트를 켜 두면 복원한 앱을 현재 소스로 다시 덮어씁니다. 그다음 zip을 풀어 `install_app.py --restore`로 설치합니다. 앱을 먼저 종료해야 하고, 복원 뒤 `/Applications`에 생기는 `ContextOS.previous-*.app`은 직접 지웁니다.
 
 ```sh
 RESTORE="$(mktemp -d)"   # 다른 사용자가 미리 만들어 둘 수 없는 새 폴더
@@ -51,7 +51,7 @@ python3 scripts/smoke_mcp_hot_reload.py --binary .build/release/contextos-mcp
 
 MCP 자동 교체 회귀 검사는 임시 실행 파일·표준 입출력 연결만 사용하며 실제 앱 설치나 키체인 변경을 하지 않습니다.
 
-이 서비스는 감시하는 체크아웃의 `scripts/`와 `Sources/`를 빌드·실행하고 개발 인증서로 서명해 설치합니다. 그래서 체크아웃이 `main` 브랜치일 때만 빌드합니다. 다른 브랜치나 detached HEAD(`gh pr checkout` 등)에서는 "Not building"을 `watcher.log`에 남기고 아무것도 설치하지 않습니다. 다른 사람의 PR은 별도 worktree나 다른 폴더에서 열어 보세요. 특정 브랜치를 일부러 쓰려면 서비스 환경에 `CONTEXTOS_DEV_UPDATE_BRANCHES=main,다른브랜치`를 주고 `disable` 후 `enable`합니다. `main`에 들어온 코드는 믿는 것으로 봅니다.
+이 서비스는 감시하는 체크아웃의 `scripts/`와 `Sources/`를 빌드·실행하고 개발 인증서로 서명해 설치합니다. 그래서 체크아웃이 `main` 브랜치일 때만 빌드합니다. 다른 브랜치나 detached HEAD(`gh pr checkout` 등)에서는 "Not building"을 `watcher.log`에 남기고 아무것도 설치하지 않습니다. 다른 사람의 PR은 별도 worktree나 다른 폴더에서 열어 보세요. 특정 브랜치를 일부러 쓰려면 `CONTEXTOS_DEV_UPDATE_BRANCHES=main,다른브랜치 python3 scripts/dev_auto_update.py enable`로 등록합니다. 변수 없이 다시 `enable`하면 `main`만 빌드합니다. `main`에 들어온 코드는 믿는 것으로 봅니다.
 
 복구 시 `install_app.py --restore`도 `codesign --verify --deep --strict`를 통과해야 설치합니다.
 
