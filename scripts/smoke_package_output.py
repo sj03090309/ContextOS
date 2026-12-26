@@ -89,6 +89,16 @@ class PackageOutputTests(unittest.TestCase):
         self.assertEqual((output / "release.zip").read_text(), "old archive")
         self.assertTrue(all((stage / name).exists() for name in names))
 
+    def test_compatibility_entry_point_forwards_any_number_of_arguments(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        entry = scripts / "build_app.sh"
+        entry.write_bytes(Path(__file__).with_name("build_app.sh").read_bytes())
+        (scripts / "package_app.sh").write_text('echo "$#:$*"\n')
+        for given, forwarded in [([], "0:"), (["--no-install"], "0:"), (["--output", "a b"], "2:--output a b")]:
+            result = subprocess.run(["/bin/bash", str(entry), *given], capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, forwarded), result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

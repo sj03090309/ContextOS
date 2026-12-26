@@ -12,4 +12,4 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-exec bash scripts/package_app.sh "${ARGS[@]}"
+exec bash scripts/package_app.sh ${ARGS[@]+"${ARGS[@]}"}  # bash 3.2: an empty array is "unbound"
