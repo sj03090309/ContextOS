@@ -5,9 +5,12 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
+import signal
 import subprocess
 import stat
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -26,6 +29,8 @@ class DevAutoUpdateTests(unittest.TestCase):
         self.folder.mkdir()
         (self.root / 'dist').mkdir()
         self.app = self.bundle('Applications/ContextOS.app')
+        for name in ('install_app.py', 'verify_bundle.py'):
+            self.write('scripts/' + name)
         updater.STOP = False
         self.log = mock.patch.object(updater, 'log')
         self.log.start()
@@ -73,7 +78,8 @@ class DevAutoUpdateTests(unittest.TestCase):
     def test_snapshot_excludes_products_and_private_indexes(self):
         expected = {'Sources/App/Main.swift', 'NativeWidgets/Widget.swift',
                     'NativeWidgets/ContextOSWidgets.xcodeproj/project.pbxproj',
-                    'scripts/package_app.sh', 'Package.swift', 'docs/INSTALL.md'}
+                    'scripts/package_app.sh', 'scripts/install_app.py', 'scripts/verify_bundle.py',
+                    'Package.swift', 'docs/INSTALL.md'}
         for name in expected:
             self.write(name)
         for name in ['.build/release/app', 'dist/ContextOS.app/app', '.git/HEAD',
@@ -434,7 +440,8 @@ class DevAutoUpdateTests(unittest.TestCase):
         self.assertEqual(len(restores), 1)
         self.assertIn(backup, restores[0].args[0])
         self.assertEqual(state['fingerprint'], 'previous')
-        self.assertFalse((self.folder / 'state.json').exists())
+        # Only the leftover bundle is recorded, never the failed build as installed.
+        self.assertEqual(updater.read_state(self.folder), {'fingerprint': 'previous', 'backups': [str(backup)]})
 
     def owned(self, stamp='20260101T000000Z', suffix='00000001'):
         bundle = self.bundle('Applications/ContextOS.previous-%s-%s.app' % (stamp, suffix))
@@ -576,6 +583,239 @@ class DevAutoUpdateTests(unittest.TestCase):
                 mock.patch.object(updater, 'update', return_value=True):
             updater.run(self.app, self.folder, debounce=60, watcher=watcher)
         self.assertEqual(watcher.waits, [0.25])
+
+    def service(self, snapshot=None, ticks=4, **patches):
+        """Run the polling loop for a few ticks; every external effect is a patch."""
+        count = [0]
+
+        def advance(_seconds):
+            count[0] += 1
+            if count[0] >= ticks:
+                updater.STOP = True
+        patches.setdefault('notify', mock.DEFAULT)
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'snapshot', side_effect=snapshot or (lambda: {'a': (1,)})), \
+                mock.patch.object(updater, 'digest', side_effect=str), \
+                mock.patch.object(updater.time, 'sleep', side_effect=advance), \
+                mock.patch.multiple(updater, **patches) as made:
+            updater.run(self.app, self.folder, debounce=0)
+        updater.STOP = False
+        return made
+
+    def test_returning_to_main_builds_the_same_files(self):
+        updater.write_state(self.folder, {'fingerprint': 'old', 'build': '10', 'target': str(self.app)})
+        branches = iter(['feat', 'feat', None])
+
+        def installed(app, folder, state, files, fingerprint):
+            state.update(fingerprint=fingerprint)
+            return True
+        update = mock.Mock(side_effect=installed)
+        with mock.patch.object(updater, 'log') as log:
+            self.service(ticks=6, update=update, unapproved_branch=lambda: next(branches))
+        update.assert_called_once()
+        refusals = [call for call in log.call_args_list if 'Not building' in call.args[0]]
+        self.assertEqual(len(refusals), 1, 'an unchanged refusal is logged once')
+
+    def test_a_branch_opened_during_the_build_never_runs(self):
+        for moment in ('swift', 'sign_production_widgets.sh', 'verify_bundle.py', 'verify_contract.py', 'smoke_hook.py'):
+            with self.subTest(switched_during=moment):
+                commands, controls, installs, _ = self.prepare_update()
+                ran, branch = [], [None]
+
+                def step(args, *rest, moment=moment, **kwargs):
+                    ran.append([str(arg) for arg in args])
+                    if any(arg.endswith(moment) for arg in ran[-1]) and 'swiftc' not in ran[-1]:
+                        branch[0] = 'pr-123'
+                commands.side_effect = step
+                with mock.patch.object(updater, 'unapproved_branch', side_effect=lambda: branch[0]):
+                    self.assertFalse(updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new'))
+                self.assertTrue(any(arg.endswith(moment) for arg in ran[-1]), 'nothing runs after the switch')
+                controls.assert_not_called()
+                installs.assert_not_called()
+
+    def test_a_running_step_stops_when_the_branch_changes(self):
+        started = time.monotonic()
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'unapproved_branch', return_value='pr-123'):
+            with self.assertRaises(updater.CheckoutChanged):
+                updater.command(['/bin/sleep', '30'], guard=updater.require_approved_branch)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_a_checkout_that_moved_during_the_build_is_judged_again(self):
+        update = mock.Mock(side_effect=[False, True])
+        self.service(update=update)
+        self.assertEqual(update.call_count, 2)
+
+    def test_installer_is_the_copy_taken_with_the_checked_source(self):
+        _, controls, installs, _ = self.prepare_update()
+        original = (self.root / 'scripts/install_app.py').read_text()
+        controls.side_effect = lambda *args: self.write('scripts/install_app.py', 'another branch')
+        used = []
+        installs.side_effect = lambda candidate, app, output, installer: used.append(
+            (installer.read_text(), installer.with_name('verify_bundle.py').is_file()))
+        self.assertTrue(updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new'))
+        self.assertEqual(used, [(original, True)])
+
+    def test_deleting_dist_while_running_does_not_stop_updates(self):
+        _, _, installs, _ = self.prepare_update()
+        installs.return_value = None
+        shutil.rmtree(self.root / 'dist')
+        self.assertTrue(updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new'))
+
+    def test_an_app_that_quits_late_is_opened_again(self):
+        _, controls, installs, launches = self.prepare_update()
+        answers = iter([True, True, False])
+
+        def control(folder, action, app):
+            if action == 'quit':
+                raise subprocess.CalledProcessError(2, ['app-control'])
+            return next(answers)
+        controls.side_effect = control
+        with mock.patch.object(updater.time, 'sleep'):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new')
+        launches.assert_called_once()
+        installs.assert_not_called()
+        with mock.patch.object(updater, 'notify') as notify:
+            updater.report_failure(self.folder, {}, 'new', raised.exception)
+        self.assertIn('앱 종료 실패 · 기존 앱 유지', notify.call_args.args[0])
+
+    def test_an_app_that_never_quits_is_left_running(self):
+        _, controls, installs, launches = self.prepare_update()
+
+        def control(folder, action, app):
+            if action == 'quit':
+                raise subprocess.CalledProcessError(2, ['app-control'])
+            return True
+        controls.side_effect = control
+        with mock.patch.object(updater, 'LATE_QUIT', 0):
+            with self.assertRaises(subprocess.CalledProcessError):
+                updater.update(self.app, self.folder, {}, {'latest': (1,)}, 'new')
+        launches.assert_not_called()
+        installs.assert_not_called()
+
+    def test_bundles_of_a_failed_launch_are_archived_and_later_pruned(self):
+        real_keep = updater.keep_backup
+        backup, failed = self.owned(), self.owned('20260101T000001Z', '00000002')
+        commands, _, installs, launches = self.prepare_update()
+
+        def step(args, output=None, *rest, **kwargs):
+            if '--restore' in args:
+                output.write('Installed\nPrevious bundle kept at ' + str(failed) + '\n')
+        commands.side_effect = step
+        installs.return_value = backup
+        launches.side_effect = [RuntimeError('fixture new app failed'), None]
+
+        def archive(bundle, folder):
+            target = self.write('state/previous/' + Path(bundle).stem + '.zip')
+            shutil.rmtree(bundle)
+            return target
+        state = {'backups': []}
+        with mock.patch.object(updater, 'keep_backup', real_keep), \
+                mock.patch.object(updater, 'archive_backup', side_effect=archive):
+            with self.assertRaisesRegex(RuntimeError, 'fixture new app failed'):
+                updater.update(self.app, self.folder, state, {'latest': (1,)}, 'next')
+            archives = [self.folder / 'previous' / (path.stem + '.zip') for path in (backup, failed)]
+            self.assertEqual(updater.read_state(self.folder)['backups'], [str(path) for path in archives])
+            self.assertEqual(list((self.root / 'Applications').glob('ContextOS.previous-*')), [])
+            latest = self.owned('20260101T000002Z', '00000003')
+            installs.return_value, launches.side_effect = latest, None
+            self.assertTrue(updater.update(self.app, self.folder, state, {'latest': (1,)}, 'fixed'))
+        self.assertTrue(archives[0].exists())
+        self.assertFalse(archives[1].exists(), 'the failed build is pruned after the next success')
+
+    def test_stop_request_during_watcher_compilation_is_kept(self):
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+        self.addCleanup(lambda: [signal.signal(number, handler) for number, handler in handlers.items()])
+
+        def compile_watcher(_folder):
+            os.kill(os.getpid(), signal.SIGTERM)
+        app = Path(os.path.realpath(self.app))
+        with mock.patch.object(updater, 'ROOT', self.root), \
+                mock.patch.object(updater, 'HOME_STATE', self.folder), \
+                mock.patch.object(updater.sys, 'argv', ['dev_auto_update.py', 'run', '--to', str(app)]), \
+                mock.patch.object(updater, 'build_watcher', side_effect=compile_watcher), \
+                mock.patch.object(updater, 'snapshot', return_value={'a': (1,)}), \
+                mock.patch.object(updater, 'update') as update:
+            updater.main()
+            update.assert_not_called()
+            with self.assertRaises(InterruptedError):
+                updater.run(app, self.folder, once=True)
+
+    def test_every_failed_build_is_logged_but_a_standing_error_only_once(self):
+        saves = iter([{'a': (n,)} for n in range(4)])
+        latest = [None]
+
+        def scan():
+            latest[0] = next(saves, latest[0])
+            return latest[0]
+        with mock.patch.object(updater, 'log') as log:
+            self.service(scan, ticks=6, update=mock.Mock(side_effect=self.staged('빌드 실패')))
+            self.service(ticks=2, update=mock.Mock(side_effect=RuntimeError('same')))
+            self.service(ticks=2, update=mock.Mock(side_effect=RuntimeError('same')))
+            failed = [call for call in log.call_args_list if 'Update failed' in call.args[0]]
+            self.assertEqual(len(failed), 6)
+            log.reset_mock()
+            self.service(ticks=5, info=mock.Mock(side_effect=OSError('app is missing')))
+            failed = [call for call in log.call_args_list if 'Update failed' in call.args[0]]
+            self.assertEqual(len(failed), 1)
+
+    def test_damaged_state_starts_over_instead_of_crashing(self):
+        for contents in ('', '{"build": "1', '[]'):
+            with self.subTest(contents=contents):
+                (self.folder / 'state.json').write_text(contents)
+                made = self.service(ticks=1, update=mock.Mock(return_value=True))
+                self.assertIn('상태 파일이 손상되어', made['notify'].call_args_list[0].args[0])
+                self.assertEqual((self.folder / 'state.damaged.json').read_text(), contents)
+
+    def test_status_reports_a_damaged_state_without_moving_it(self):
+        (self.folder / 'state.json').write_text('{')
+        with mock.patch.object(updater, 'HOME_STATE', self.folder), \
+                mock.patch.object(updater, 'PLIST', self.root / 'missing.plist'), \
+                mock.patch.object(updater.sys, 'argv', ['dev_auto_update.py', 'status']), \
+                mock.patch.object(updater.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+                mock.patch('builtins.print') as shown:
+            updater.main()
+        self.assertIn('state.json', __import__('json').loads(shown.call_args.args[0])['error'])
+        self.assertTrue((self.folder / 'state.json').exists())
+
+    def test_unreadable_archives_keep_the_bundle(self):
+        good = self.root / 'good.zip'
+        with zipfile.ZipFile(good, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('ContextOS.app/Contents/Info.plist', 'x' * 5000)
+        data = good.read_bytes()
+        broken = bytearray(data)
+        name_end = 30 + len('ContextOS.app/Contents/Info.plist')
+        broken[name_end:name_end + 8] = b'\xff' * 8  # not a deflate stream
+        for contents in (b'garbage', data[:len(data) // 2], bytes(broken)):
+            with self.subTest(size=len(contents)):
+                bundle = self.owned(suffix='%08x' % (len(contents) + contents[-1]))
+
+                def ditto(args, contents=contents, **kwargs):
+                    Path(args[-1]).write_bytes(contents)
+                    return subprocess.CompletedProcess(args, 0)
+                with mock.patch.object(updater.subprocess, 'run', side_effect=ditto):
+                    self.assertEqual(updater.keep_backup(bundle, self.app, self.folder), bundle)
+                self.assertTrue(bundle.exists())
+                self.assertEqual(list((self.folder / 'previous').glob('*')), [])
+
+    def test_enable_passes_the_branch_setting_to_the_service(self):
+        app = Path(os.path.realpath(self.app))
+        plist = self.root / 'LaunchAgents/fixture.plist'
+
+        def enable():
+            with mock.patch.object(updater, 'PLIST', plist), \
+                    mock.patch.object(updater, 'HOME_STATE', self.folder), \
+                    mock.patch.object(updater.sys, 'argv', ['dev_auto_update.py', 'enable', '--to', str(app)]), \
+                    mock.patch.object(updater, 'unload'), \
+                    mock.patch.object(updater.subprocess, 'run'), mock.patch('builtins.print'):
+                updater.main()
+            return plistlib.loads(plist.read_bytes())['EnvironmentVariables']
+        with mock.patch.dict(os.environ, {'CONTEXTOS_DEV_UPDATE_BRANCHES': 'main,trial'}):
+            self.assertEqual(enable()['CONTEXTOS_DEV_UPDATE_BRANCHES'], 'main,trial')
+        with mock.patch.dict(os.environ):
+            os.environ.pop('CONTEXTOS_DEV_UPDATE_BRANCHES', None)
+            self.assertEqual(list(enable()), ['PATH'])
 
 
 if __name__ == '__main__':
