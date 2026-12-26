@@ -60,7 +60,9 @@ enum UsageNotices {
 
     /// "2시간 10분 뒤 초기화", "3일 뒤 초기화", "곧 초기화".
     static func resetText(in interval: TimeInterval) -> String {
-        let minutes = Int((interval / 60).rounded(.up))
+        // A year at most: past that the figure is damaged, and `Int` traps.
+        guard interval.isFinite else { return "곧 초기화" }
+        let minutes = Int((min(interval, 366 * 86_400) / 60).rounded(.up))
         guard minutes > 1 else { return "곧 초기화" }
         return duration(minutes: minutes) + " 뒤 초기화"
     }
@@ -71,7 +73,7 @@ enum UsageNotices {
     }
 
     private static func ago(_ age: TimeInterval) -> String {
-        duration(minutes: max(1, Int(age / 60))) + " 전"
+        duration(minutes: max(1, Int(min(age, 366 * 86_400) / 60))) + " 전"
     }
 
     /// Two units at most: "2시간 10분", "3일 4시간", "45분".

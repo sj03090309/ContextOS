@@ -285,6 +285,19 @@ struct LineReader {
         }
     }
 
+    /// A fingerprint of up to 256 bytes just before `offset`. A log that only
+    /// ever grows keeps it; one that was emptied and rewritten does not. Nil
+    /// when those bytes cannot be read.
+    static func mark(before offset: Int, in file: FileHandle) -> UInt64? {
+        guard offset >= 0 else { return nil }
+        let count = min(offset, 256)
+        return withUnsafeTemporaryAllocation(byteCount: max(count, 1), alignment: 1) { buffer in
+            guard count == 0 || pread(file.fileDescriptor, buffer.baseAddress, count, off_t(offset - count)) == count
+            else { return nil }
+            return UsageRecordRules.stableHash(UnsafeRawBufferPointer(rebasing: buffer[..<count]))
+        }
+    }
+
     static func openRegularFile(_ file: URL) -> FileHandle? {
         guard AgentLogCollectionPolicy.isEnabled else { return nil }
         let descriptor = Darwin.open(file.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)

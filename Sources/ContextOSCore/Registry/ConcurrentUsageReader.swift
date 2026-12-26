@@ -70,10 +70,37 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var date: Date; var tokens: Int64; var model: String; var project: String; var cumulative: Int64? = nil; var sequence = 0
         var response = false
     }
+    /// Where a legacy cumulative counter stood at the last record taken out of
+    /// `Row.metrics`, and the tokens counted up to there.
+    private struct Baseline {
+        var date: Date; var sequence: Int; var counter: Int64; var total: Int64
+        func covers(_ metric: Metric) -> Bool {
+            metric.date < date || (metric.date == date && metric.sequence <= sequence)
+        }
+        static func later(_ left: Baseline?, _ right: Baseline?) -> Baseline? {
+            guard let left, let right else { return left ?? right }
+            if left.date != right.date { return left.date < right.date ? right : left }
+            return left.total < right.total ? right : left
+        }
+    }
     private struct Row {
         var inode: UInt64 = 0; var offset = 0; var size = 0; var mtime = Date.distantPast
         var session = ""; var model = "모델 미상"; var project = "프로젝트 미상"
-        var previous: Int64 = 0; var seen = Set<String>(); var metrics: [String: Metric] = [:]
+        var previous: Int64 = 0; var metrics: [String: Metric] = [:]
+        /// Cumulative counter events seen, whether or not still in `metrics`.
+        var counters = 0
+        /// Messages and requests no longer in `metrics` (older than the week,
+        /// or dropped at the limit): enough to keep the session total and to
+        /// recognize a repeated record, without a place in any day.
+        var older: [UInt64: Int64] = [:]
+        /// Their tokens once `older` itself is full.
+        var olderExtra: Int64 = 0
+        /// The same for a legacy cumulative counter: what it had reached.
+        var baseline: Baseline?
+        /// The newest record dropped at the limit rather than for its age.
+        var droppedThrough: Date?
+        /// Bytes just before `offset`, to tell an append from a rewrite.
+        var mark: UInt64 = 0
         var lastEvent: Date?; var phase: WorkState = .unknown; var pending = Set<String>()
         var partial = false; var inherited = false
         var origin: ObservedSession.Origin = .unknown
@@ -86,6 +113,51 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var tally = UsageFormatHealth()
         var rateLimits: AgentRateLimits?
         mutating func mark(_ issue: CollectionIssue) { partial = true; issues.insert(issue) }
+        var count: Int { metrics.count + runEvents.count }
+
+        /// Take these metrics out of the day buckets, keeping their tokens.
+        mutating func retire(_ keys: [String]) {
+            var counters: [Metric] = []
+            for key in keys {
+                guard let metric = metrics.removeValue(forKey: key) else { continue }
+                if metric.cumulative != nil { counters.append(metric); continue }
+                let id = UsageRecordRules.stableHash(key)
+                if let old = older[id] { older[id] = max(old, metric.tokens) }
+                else if older.count < ConcurrentUsageReader.maximumOlder { older[id] = metric.tokens }
+                else { olderExtra = UsageNumbers.add(olderExtra, metric.tokens) }
+            }
+            for metric in counters.sorted(by: { $0.date != $1.date ? $0.date < $1.date : $0.sequence < $1.sequence }) {
+                guard let value = metric.cumulative, !(baseline?.covers(metric) ?? false) else { continue }
+                let before = baseline?.counter ?? 0
+                baseline = Baseline(date: metric.date, sequence: metric.sequence, counter: value,
+                                    total: UsageNumbers.add(baseline?.total ?? 0, value < before ? value : value - before))
+            }
+        }
+        mutating func retire(before cutoff: Date) {
+            retire(metrics.compactMap { $0.value.date < cutoff ? $0.key : nil })
+            runEvents = runEvents.filter { $0.date >= cutoff }
+        }
+        /// Drop the oldest records until `limit` are left.
+        mutating func trim(to limit: Int) {
+            let excess = count - limit
+            guard excess > 0 else { return }
+            let dates = (metrics.values.map(\.date) + runEvents.map(\.date)).sorted()
+            drop(through: dates[excess - 1], atMost: excess)
+        }
+        mutating func drop(through date: Date, atMost excess: Int) {
+            var left = excess
+            let old = metrics.filter { $0.value.date <= date }
+                .sorted { $0.value.date != $1.value.date ? $0.value.date < $1.value.date : $0.value.sequence < $1.value.sequence }
+                .prefix(left)
+            if let newest = old.last?.value.date {
+                droppedThrough = max(droppedThrough ?? newest, newest)
+                left -= old.count
+                retire(old.map(\.key))
+            }
+            guard left > 0 else { return }
+            let runs = runEvents.filter { $0.date <= date }.sorted { $0.date < $1.date }.prefix(left)
+            if !runs.isEmpty { runEvents.subtract(runs); runIncomplete = true }
+        }
         /// A usage-like line the shared rule rejected.
         mutating func fail(_ issue: CollectionIssue) { mark(issue); tally.failedLines += 1 }
     }
@@ -97,18 +169,26 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
     private var memo: (key: MemoKey, value: ConcurrentUsageSnapshot, phases: [String: WorkState])?
     private var revision: UInt64 = 0
     private var readBudget = 0
+    /// Records before this were retired from every row.
+    private var retiredBefore = Date.distantPast
+    private static let maximumRowMetrics = 4096
+    fileprivate static let maximumOlder = 8192
     private var deferredRead = false
     private let maximumFilesPerProvider: Int
     private let maximumMetrics: Int
     private let maximumLineBytes: Int
     private let maximumReadBytes: Int
+    private let maximumEntries: Int
     private let lock = NSLock()
     public init(maximumFilesPerProvider: Int = 128, maximumMetrics: Int = 20_000,
-                maximumLineBytes: Int = 2 * 1024 * 1024, maximumReadBytes: Int = 4 * 1024 * 1024) {
+                maximumLineBytes: Int = 2 * 1024 * 1024, maximumReadBytes: Int = 4 * 1024 * 1024,
+                maximumEntries: Int = 100_000) {
         self.maximumFilesPerProvider = max(1, min(128, maximumFilesPerProvider))
         self.maximumMetrics = max(1, min(20_000, maximumMetrics))
         self.maximumLineBytes = max(16, min(2 * 1024 * 1024, maximumLineBytes))
         self.maximumReadBytes = max(self.maximumLineBytes + 16, min(4 * 1024 * 1024, maximumReadBytes))
+        // Only stops a runaway tree: the file cap above applies to recent logs.
+        self.maximumEntries = max(1, maximumEntries)
     }
 
     public func snapshot(home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -131,6 +211,15 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         var live = Set(discoveries.flatMap { $0.files.map(\.path) })
         rows = rows.filter { live.contains($0.key) }
         readBudget = maximumReadBytes
+        // Days outside the displayed week only feed session totals, so their
+        // records must not use up the limit. Two spare days let the time zone
+        // change without reading again.
+        let cutoff = calendar.date(byAdding: .day, value: -2, to: start)!
+        if start < retiredBefore { rows.removeAll(); retiredBefore = .distantPast } // the clock went back
+        if cutoff > retiredBefore {
+            for path in rows.keys { rows[path]!.retire(before: cutoff) }
+            retiredBefore = cutoff
+        }
         var discoveryStates: [CollectionState] = []
         var decodedRows: [(String, [String: Row], CollectionState, Date?, Set<CollectionIssue>, Bool)] = []
         var readFailure = false
@@ -155,12 +244,14 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     continue
                 }
                 issues.formUnion(row.issues)
+                let limited = row.droppedThrough.map { $0 >= start } ?? false
+                if limited { issues.insert(.recordLimit) }
                 formatHealth[agent, default: UsageFormatHealth()].add(row.tally)
                 if !claude, let limits = row.rateLimits,
                    limits.observedAt > (codexRateLimits?.observedAt ?? .distantPast) { codexRateLimits = limits }
                 if row.inherited && !row.hasResponseRecords { issues.insert(.inheritedHistory) }
                 collecting = collecting || row.needsMoreRead
-                if row.partial || (row.inherited && !row.hasResponseRecords) || row.needsMoreRead { state = .partial }
+                if row.partial || (row.inherited && !row.hasResponseRecords) || row.needsMoreRead || limited { state = .partial }
                 if let date = row.lastEvent { latest = max(latest ?? date, date) }
                 guard !row.session.isEmpty else {
                     if row.partial { state = .partial }
@@ -177,6 +268,11 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                             if metric.cumulative != nil ? previous.sequence < metric.sequence : previous.tokens < metric.tokens { combined[key] = metric }
                         } else { combined[key] = metric }
                     }
+                    // Both copies hold the same history, so the larger figure stands.
+                    let combinedOlder = old.older.merging(row.older, uniquingKeysWith: max)
+                    let combinedExtra = max(old.olderExtra, row.olderExtra)
+                    let combinedDropped = [old.droppedThrough, row.droppedThrough].compactMap { $0 }.max()
+                    let combinedBaseline = Baseline.later(old.baseline, row.baseline)
                     let combinedRuns = old.runEvents.union(row.runEvents)
                     let incompleteRuns = old.runIncomplete || row.runIncomplete
                     let combinedIssues = old.issues.union(row.issues)
@@ -185,6 +281,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     let hasResponses = old.hasResponseRecords || row.hasResponseRecords
                     if (row.lastEvent ?? .distantPast) > (old.lastEvent ?? .distantPast) { old = row }
                     old.metrics = combined
+                    old.older = combinedOlder; old.olderExtra = combinedExtra
+                    old.droppedThrough = combinedDropped; old.baseline = combinedBaseline
                     old.runEvents = combinedRuns
                     old.runIncomplete = incompleteRuns
                     old.partial = combinedPartial
@@ -226,15 +324,23 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             // messages under its own sessionId. The copy with the largest
             // total wins, credited to the session that was active earliest.
             var owners: [String: (identity: String, metric: Metric)] = [:]
+            var olderOwners: [UInt64: (identity: String, tokens: Int64)] = [:]
             for (identity, row) in merged.sorted(by: {
                 let l = $0.value.lastEvent ?? .distantPast, r = $1.value.lastEvent ?? .distantPast
                 return l != r ? l < r : $0.key < $1.key
             }) {
+                for (id, tokens) in row.older where tokens > olderOwners[id]?.tokens ?? -1 {
+                    olderOwners[id] = (olderOwners[id]?.identity ?? identity, tokens)
+                }
                 for (key, metric) in row.metrics where metric.cumulative == nil && (metric.response || !row.hasResponseRecords) {
                     if let owner = owners[key] {
                         if metric.tokens > owner.metric.tokens { owners[key] = (owner.identity, metric) }
                     } else { owners[key] = (identity, metric) }
                 }
+            }
+            // One copy can still hold a record another had to drop at the limit.
+            if !olderOwners.isEmpty, merged.values.contains(where: { $0.droppedThrough != nil }) {
+                for key in owners.keys { olderOwners[UsageRecordRules.stableHash(key)] = nil }
             }
             for (identity, row) in merged.sorted(by: { $0.key < $1.key }) {
                 if agent == "Codex" {
@@ -254,6 +360,17 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     if $0.value.sequence != $1.value.sequence { return $0.value.sequence < $1.value.sequence }
                     return $0.key < $1.key
                 })
+                for id in row.older.keys {
+                    guard let owner = olderOwners[id], owner.identity == identity else { continue }
+                    total = UsageNumbers.add(total ?? 0, owner.tokens)
+                }
+                if row.olderExtra > 0 { total = UsageNumbers.add(total ?? 0, row.olderExtra) }
+                let baseline = row.hasResponseRecords ? nil : row.baseline
+                if let baseline {
+                    previous = baseline.counter
+                    total = UsageNumbers.add(total ?? 0, baseline.total)
+                }
+                if total != nil { hasAccounting = true }
                 var metricIndex = 0
                 while metricIndex < ordered.count {
                     var metric = ordered[metricIndex].value
@@ -262,7 +379,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                     if metric.cumulative == nil {
                         guard let owner = owners[metricKey], owner.identity == identity else { continue }
                         metric = owner.metric
-                    }
+                    } else if baseline?.covers(metric) == true { continue }
                     while metricIndex < ordered.count {
                         let next = ordered[metricIndex].value
                         guard next.date == metric.date, next.sequence == metric.sequence,
@@ -407,24 +524,38 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             ancestor.deleteLastPathComponent()
         }
         var issues = Set<CollectionIssue>(); var files: [(URL, Date)] = []; var entries = 0
-        guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles], errorHandler: { _, _ in issues.insert(.unreadable); return true }) else { return ([], .unavailable, [.unreadable]) }
-        for case let file as URL in walker {
-            entries += 1
-            if entries > 4096 { issues.insert(.scanLimit); break }
-            guard let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .contentModificationDateKey]) else { issues.insert(.unreadable); continue }
-            if values.isSymbolicLink == true { walker.skipDescendants(); issues.insert(.unreadable); continue }
-            if claude && walker.level > 2 { walker.skipDescendants(); continue }
-            guard values.isRegularFile == true, file.pathExtension == "jsonl",
-                  claude ? walker.level == 2 : file.lastPathComponent.hasPrefix("rollout-") else { continue }
-            // A normally appended transcript cannot contain this week's events
-            // when it has not changed since before the displayed week. Apply
-            // the bound after the scope check, before consuming the file cap.
-            if let modified = values.contentModificationDate, modified < since { continue }
-            files.append((file, values.contentModificationDate ?? .distantPast))
-            if files.count > maximumFilesPerProvider {
-                files.sort { $0.1 > $1.1 }; files.removeLast(); issues.insert(.fileLimit)
+        // Claude Code keeps transcripts exactly one directory down; what lies
+        // deeper is a session's own folder. Codex nests by date, so later names
+        // are listed first and a runaway tree loses its oldest days.
+        var pending: [(directory: URL, level: Int)] = [(root, 0)]
+        scan: while let (directory, level) = pending.popLast() {
+            guard let listed = try? fm.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]) else { issues.insert(.unreadable); continue }
+            var directories: [URL] = []
+            for file in listed {
+                entries += 1
+                if entries > maximumEntries { issues.insert(.scanLimit); break scan }
+                guard let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .contentModificationDateKey]) else { issues.insert(.unreadable); continue }
+                if values.isSymbolicLink == true { issues.insert(.unreadable); continue }
+                if values.isDirectory == true {
+                    if !claude || level == 0 { directories.append(file) }
+                    continue
+                }
+                guard values.isRegularFile == true, file.pathExtension == "jsonl",
+                      claude ? level == 1 : file.lastPathComponent.hasPrefix("rollout-") else { continue }
+                // A normally appended transcript cannot contain this week's events
+                // when it has not changed since before the displayed week. Apply
+                // the bound after the scope check, before consuming the file cap.
+                if let modified = values.contentModificationDate, modified < since { continue }
+                files.append((file, values.contentModificationDate ?? .distantPast))
             }
+            pending += directories.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { ($0, level + 1) }
+        }
+        if files.count > maximumFilesPerProvider {
+            files.sort { $0.1 > $1.1 }
+            files.removeLast(files.count - maximumFilesPerProvider)
+            issues.insert(.fileLimit)
         }
         return (files.sorted { $0.1 == $1.1 ? $0.0.path < $1.0.path : $0.1 > $1.1 }.map(\.0),
                 issues.isEmpty ? .ready : (files.isEmpty && issues.contains(.unreadable) ? .unavailable : .partial), issues)
@@ -435,14 +566,16 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         // Permission revocation can leave inode/size/mtime unchanged. Validate
         // access before reusing a cached success; never fall back after denial.
         guard let access = LineReader.openRegularFile(file) else { return nil }
-        try? access.close()
+        defer { try? access.close() }
         let cached = rows[file.path]
         let fileInode = status.inode
         let fileSize = status.size
         var row = cached ?? Row()
-        let oldCount = row.metrics.count + row.runEvents.count
+        // A file emptied and written again can end up longer than before; only
+        // the bytes already read tell that from an append.
         let canReuse = cached != nil && row.inode == fileInode && fileSize >= row.size
             && (fileSize > row.size || row.mtime == mtime)
+            && (fileSize == row.size || LineReader.mark(before: row.offset, in: access) == row.mark)
         if !canReuse { row = Row() }
         if canReuse && fileSize == row.size && !row.needsMoreRead { return row }
         guard readBudget > 0 else {
@@ -453,16 +586,11 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             row.needsMoreRead = true
             return row
         }
-        let capacity = max(0, min(4096, maximumMetrics - rows.values.reduce(0) { $0 + $1.metrics.count + $1.runEvents.count } + oldCount))
         var skipping = row.skippingLongLine
         let result = LineReader.boundedLines(of: file, from: row.offset, maximumLineBytes: maximumLineBytes,
             maximumReadBytes: readBudget, skippingOversizedLine: &skipping, onSkipped: {},
             onSkippedPrefix: { bytes in
-                let type = LineReader.envelopeType(in: bytes)
-                let nonAccounting = claude
-                    ? ["user", "attachment", "system", "queue-operation", "file-history-snapshot", "file-history-delta"]
-                    : ["response_item", "world_state", "compacted", "inter_agent_communication_metadata"]
-                if type.map({ !nonAccounting.contains($0) }) ?? true { row.mark(.oversizedRecord) }
+                if UsageRecordRules.mayCarryUsage(oversized: bytes, claude: claude) { row.mark(.oversizedRecord) }
             }) { bytes in
             guard let e = try? JSONDecoder().decode(Envelope.self, from: Data(bytes)) else {
                 row.mark(.malformedRecord)
@@ -470,7 +598,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 if markers.contains(where: { LineReader.contains(bytes, $0) }) { row.tally.failedLines += 1 }
                 return
             }
-            self.consume(e, claude: claude, now: now, row: &row, capacity: capacity)
+            self.consume(e, claude: claude, now: now, row: &row)
         }
         guard let result else { return nil }
         let count = result.consumed
@@ -479,11 +607,32 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
         row.needsMoreRead = !result.reachedEOF && row.offset + count < fileSize
         row.tally.bytesRead += count
         row.offset += count; row.size = fileSize; row.inode = fileInode; row.mtime = mtime
+        row.mark = LineReader.mark(before: row.offset, in: access) ?? 0
+        row.retire(before: retiredBefore)
+        row.trim(to: min(Self.maximumRowMetrics, maximumMetrics))
         rows[file.path] = row
         revision &+= 1
-        return row
+        trimAllRows()
+        return rows[file.path]
     }
-    private func consume(_ e: Envelope, claude: Bool, now: Date, row: inout Row, capacity: Int) {
+    /// Over the shared limit the oldest records go, whichever file they are in:
+    /// a session that started today must not lose out to last week's.
+    private func trimAllRows() {
+        let excess = rows.values.reduce(0) { $0 + $1.count } - maximumMetrics
+        guard excess > 0 else { return }
+        var dates: [(date: Date, path: String)] = []
+        for (path, row) in rows {
+            dates += row.metrics.values.map { ($0.date, path) }
+            dates += row.runEvents.map { ($0.date, path) }
+        }
+        dates.sort { $0.date != $1.date ? $0.date < $1.date : $0.path < $1.path }
+        var drops: [String: (through: Date, count: Int)] = [:]
+        for entry in dates.prefix(excess) {
+            drops[entry.path] = (entry.date, (drops[entry.path]?.count ?? 0) + 1)
+        }
+        for (path, drop) in drops { rows[path]?.drop(through: drop.through, atMost: drop.count) }
+    }
+    private func consume(_ e: Envelope, claude: Bool, now: Date, row: inout Row) {
         let p = e.payload
         if claude, e.isSidechain == true { return } // Parent-only scope; avoid subagent double counting.
         if claude, let id = e.sessionId {
@@ -535,6 +684,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 var resets: Date?
                 if let at = item.window.resets_at, at.isFinite, at > 0 { resets = Date(timeIntervalSince1970: at) }
                 else if let after = item.window.resets_in_seconds, after.isFinite, after >= 0 { resets = date.addingTimeInterval(after) }
+                // No plan window lasts a year; a damaged value is not a time.
+                if let at = resets, at > date.addingTimeInterval(366 * 86_400) { resets = nil }
                 return RateLimitWindow(name: item.name, windowMinutes: minutes, usedPercent: used, resetsAt: resets)
             }
             if !windows.isEmpty { row.rateLimits = AgentRateLimits(agent: "Codex", observedAt: date, windows: windows) }
@@ -575,9 +726,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             if let kind {
                 if let id = p?.turn_id, !id.isEmpty, id.utf8.count <= 128 {
                     let event = ExplicitAIRunEvent(id: id, kind: kind, date: date)
-                    if row.runEvents.contains(event) { /* identical replay */ }
-                    else if row.metrics.count + row.runEvents.count < capacity { row.runEvents.insert(event) }
-                    else { row.runIncomplete = true }
+                    row.runEvents.insert(event) // an identical replay changes nothing
                 } else { row.runIncomplete = true }
             }
         }
@@ -603,7 +752,7 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 if old.tokens != tokens { row.mark(.invalidRecord) }
                 return
             }
-            guard row.metrics.count + row.runEvents.count < capacity else { row.mark(.recordLimit); return }
+            if row.older[UsageRecordRules.stableHash(key)] != nil { return }
             row.metrics[key] = Metric(date: date, tokens: tokens, model: row.model, project: row.project, response: true)
             return
         }
@@ -613,7 +762,8 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
                 messageID: e.message?.id, usage: usage, timestamp: stamp) else { row.fail(.invalidRecord); return }
             row.tally.recognizedLines += 1
             if let old = row.metrics[key], old.tokens >= tokens { return }
-            guard row.metrics[key] != nil || row.metrics.count + row.runEvents.count < capacity else { row.mark(.recordLimit); return }
+            let id = UsageRecordRules.stableHash(key)
+            if let old = row.older[id] { row.older[id] = max(old, tokens); return }
             row.metrics[key] = Metric(date: row.metrics[key]?.date ?? date, tokens: tokens,
                                       model: row.model, project: row.project)
         } else if !claude, e.type == "event_msg", p?.type == "token_count", let usage = p?.info?.total_token_usage {
@@ -623,12 +773,13 @@ public final class ConcurrentUsageReader: @unchecked Sendable {
             }
             row.tally.recognizedLines += 1
             let key = "counter:" + stamp + ":" + String(total)
-            guard !row.seen.contains(key) else { return }
-            guard row.metrics.count + row.runEvents.count < capacity else { row.mark(.recordLimit); return }
-            row.seen.insert(key)
+            // Up to the baseline everything is counted; the next value makes
+            // up for a late record there, because the counter is cumulative.
+            guard row.metrics[key] == nil, date > row.baseline?.date ?? .distantPast else { return }
             let delta = total < row.previous ? total : total - row.previous
             row.previous = total
-            row.metrics[key] = Metric(date: date, tokens: delta, model: row.model, project: row.project, cumulative: total, sequence: row.metrics.count)
+            row.metrics[key] = Metric(date: date, tokens: delta, model: row.model, project: row.project, cumulative: total, sequence: row.counters)
+            row.counters += 1
         }
     }
 }

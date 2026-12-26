@@ -19,7 +19,8 @@ final class TranscriptCache: @unchecked Sendable {
     private var rows: [String: SessionCacheRow]?
     /// The snapshot `rows` fold into. A pass that finds every transcript
     /// unchanged returns it instead of folding every message again.
-    private var folded: (snapshot: AgentUsageSnapshot, agents: Set<String>)?
+    /// Its days are local ones, so another time zone needs another fold.
+    private var folded: (snapshot: AgentUsageSnapshot, agents: Set<String>, zone: String)?
     /// One pass at a time: two overlapping refreshes would parse the same bytes
     /// twice and race to write the same rows.
     private let lock = NSLock()
@@ -93,8 +94,8 @@ final class TranscriptCache: @unchecked Sendable {
 
         // Same rows as the previous pass (each reused row came from `rows`, and
         // as many as there were) and the same agents: the fold is the same.
-        let agents = Set(files.map(\.agent))
-        if allReused, fresh.count == cache.count, let folded, folded.agents == agents {
+        let agents = Set(files.map(\.agent)), zone = TimeZone.current.identifier
+        if allReused, fresh.count == cache.count, let folded, folded.agents == agents, folded.zone == zone {
             return folded.snapshot
         }
 
@@ -110,7 +111,7 @@ final class TranscriptCache: @unchecked Sendable {
             db.deleteSessionCache(paths: gone)
         }
         rows = fresh
-        folded = (snapshot, agents)
+        folded = (snapshot, agents, zone)
         return snapshot
     }
 
@@ -126,12 +127,18 @@ final class TranscriptCache: @unchecked Sendable {
         // A legacy (cumulative-counter) Codex session copied into several
         // rollouts counts once: the copy with the most tokens, which a prefix
         // copy cannot exceed. The seven-day view merges the same copies.
-        var legacyOwner: [String: (path: String, tokens: Int)] = [:]
+        var legacy: [String: [SessionCacheRow]] = [:]
         for row in ordered {
             guard let accounting = row.codexAccounting, !accounting.usesRequests, !accounting.session.isEmpty
             else { continue }
-            if let owner = legacyOwner[accounting.session], owner.tokens >= row.tokens { continue }
-            legacyOwner[accounting.session] = (row.path, row.tokens)
+            legacy[accounting.session, default: []].append(row)
+        }
+        var countedLegacy = Set<String>()
+        for copies in legacy.values {
+            var kept: [SessionCacheRow] = []
+            for row in copies.sorted(by: { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.path < $1.path })
+            where kept.allSatisfy({ restarted(row, $0) }) { kept.append(row) }
+            countedLegacy.formUnion(kept.map(\.path))
         }
         var seenRequests = Set<String>()
         var claudeMessages: [String: ClaudeSessionAccounting.Message] = [:]
@@ -166,7 +173,7 @@ final class TranscriptCache: @unchecked Sendable {
                     projects = canonical.projects
                 } else if !accounting.session.isEmpty && modernSessions.contains(accounting.session) {
                     continue // a copied legacy stream cannot repeat modern requests
-                } else if !accounting.session.isEmpty && legacyOwner[accounting.session]?.path != row.path {
+                } else if !accounting.session.isEmpty && !countedLegacy.contains(row.path) {
                     continue
                 }
             }
@@ -189,6 +196,21 @@ final class TranscriptCache: @unchecked Sendable {
         }
 
         return snapshot
+    }
+
+    /// Whether two rollouts of one session hold different work rather than the
+    /// same: one begins after the other ended, and counted less than the other
+    /// had already reached, so its counter started again from zero.
+    private static func restarted(_ a: SessionCacheRow, _ b: SessionCacheRow) -> Bool {
+        func span(_ row: SessionCacheRow) -> (start: Double, end: Double)? {
+            guard let start = row.projects.values.map(\.start).min(), let end = row.projects.values.map(\.end).max(),
+                  start <= end else { return nil }
+            return (start, end)
+        }
+        guard let first = span(a), let second = span(b) else { return false }
+        let (earlier, later) = first.start <= second.start ? (a, b) : (b, a)
+        guard max(first.start, second.start) > min(first.end, second.end) else { return false }
+        return later.tokens < earlier.codexAccounting?.legacyCounter ?? 0
     }
 
     private static func add(_ a: Int, _ b: Int) -> Int {

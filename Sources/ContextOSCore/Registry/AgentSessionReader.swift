@@ -219,15 +219,15 @@ public enum AgentSessionReader {
         guard let status = FileStatus(path: file.path), status.isRegular,
               status.permissions & 0o444 != 0,
               let access = LineReader.openRegularFile(file) else { return nil }
-        try? access.close()
-        let identity = status.inode
+        defer { try? access.close() }
         let mtime = status.modified.timeIntervalSince1970
         let size = status.size
         // Rebuild only obsolete derived transcript parses, leaving usage events
         // and the original logs intact. Older Claude caches summed stream copies.
         let cached = cached.flatMap { (row: SessionCacheRow) -> SessionCacheRow? in
             // A negative size/cursor offset means a damaged cache row: reparse from scratch.
-            guard row.agent == agent, row.fileIdentity == identity, row.size >= 0 else { return nil }
+            guard row.agent == agent, row.size >= 0, row.size <= size,
+                  describes(row, inode: status.inode, size: size, in: access) else { return nil }
             if agent == "Codex" {
                 guard let accounting = row.codexAccounting, accounting.version == 1 else { return nil }
                 // Reparse an old Double cursor if its integer value was lost.
@@ -254,17 +254,48 @@ public enum AgentSessionReader {
                                             maximumLineBytes: maximumLineBytes, maximumKeys: maximumKeys, into: &row)
             else { return nil }
             row.size = cached.size + consumed
+            row.fileIdentity = identity(of: row, inode: status.inode, in: access)
             return (row, false)
         }
 
         // No cache, or the file shrank/was rewritten — parse it whole.
         var row = SessionCacheRow(path: file.path, agent: agent, mtime: mtime, size: 0)
-        row.fileIdentity = identity
         guard let consumed = accumulate(file, from: 0, agent: agent,
                                         maximumLineBytes: maximumLineBytes, maximumKeys: maximumKeys,
                                         into: &row) else { return nil }
         row.size = consumed
+        row.fileIdentity = identity(of: row, inode: status.inode, in: access)
         return (row, false)
+    }
+
+    /// What a parse belongs to. The upper half names the file and — for a
+    /// cumulative Codex log, whose tokens are filed under local days while
+    /// parsing — the time zone of those days. The lower half is a fingerprint
+    /// of the bytes just before the point it was read to: a file emptied and
+    /// rewritten longer keeps its inode, and only this tells it from an append.
+    private static func identity(of row: SessionCacheRow, inode: UInt64, in file: FileHandle) -> UInt64? {
+        LineReader.mark(before: row.size, in: file).map { owner(of: row, inode: inode) << 32 | ($0 & 0xffff_ffff) }
+    }
+
+    private static func owner(of row: SessionCacheRow, inode: UInt64) -> UInt64 {
+        let zone = daysAreFixed(row) ? TimeZone.current.identifier : ""
+        // The top bit keeps this apart from the bare inode of earlier builds.
+        return UsageRecordRules.stableHash("\(inode) \(zone)") & 0xffff_ffff | 0x8000_0000
+    }
+
+    /// Whether the cached parse still describes this file, now `size` long.
+    private static func describes(_ row: SessionCacheRow, inode: UInt64, size: Int, in file: FileHandle) -> Bool {
+        guard let known = row.fileIdentity else { return false }
+        // Rows saved by earlier builds hold the bare inode. They stay valid
+        // unless their days may come from another time zone.
+        if known == inode { return !daysAreFixed(row) }
+        guard known >> 32 == owner(of: row, inode: inode) else { return false }
+        return size == row.size || known == identity(of: row, inode: inode, in: file)
+    }
+
+    private static func daysAreFixed(_ row: SessionCacheRow) -> Bool {
+        guard let accounting = row.codexAccounting else { return false }
+        return !accounting.usesRequests && !row.projects.isEmpty
     }
 
     /// Stream `file` from `offset` and fold each line into `row`.
@@ -296,14 +327,11 @@ public enum AgentSessionReader {
     static func lines(of file: URL, from offset: Int, matching needles: [String], agent: String,
                       maximumLineBytes: Int, skipping: Bool,
                       _ handler: (UnsafeRawBufferPointer) -> Void) -> LineRead? {
-        let nonAccounting = agent == "Codex"
-            ? ["response_item", "world_state", "compacted", "inter_agent_communication_metadata"]
-            : ["user", "attachment", "system", "queue-operation", "file-history-snapshot", "file-history-delta"]
         var skip = skipping, oversized = false
         let result = LineReader.boundedLines(of: file, from: offset, maximumLineBytes: maximumLineBytes,
             maximumReadBytes: .max, skippingOversizedLine: &skip, onSkipped: {},
             onSkippedPrefix: { bytes in
-                if LineReader.envelopeType(in: bytes).map({ !nonAccounting.contains($0) }) ?? true { oversized = true }
+                if UsageRecordRules.mayCarryUsage(oversized: bytes, claude: agent != "Codex") { oversized = true }
             }) { line in
             if needles.contains(where: { LineReader.contains(line, $0) }) { handler(line) }
         }

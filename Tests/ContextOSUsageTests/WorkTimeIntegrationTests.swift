@@ -45,7 +45,8 @@ struct WorkTimeIntegrationTests {
         try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:1)],ofItemAtPath:old.path)
         try FileManager.default.setAttributes([.modificationDate:Date()],ofItemAtPath:new.path)
         let s=ConcurrentUsageReader(maximumFilesPerProvider:1,maximumMetrics:2).snapshot(home:h,now:f.now,timeZone:.gmt)
-        #expect(s.widget.today == 30)
+        // The oldest record is the one dropped: 40 - 20, not the first 30.
+        #expect(s.widget.today == 20)
         #expect(s.widget.providers.first?.state == .partial)
         #expect(s.sessions.count == 1)
     }

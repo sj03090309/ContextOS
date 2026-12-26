@@ -69,9 +69,11 @@ public enum CalendarGrid {
     }
 
     /// "7월 15일" — or "오늘"/"어제", the two days people actually ask about.
-    public static func heading(_ day: String, now: Double = Date().timeIntervalSince1970) -> String {
-        if day == TimeKeys.localDay(now) { return "오늘" }
-        if day == TimeKeys.localDay(now - 86_400) { return "어제" }
+    public static func heading(_ day: String, now: Double = Date().timeIntervalSince1970,
+                               timeZone: TimeZone = .current) -> String {
+        if day == TimeKeys.localDay(now, timeZone: timeZone) { return "오늘" }
+        let yesterday = TimeKeys.localStartOfDay(now, daysBefore: 1, timeZone: timeZone)
+        if day == TimeKeys.localDay(yesterday, timeZone: timeZone) { return "어제" }
         guard let (_, month, date) = parse(day) else { return day }
         return "\(month)월 \(date)일"
     }
