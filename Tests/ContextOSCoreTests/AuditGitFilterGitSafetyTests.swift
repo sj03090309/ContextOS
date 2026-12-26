@@ -57,7 +57,7 @@ struct AuditGitFilterGitSafetyTests {
         _ = analyzer.changedFiles(root)
         _ = analyzer.recentCommits(root)
         _ = BuildLogReader.uncommitted(in: root)
-        _ = BuildLogReader.commits(in: root, since: 0, usage: .init())
+        _ = BuildLogReader.commits(in: root, since: 1_000_000_000, usage: .init())
         _ = CodeDebtReader.blameTimes(root: root, path: "a.txt")
     }
 
