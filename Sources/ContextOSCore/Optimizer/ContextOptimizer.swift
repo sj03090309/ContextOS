@@ -92,9 +92,9 @@ public struct ContextOptimizer: Sendable {
         termSources: [String: String] = [:]
     ) -> ContextSelection {
         // Use actively-refined terms when provided, else derive from the query.
-        let terms = overrideTerms ?? TextTokens.queryTerms(TextTokens.withoutFileReferences(query))
         let rawQuery = TextTokens.withoutFileReferences(query)
         let codeNames = Self.codeIdentifiers(in: rawQuery)
+        let terms = Self.bounded(overrideTerms ?? TextTokens.queryTerms(rawQuery), codeNames: codeNames.single)
         // ASCII runs are split from Hangul so "naturaltime을" still names `naturaltime`.
         let identifiers = Set(rawQuery.split { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "$" }.map { $0.lowercased() })
             .union(codeNames.all)
@@ -119,7 +119,7 @@ public struct ContextOptimizer: Sendable {
         let importsByFile = snapshot.importsByFile
 
         // Proceed if there's *any* signal: query terms or Git recency.
-        guard !files.isEmpty, !terms.isEmpty || !signals.isEmpty || !explicitPaths.isEmpty else {
+        guard !files.isEmpty, !terms.isEmpty || !signals.isEmpty || !explicitPaths.isEmpty || !codeNames.single.isEmpty else {
             return ContextSelection(
                 query: query, terms: terms, included: [], excluded: [],
                 tokenBudget: tokenBudget, estimatedTokens: 0, contextScore: 0
@@ -239,23 +239,29 @@ public struct ContextOptimizer: Sendable {
                 }
             }
 
+            // A named implementation is stronger evidence than several
+            // incidental words in a long test name. Restrict this bonus to
+            // composite identifiers so ordinary "login" queries retain
+            // their lexical/graph behavior. A one-word name qualifies only
+            // when written as code (backticks, `name(`, ASCII inside a Korean
+            // sentence) and defined in at most three files.
+            let namedSymbols = lexical.symbols.filter {
+                guard identifierLengths.contains($0.name.utf8.count) else { return false }
+                let name = $0.name.lowercased()
+                if $0.words.count > 1 { return identifiers.contains(name) }
+                return codeNames.single.contains(name) && (nameDF[name] ?? 0) <= Self.maxNamedDefinitions
+            }
+            // `addFile` consists of words too common to search for, but the
+            // whole name, marked as code, is the most exact match there is.
+            if fileScore == 0, namedSymbols.contains(where: { codeNames.single.contains($0.name.lowercased()) }) {
+                fileScore = Self.symbolExactScore
+            }
+
             if fileScore > 0 {
                 // Reward files central to the query (matched several distinct
                 // terms) over ones caught by a single broad term.
                 let coverageBoost = 1.0 + 0.2 * Double(max(0, matchedTerms - 1))
                 var score = fileScore * coverageBoost
-                // A named implementation is stronger evidence than several
-                // incidental words in a long test name. Restrict this bonus to
-                // composite identifiers so ordinary "login" queries retain
-                // their lexical/graph behavior. A one-word name qualifies only
-                // when written as code (backticks, `name(`, ASCII inside a Korean
-                // sentence) and defined in at most three files.
-                let namedSymbols = lexical.symbols.filter {
-                    guard identifierLengths.contains($0.name.utf8.count) else { return false }
-                    let name = $0.name.lowercased()
-                    if $0.words.count > 1 { return identifiers.contains(name) }
-                    return codeNames.single.contains(name) && (nameDF[name] ?? 0) <= Self.maxNamedDefinitions
-                }
                 let namedFile = lexical.stemWords.count > 1 && identifiers.contains(lexical.stem.lowercased())
                 if namedFile { namedFilePaths.insert(file.relativePath) }
                 if !namedSymbols.isEmpty || namedFile {
@@ -310,33 +316,42 @@ public struct ContextOptimizer: Sendable {
 
         // 2. Import-graph expansion from the seed hits.
         let adjacency = buildAdjacency(files: files, importsByFile: importsByFile, scopes: snapshot.moduleScopes)
-        let seeds = scores // snapshot before propagation
         // A neighbour keeps only its strongest link. Summing every link let hub
         // files imported by many weak matches (exceptions.py, numbers.py)
-        // outrank the file that matched the request.
-        var linkBoost: [Int64: Double] = [:]
-        for (seed, base) in seeds {
-            var visited: Set<Int64> = [seed]
-            var frontier: [Int64] = [seed]
-            var hop = 1
-            while hop <= maxHops, !frontier.isEmpty {
-                var next: [Int64] = []
-                let boost = base * pow(linkDecay, Double(hop))
-                for node in frontier {
-                    for neighbour in adjacency[node] ?? [] where !visited.contains(neighbour) {
-                        visited.insert(neighbour)
-                        next.append(neighbour)
-                        linkBoost[neighbour] = max(linkBoost[neighbour] ?? 0, boost)
-                        let seedPath = byID[seed]?.relativePath ?? "?"
-                        reasons[neighbour, default: []].append("linked via \(seedPath)")
-                    }
-                }
-                frontier = next
-                hop += 1
+        // outrank the file that matched the request. The two strongest seeds
+        // reaching each file are passed on per hop, two because a file is no
+        // link to itself; walking out from every seed took quadratic time (and
+        // one reason each) around a file that everything imports.
+        typealias Seed = (id: Int64, base: Double, path: String)
+        func strongest(_ seeds: [Seed]) -> [Seed] {
+            var top: [Seed] = []
+            for seed in seeds where !top.contains(where: { $0.id == seed.id }) {
+                let index = top.firstIndex { (seed.base, $0.path) > ($0.base, seed.path) } ?? top.count
+                top.insert(seed, at: index)
+                if top.count > 2 { top.removeLast() }
             }
+            return top
+        }
+        var reaching = scores.reduce(into: [Int64: [Seed]]()) { $0[$1.key] = [($1.key, $1.value, byID[$1.key]?.relativePath ?? "?")] }
+        var links: [Int64: [(boost: Double, seed: Seed)]] = [:]
+        for hop in stride(from: 1, through: maxHops, by: 1) {
+            var next: [Int64: [Seed]] = [:]
+            for (node, neighbours) in adjacency {
+                let top = strongest(neighbours.flatMap { reaching[$0] ?? [] })
+                guard !top.isEmpty else { continue }
+                next[node] = top
+                for seed in top where seed.id != node && links[node]?.contains(where: { $0.seed.id == seed.id }) != true {
+                    links[node, default: []].append((seed.base * pow(linkDecay, Double(hop)), seed))
+                }
+            }
+            reaching = next
         }
 
-        for (id, boost) in linkBoost { scores[id, default: 0] += boost }
+        for (id, found) in links {
+            let strongest = found.sorted { ($0.boost, $1.seed.path) > ($1.boost, $0.seed.path) }.prefix(2)
+            scores[id, default: 0] += strongest.first?.boost ?? 0
+            reasons[id, default: []] += strongest.map { "linked via \($0.seed.path)" }
+        }
 
         // 3. Rank + greedily fill the budget.
         let candidates: [ScoredFile] = scores.compactMap { id, score in
@@ -394,14 +409,15 @@ public struct ContextOptimizer: Sendable {
 
     /// Undirected adjacency from resolved import edges, resolved by the same
     /// rules as delivery: relative paths, tsconfig/jsconfig aliases, workspace
-    /// packages and go.mod module paths, else a unique file name stem.
+    /// packages and go.mod module paths.
     private func buildAdjacency(
         files: [IndexedFile],
         importsByFile: [Int64: [ImportEdge]],
         scopes: ModuleScopes
     ) -> [Int64: Set<Int64>] {
         let modules = ProjectModuleResolver(paths: files.map(\.relativePath), scopes: scopes)
-        let ids = Dictionary(uniqueKeysWithValues: files.compactMap { file in file.id.map { (file.relativePath, $0) } })
+        // An index file can come with a repository, so its paths may repeat.
+        let ids = Dictionary(files.compactMap { file in file.id.map { (file.relativePath, $0) } }, uniquingKeysWith: { first, _ in first })
         var adjacency: [Int64: Set<Int64>] = [:]
         for file in files {
             guard let id = file.id else { continue }
@@ -417,16 +433,25 @@ public struct ContextOptimizer: Sendable {
 
     // MARK: - Context score (0–100)
 
-    static func contextScore(included: [ScoredFile], excluded: [ScoredFile]) -> Int {
+    /// Marks a file left out because the delivered ones already answer the
+    /// same words, not because it did not fit: a larger budget changes nothing.
+    static let alternativeReason = "same words as a delivered file"
+
+    /// `completeness` is the delivered share of the code the request requires.
+    static func contextScore(included: [ScoredFile], excluded: [ScoredFile], completeness: Double = 1) -> Int {
         guard let top = included.first else { return 0 }
         let includedMass = included.reduce(0) { $0 + $1.score }
-        let excludedMass = excluded.reduce(0) { $0 + $1.score }
+        let excludedMass = missedMass(excluded)
         let totalMass = includedMass + excludedMass
         // Coverage: did the relevant mass fit the budget?
-        let coverage = totalMass > 0 ? includedMass / totalMass : 1
+        let coverage = (totalMass > 0 ? includedMass / totalMass : 1) * completeness
         // Concentration: is the top hit a strong, confident match?
         let concentration = min(1, top.score / symbolExactScore)
         return Int((100 * (0.6 * coverage + 0.4 * concentration)).rounded())
+    }
+
+    private static func missedMass(_ excluded: [ScoredFile]) -> Double {
+        excluded.reduce(0) { $1.reasons.contains(alternativeReason) ? $0 : $0 + $1.score }
     }
 
     /// What the agent should do when either half of the score is weak. The
@@ -434,7 +459,7 @@ public struct ContextOptimizer: Sendable {
     public static func scoreGuidance(included: [ScoredFile], excluded: [ScoredFile]) -> String? {
         guard let top = included.first else { return nil }
         let includedMass = included.reduce(0) { $0 + $1.score }
-        let totalMass = includedMass + excluded.reduce(0) { $0 + $1.score }
+        let totalMass = includedMass + missedMass(excluded)
         var advice: [String] = []
         if totalMass > 0, includedMass / totalMass < 0.5 {
             advice.append("most ranked relevance did not fit: raise token_budget or name the function/file")
@@ -446,6 +471,17 @@ public struct ContextOptimizer: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// Every term is compared with every symbol, so a pasted log took many
+    /// seconds. Past the limit, words of names written as code come first.
+    static let maxTerms = 64
+
+    private static func bounded(_ terms: [String], codeNames: Set<String>) -> [String] {
+        guard terms.count > maxTerms else { return terms }
+        let named = terms.filter { term in codeNames.contains { $0.contains(term) } }.prefix(maxTerms)
+        let kept = Set(named).union(terms.filter { !named.contains($0) }.prefix(maxTerms - named.count))
+        return terms.filter(kept.contains)
+    }
 
     private func dedupe(_ items: [String]) -> [String] {
         var seen = Set<String>()
