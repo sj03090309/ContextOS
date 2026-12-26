@@ -200,5 +200,14 @@ final class AuditHooksMCPServiceTests: XCTestCase {
         XCTAssertNil(refusal("private-data", from: "private-data"))
         XCTAssertNil(refusal("private-data/deep", from: "private-data"))
         XCTAssertNil(refusal("", from: "backend"))
+
+        // Allowed by the user by name; a folder around the project allows nothing more.
+        func allowed(_ path: String, _ folder: URL) -> String? {
+            ContextService.refusalToOpen(root.appendingPathComponent(path), workingDirectory: root, allowedRoots: [folder])
+        }
+        XCTAssertNil(allowed("private-data/deep", root.appendingPathComponent("private-data")))
+        XCTAssertNotNil(allowed("private-data", root))
+        XCTAssertNotNil(allowed("private-data", root.deletingLastPathComponent()))
+        XCTAssertNotNil(allowed(".git", root.appendingPathComponent(".git")))
     }
 }

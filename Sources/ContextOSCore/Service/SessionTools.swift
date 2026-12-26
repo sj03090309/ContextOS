@@ -37,8 +37,11 @@ public extension ContextService {
     /// What `get_project_rules` answers: the same text, then a line naming each
     /// rule file that is there but was left out, and why. Nil when the project
     /// has none. Throws when the folder itself cannot be opened, which is not
-    /// the same as having no rules.
+    /// the same as having no rules; a protected folder is answered as such.
     func projectRulesAnswer(projectRoot: URL) throws -> String? {
+        if SensitiveFilePolicy.isSensitiveRoot(URL(fileURLWithPath: ProjectRootPolicy.resolved(projectRoot), isDirectory: true)) {
+            return "[ContextOS] 보호된 폴더라 규칙 파일을 확인하지 않았습니다."
+        }
         let (sections, skipped) = Self.ruleSections(try ProjectFileAccess(root: projectRoot))
         var parts = sections
         if !skipped.isEmpty {

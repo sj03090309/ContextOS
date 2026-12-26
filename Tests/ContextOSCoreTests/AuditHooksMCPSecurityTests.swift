@@ -279,5 +279,8 @@ final class AuditHooksMCPSecurityTests: XCTestCase {
         let root = try project(["src/login.py": "x = 1\n"])
         XCTAssertThrowsError(try ContextService().projectRulesAnswer(projectRoot: root.appendingPathComponent("packges/app")))
         XCTAssertThrowsError(try ContextService().projectRulesAnswer(projectRoot: root.appendingPathComponent("src/login.py")))
+        // A folder kept private on purpose: said, and nothing in it is read.
+        let guarded = try project([".aws/nested/AGENTS.md": "PRIVATE_VALUE"]).appendingPathComponent(".aws/nested")
+        XCTAssertEqual(try ContextService().projectRulesAnswer(projectRoot: guarded), "[ContextOS] 보호된 폴더라 규칙 파일을 확인하지 않았습니다.")
     }
 }

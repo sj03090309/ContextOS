@@ -12,12 +12,21 @@ public extension ContextService {
     /// Rules are read from the working folder down to the folder's parent. One
     /// that holds its own `.git` (a worktree, a nested checkout) starts over
     /// there, as git does, so a checkout kept in an ignored folder still opens.
-    static func refusalToOpen(_ requested: URL, workingDirectory: URL) -> String? {
+    ///
+    /// The ignore rules say nothing when the working folder is not a project (a
+    /// home folder whose dotfiles repository ignores everything) or when the
+    /// user allowed the folder by name.
+    static func refusalToOpen(_ requested: URL, workingDirectory: URL,
+                              allowedRoots: [URL] = ProjectRootPolicy.allowedRootsFromEnvironment()) -> String? {
         let root = ProjectRootPolicy.resolved(requested), start = ProjectRootPolicy.resolved(workingDirectory)
         if root.split(separator: "/").contains(where: { $0.lowercased() == ".git" }) {
             return "git 내부 폴더(.git)는 프로젝트로 열지 않습니다. 저장소 폴더를 지정하세요."
         }
-        guard root != start, ProjectRootPolicy.isInside(root, start) else { return nil }
+        guard root != start, ProjectRootPolicy.isInside(root, start), !ProjectRootPolicy.isTooBroad(workingDirectory),
+              !allowedRoots.contains(where: {
+                  let allowed = ProjectRootPolicy.resolved($0)
+                  return allowed != start && ProjectRootPolicy.isInside(allowed, start) && ProjectRootPolicy.isInside(root, allowed)
+              }) else { return nil }
         var folder = start == "/" ? "" : start, base = folder
         var scopes: [(folder: String, matcher: GitignoreMatcher)] = []
         var refusal: String?
