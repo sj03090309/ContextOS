@@ -283,9 +283,9 @@ struct DashboardView: View {
         .background(SoftBackdrop())
         .animation(PanelMotion.response(reduced: reduced), value: ui.showSettings)
         .transaction { if reduced { $0.animation = nil; $0.disablesAnimations = true } }
-        .onAppear { model.setHistoryVisible(ui.page == .history) }
+        .onAppear { model.setHistoryVisible(ui.page == .history, surface: surface) }
         .onChange(of: ui.page) { _, page in
-            model.setHistoryVisible(page == .history)
+            model.setHistoryVisible(page == .history, surface: surface)
             loadSelectedHistoryDay()
         }
         .onReceive(NotificationCenter.default.publisher(for: .contextOSPopoverOpened)) { notification in

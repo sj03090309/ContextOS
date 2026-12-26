@@ -1,5 +1,6 @@
 import Foundation
 import ContextOSCore
+import ContextOSUsage
 
 /// ContextOS's own use, read from the local call counters: hints the prompt
 /// hook added, tool calls agents made, receipts they returned, answers marked
@@ -46,32 +47,34 @@ struct ContextUse: Equatable, Sendable {
             return "기억 · 저장 요청 \(remembered.formatted())회 · 찾기 \(recalled.formatted())회 · 자동 전달 \(notesShown.formatted())회"
         }
 
+        /// Saturating: a damaged counter must not stop the app.
         mutating func add(tool: String, _ totals: ToolCallTotals) {
+            func bump(_ value: inout Int, _ more: Int) { value = ContextUse.sum(value, more) }
             if tool == ToolCallCount.promptHook {
-                hints += totals.calls
+                bump(&hints, totals.calls)
                 return
             }
             if tool == ToolCallCount.readOutline {
-                outlines += totals.calls
+                bump(&outlines, totals.calls)
                 return
             }
             if tool == ToolCallCount.searchFollowUp {
-                followUps += totals.calls
+                bump(&followUps, totals.calls)
                 return
             }
             if tool == ToolCallCount.memoryNote {
-                notesShown += totals.calls
+                bump(&notesShown, totals.calls)
                 return
             }
-            calls += totals.calls
-            incomplete += totals.incomplete
-            if tool == "remember" { remembered += totals.calls }
-            if tool == "recall" { recalled += totals.calls }
+            bump(&calls, totals.calls)
+            bump(&incomplete, totals.incomplete)
+            if tool == "remember" { bump(&remembered, totals.calls) }
+            if tool == "recall" { bump(&recalled, totals.calls) }
             if tool == "read_optimized" {
-                reads += totals.calls
-                receiptSent += totals.receiptSent
-                receiptMatched += totals.receiptMatched
-                bodiesElided += totals.bodiesElided
+                bump(&reads, totals.calls)
+                bump(&receiptSent, totals.receiptSent)
+                bump(&receiptMatched, totals.receiptMatched)
+                bump(&bodiesElided, totals.bodiesElided)
             }
         }
     }
@@ -93,6 +96,8 @@ struct ContextUse: Equatable, Sendable {
 
     var lastCall: Date? { clients.values.compactMap(\.lastCall).max() }
 
+    static func sum(_ a: Int, _ b: Int) -> Int { Int(UsageNumbers.add(Int64(a), Int64(b))) }
+
     func figures(_ period: DashboardPeriod) -> Figures { period == .today ? today : week }
 
     /// Builds every view from the stored rows. `now` fixes "today" for tests.
@@ -100,15 +105,17 @@ struct ContextUse: Equatable, Sendable {
                      calendar: Calendar = .current) -> ContextUse {
         let todayKey = TimeKeys.localDay(now.timeIntervalSince1970, timeZone: calendar.timeZone)
         let weekStart = ToolCallReport.period(days: 7, now: now, calendar: calendar).firstDay
+        let projectStart = ToolCallReport.period(days: 62, now: now, calendar: calendar).firstDay
         var use = ContextUse()
         var projectLatest: [String: (day: String, calls: Int)] = [:]
         for row in rows {
             use.byDay[row.day, default: Figures()].add(tool: row.tool, row.totals)
             if row.day >= weekStart { use.week.add(tool: row.tool, row.totals) }
             if row.day == todayKey { use.today.add(tool: row.tool, row.totals) }
-            guard !ToolCallCount.passiveRows.contains(row.tool), !row.project.isEmpty else { continue }
+            // The rows go back a year; the project list is about current work.
+            guard !ToolCallCount.passiveRows.contains(row.tool), !row.project.isEmpty, row.day >= projectStart else { continue }
             let known = projectLatest[row.project]
-            projectLatest[row.project] = (max(known?.day ?? row.day, row.day), (known?.calls ?? 0) + row.totals.calls)
+            projectLatest[row.project] = (max(known?.day ?? row.day, row.day), sum(known?.calls ?? 0, row.totals.calls))
         }
         use.projects = projectLatest.sorted {
             if $0.value.day != $1.value.day { return $0.value.day > $1.value.day }
@@ -117,8 +124,8 @@ struct ContextUse: Equatable, Sendable {
         }.map(\.key)
         for row in clientRows {
             var client = use.clients[row.client] ?? Client()
-            if row.day >= weekStart { client.week += row.calls }
-            if row.day == todayKey { client.today += row.calls }
+            if row.day >= weekStart { client.week = sum(client.week, row.calls) }
+            if row.day == todayKey { client.today = sum(client.today, row.calls) }
             if row.lastCall > 0 {
                 let date = Date(timeIntervalSince1970: row.lastCall)
                 client.lastCall = max(client.lastCall ?? date, date)
@@ -174,6 +181,24 @@ enum RuntimeCheck: Equatable, Sendable {
     static func from(_ report: DoctorReport) -> RuntimeCheck {
         report.readyToConnect ? .matched(version: report.version) : .mismatched
     }
+
+    /// Checks this app's own pair. A `--version` that ran out of time (a Mac
+    /// busy right after login) says nothing about the version: it is asked once
+    /// more, and then left unknown rather than called a mismatch.
+    static func read(executable: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser, timeout: TimeInterval = 3,
+                     readVersion: @escaping (URL) -> String? = RuntimeDoctor.probeVersion) -> RuntimeCheck {
+        for _ in 0..<2 {
+            var timedOut = false
+            let report = RuntimeDoctor.inspect(executable: executable, home: home, readVersion: { binary in
+                let start = ProcessInfo.processInfo.systemUptime
+                let version = readVersion(binary)
+                if version == nil, ProcessInfo.processInfo.systemUptime - start >= timeout { timedOut = true }
+                return version
+            })
+            if !timedOut { return from(report) }
+        }
+        return .unknown
+    }
 }
 
 /// One glance at whether ContextOS is doing its job, for the status line and
@@ -216,9 +241,10 @@ enum ContextHealth: Equatable, Sendable {
 
     /// Why the status needs a look, in the words the window banner and the
     /// popover share. Empty when nothing is wrong.
-    static func attentionReasons(configured: Bool, runtime: RuntimeCheck) -> [String] {
+    static func attentionReasons(configured: Bool, runtime: RuntimeCheck, agentsKnown: Bool = true) -> [String] {
         var reasons: [String] = []
-        if !configured { reasons.append("연결된 AI 도구 없음") }
+        if !configured && !agentsKnown { reasons.append("AI 도구 확인 중") }
+        else if !configured { reasons.append("연결된 AI 도구 없음") }
         if runtime == .mismatched { reasons.append("CLI·MCP 버전 확인 필요") }
         return reasons
     }
