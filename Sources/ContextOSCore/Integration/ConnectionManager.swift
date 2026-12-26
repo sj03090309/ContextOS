@@ -38,6 +38,10 @@ private struct OwnedMutation: Codable, Sendable {
     var path: [String] = []
     var before: Data?
     var after: Data?
+    /// Containers that were not there and connect created for this entry
+    /// (`mcpServers`; `hooks` and the event's list): emptied, they go with
+    /// it. nil in records of earlier releases, which did not note it.
+    var created: [String]?
 }
 
 private struct ConnectionReceipt: Codable {
@@ -52,6 +56,8 @@ public struct ConnectionManager: Sendable {
     public let home: URL
     public let mcpBinaryPath: String
     public let cliBinaryPath: String
+    /// Read only to warn about a settings folder this one does not follow.
+    var environment = ProcessInfo.processInfo.environment
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                 mcpBinaryPath: String, cliBinaryPath: String) {
         self.home = home.standardizedFileURL
@@ -67,31 +73,53 @@ public struct ConnectionManager: Sendable {
         let prior = try receipt(agent, snapshot: &snapshot)
         if let prior {
             // Fail before changing any file when an owned entry was edited.
+            // One that is simply gone is written again.
             // The instruction block is the exception: see `instructionLeftover`.
             for mutation in prior.mutations where mutation.kind != .instruction { try verify(mutation, snapshot: &snapshot) }
         }
         if agent == .codex {
             let file = agent.files[0]
             var editor = try CodexSettingsEditor(snapshot.read(file))
+            let command = String(data: try JSONSettingsEditor.encode(mcpBinaryPath), encoding: .utf8)!
+            // How the last connect owned the table decides how this one does:
+            // judged by its present shape, the user's command and args would
+            // be taken for ours and lost.
+            let priorSection = prior?.mutations.first { $0.kind == .tomlSection }
+            let priorValues = prior?.mutations.contains { $0.kind == .tomlValue } == true
+            if priorSection == nil, !priorValues, try editor.markersAmbiguous { throw SettingsSafetyError.invalid("config.toml") }
             if try !editor.hasSection {
                 try editor.addSection(command: mcpBinaryPath)
                 mutations.append(OwnedMutation(kind: .tomlSection, file: file,
                                                after: Data(try editor.ownedSection()!.utf8)))
-            } else if let marked = try editor.ownedSection(), try !editor.hasChildSections,
+            } else if let priorSection {
+                // Tables and keys Codex or the user added since stay as they are.
+                if try editor.runs(command: command, args: "[]") {
+                    mutations.append(priorSection)
+                } else {
+                    try editor.set("command", to: command)
+                    if try editor.value("args") != nil { try editor.set("args", to: "[]") }
+                    let whole = try editor.hasChildSections ? nil : editor.ownedSection().flatMap { Self.onlyManagedTOMLKeys($0) ? $0 : nil }
+                    mutations.append(OwnedMutation(kind: .tomlSection, file: file,
+                                                   after: Data((whole ?? editor.newBlock(command: command)).utf8)))
+                }
+            } else if !priorValues, let marked = try editor.ownedSection(), try !editor.hasChildSections,
                       Self.onlyManagedTOMLKeys(marked) {
-                try editor.set("command", to: String(data: JSONSettingsEditor.encode(mcpBinaryPath), encoding: .utf8)!)
+                try editor.set("command", to: command)
                 try editor.set("args", to: "[]")
                 mutations.append(OwnedMutation(kind: .tomlSection, file: file,
                                                after: Data(try editor.ownedSection()!.utf8)))
             } else {
                 warnings.append("기존 Codex 항목의 다른 키와 주석을 보존합니다. 해제하면 원래 command·args를 복원합니다.")
-                for (key, value) in [("command", String(data: try JSONSettingsEditor.encode(mcpBinaryPath), encoding: .utf8)!), ("args", "[]")] {
+                for (key, value) in [("command", command), ("args", "[]")] {
                     let before = try editor.value(key).map { Data($0.utf8) }
                     try editor.set(key, to: value)
                     mutations.append(OwnedMutation(kind: .tomlValue, file: file, path: [key], before: before, after: Data(value.utf8)))
                 }
             }
             changes.append(try snapshot.change(file, after: editor.data))
+            if editor.serverDisabled {
+                warnings.append("Codex 설정(config.toml)에서 ContextOS가 꺼져 있어요(enabled = false). ContextOS는 이 값을 바꾸지 않으니, 도구를 쓰려면 직접 켜 주세요.")
+            }
             if editor.hooksDisabled {
                 warnings.append("Codex 설정(config.toml의 [features])에서 훅이 꺼져 있어요(hooks = false). ContextOS는 이 값을 바꾸지 않으니, 요청마다 붙는 안내를 받으려면 직접 켜 주세요.")
             }
@@ -104,10 +132,12 @@ public struct ConnectionManager: Sendable {
             var hooks = try JSONSettingsEditor(snapshot.read(hooksFile), file: "hooks.json")
             let hook = try Self.hookEntry(binary: cliBinaryPath)
             for registration in RuntimeContract.codexHookEvents {
+                let created = try Self.missingContainers(hooks: snapshot.read(hooksFile), event: registration.event, file: "hooks.json")
                 // In place: Codex keeps each hook's approval under its position.
                 try Self.updateHooks(&hooks, event: registration.event, insert: hook, expected: nil,
                                      matcher: registration.matcher, file: "hooks.json", inPlace: true)
-                mutations.append(OwnedMutation(kind: .hook, file: hooksFile, path: ["hooks", registration.event], after: hook))
+                mutations.append(OwnedMutation(kind: .hook, file: hooksFile, path: ["hooks", registration.event], after: hook,
+                                               created: created))
             }
             let hooksChange = try snapshot.change(hooksFile, after: hooks.data)
             if hooksChange.before != hooksChange.after {
@@ -119,9 +149,15 @@ public struct ConnectionManager: Sendable {
             var editor = try JSONSettingsEditor(snapshot.read(file), file: ".claude.json")
             let entryPath = ["mcpServers", "contextos"]
             let existing = try editor.value(entryPath)
-            if existing == nil || Self.isLegacyMCP(existing) {
-                try editor.set(entryPath, to: JSONSettingsEditor.encode(["command": mcpBinaryPath, "args": [String]()]))
-                mutations.append(OwnedMutation(kind: .json, file: file, path: entryPath, after: try editor.value(entryPath)))
+            // As for Codex: an entry owned key by key stays so, or the user's
+            // command and args would be lost by connecting twice.
+            let priorKeys = prior?.mutations.contains { $0.kind == .json && $0.path.count > entryPath.count } == true
+            if existing == nil || (!priorKeys && Self.isLegacyMCP(existing)) {
+                let created = try editor.value(["mcpServers"]) == nil ? ["mcpServers"] : []
+                let entry = try JSONSettingsEditor.encode(["command": mcpBinaryPath, "args": [String]()])
+                // Claude Code reformats this file: the same value is no change.
+                if !JSONSettingsEditor.equal(existing, entry) { try editor.set(entryPath, to: entry) }
+                mutations.append(OwnedMutation(kind: .json, file: file, path: entryPath, after: entry, created: created))
             } else {
                 guard let existing,
                       (try? JSONSerialization.jsonObject(with: existing)) is [String: Any] else { throw SettingsSafetyError.invalid(".claude.json") }
@@ -129,7 +165,7 @@ public struct ConnectionManager: Sendable {
                 for (key, value) in [("command", try JSONSettingsEditor.encode(mcpBinaryPath)), ("args", try JSONSettingsEditor.encode([String]()))] {
                     let path = entryPath + [key]
                     let before = try editor.value(path)
-                    try editor.set(path, to: value)
+                    if !JSONSettingsEditor.equal(before, value) { try editor.set(path, to: value) }
                     mutations.append(OwnedMutation(kind: .json, file: file, path: path, before: before, after: value))
                 }
             }
@@ -140,8 +176,10 @@ public struct ConnectionManager: Sendable {
             // PreToolUse (Read) is silent unless the outline is turned on in
             // the app; PostToolUse (Bash|Grep) adds a definition after a search.
             for registration in RuntimeContract.claudeHookEvents {
+                let created = try Self.missingContainers(hooks: snapshot.read(settingsFile), event: registration.event, file: "settings.json")
                 try Self.updateHooks(&settings, event: registration.event, insert: hook, expected: nil, matcher: registration.matcher)
-                mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", registration.event], after: hook))
+                mutations.append(OwnedMutation(kind: .hook, file: settingsFile, path: ["hooks", registration.event], after: hook,
+                                               created: created))
             }
             changes.append(try snapshot.change(settingsFile, after: settings.data))
         }
@@ -170,6 +208,8 @@ public struct ConnectionManager: Sendable {
             for index in mutations.indices {
                 if let old = prior.mutations.first(where: { $0.kind == mutations[index].kind && $0.file == mutations[index].file && $0.path == mutations[index].path }) {
                     mutations[index].before = old.before
+                    let created = (old.created ?? []) + (mutations[index].created ?? []).filter { old.created?.contains($0) != true }
+                    mutations[index].created = created.isEmpty ? old.created : created
                 }
             }
         }
@@ -188,42 +228,50 @@ public struct ConnectionManager: Sendable {
             return preview(agent, action: "disconnect", changes: [])
         }
         var edited: [String: Data] = [:]
-        for mutation in owner.mutations {
-            var data = try edited[mutation.file] ?? snapshot.read(mutation.file)
+        var warnings: [String] = []
+        // Last written first, so that what was appended comes off exactly.
+        for mutation in owner.mutations.reversed() {
+            // The file is gone, and the entry with it: do not create it again.
+            guard var data = try edited[mutation.file] ?? snapshot.read(mutation.file) else { continue }
             switch mutation.kind {
             case .json:
-                var editor = try JSONSettingsEditor(data, file: (mutation.file as NSString).lastPathComponent)
+                let name = (mutation.file as NSString).lastPathComponent
+                var editor = try JSONSettingsEditor(data, file: name)
+                // The registration was removed since: nothing of ours is left.
+                guard try editor.value(Self.registration(mutation)) != nil else { continue }
                 let current = try editor.value(mutation.path)
                 if !JSONSettingsEditor.equal(current, mutation.before) {
-                    guard JSONSettingsEditor.equal(current, mutation.after) else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
-                    try editor.set(mutation.path, to: mutation.before)
+                    guard JSONSettingsEditor.equal(current, mutation.after) else { throw SettingsSafetyError.edited(name) }
+                    if let before = mutation.before { try editor.set(mutation.path, to: before) } else { try editor.remove(mutation.path) }
                 }
+                try Self.removeEmptied("mcpServers", createdBy: mutation, from: &editor)
                 data = editor.data
             case .hook:
                 let name = (mutation.file as NSString).lastPathComponent
                 var editor = try JSONSettingsEditor(data, file: name)
-                try Self.updateHooks(&editor, event: mutation.path.last!, insert: nil, expected: mutation.after, file: name)
+                let event = mutation.path.last!
+                try Self.updateHooks(&editor, event: event, insert: nil, expected: mutation.after, file: name,
+                                     keepsEmptyEvent: mutation.created?.contains(event) == false)
+                try Self.removeEmptied("hooks", createdBy: mutation, from: &editor)
                 data = editor.data
             case .instruction:
                 let name = (mutation.file as NSString).lastPathComponent
-                // Already gone: nothing to write, and no empty file to create.
-                guard let current = data else { continue }
-                guard let text = Self.instructionText(current) else { throw SettingsSafetyError.invalid(name) }
+                guard let text = Self.instructionText(data) else { throw SettingsSafetyError.invalid(name) }
                 guard let range = try Self.instructionRange(text) else { continue }
                 guard Self.ownsInstruction(text[range], recorded: mutation.after) else { throw SettingsSafetyError.conflict(name) }
                 data = Data(try Self.removingInstruction(text).utf8)
             case .tomlValue:
                 var editor = try CodexSettingsEditor(data)
-                let current = try editor.value(mutation.path[0]).map { Data($0.utf8) }
-                if current != mutation.before {
-                    guard current == mutation.after else { throw SettingsSafetyError.conflict("config.toml") }
+                guard try editor.hasSection else { continue }
+                if try editor.value(mutation.path[0]).map({ Data($0.utf8) }) != mutation.before {
+                    guard try Self.holds(mutation, editor) else { throw SettingsSafetyError.edited("config.toml") }
                     try editor.set(mutation.path[0], to: mutation.before.flatMap { String(data: $0, encoding: .utf8) })
                 }
                 data = editor.data
             case .tomlSection:
                 var editor = try CodexSettingsEditor(data)
-                if try editor.hasSection {
-                    try editor.removeOwnedSection(expected: String(data: mutation.after!, encoding: .utf8)!)
+                if try editor.removeOwnedSection(expected: String(data: mutation.after!, encoding: .utf8)!) {
+                    warnings.append("Codex가 ContextOS 항목 안에 적어 둔 값(도구 승인·켜짐 여부)도 함께 지워요. 서버 등록 없이 남으면 Codex가 시작하지 못해요. 백업에는 남아 있어요.")
                 }
                 data = editor.data
             }
@@ -231,14 +279,14 @@ public struct ConnectionManager: Sendable {
         }
         var changes = try edited.sorted(by: { $0.key < $1.key }).map { try snapshot.change($0.key, after: $0.value) }
         changes.append(try snapshot.change(receiptPath(agent), after: nil))
-        return preview(agent, action: "disconnect", changes: changes, warnings: slimKeptNote(agent))
+        return preview(agent, action: "disconnect", changes: changes, warnings: warnings + slimKeptNote(agent))
     }
 
     public func previewRestore(_ agent: ManagedAgent) throws -> ConnectionPreview {
         let allowed = Set(agent.files + [receiptPath(agent)])
         let backup = try transaction.latestBackup(agent: agent.rawValue, allowedPaths: allowed)
         var changes: [SettingsChange] = []
-        var slimNotes: [String] = []
+        var notes: [String] = []
         for old in backup.changes {
             guard allowed.contains(old.relativePath) else { throw SettingsSafetyError.invalid("백업") }
             let current = try transaction.read(old.relativePath)
@@ -251,10 +299,22 @@ public struct ConnectionManager: Sendable {
                     changes += through.changes
                     if !through.changes.isEmpty {
                         switch through {
-                        case .kept: slimNotes.append("‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’는 켜진 채로 둬요.")
-                        case .removed: slimNotes.append("백업 뒤에 끈 ‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’ 항목은 빼 둔 채로 복구해요.")
+                        case .kept: notes.append("‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’는 켜진 채로 둬요.")
+                        case .removed: notes.append("백업 뒤에 끈 ‘claude.ai 커넥터·안 쓴 스킬 설명 빼기’ 항목은 빼 둔 채로 복구해요.")
                         }
                     }
+                    continue
+                }
+                // The tools write some of these files themselves: Claude Code
+                // .claude.json on every run, Codex its approvals and trusted
+                // projects into config.toml. Then only the registration goes
+                // back and everything else stays as it is now.
+                if let restored = try Self.restoringRegistration(current, backup: old) {
+                    if restored == current { continue }
+                    var change = try transaction.change(old.relativePath, after: restored)
+                    change.before = current
+                    changes.append(change)
+                    notes.append("\((old.relativePath as NSString).lastPathComponent)은 백업 뒤에 \(agent.rawValue)가 다시 써서 ContextOS 항목만 되돌리고 나머지는 지금 그대로 둬요.")
                     continue
                 }
                 throw SettingsSafetyError.conflict((old.relativePath as NSString).lastPathComponent)
@@ -264,7 +324,7 @@ public struct ConnectionManager: Sendable {
         var warnings = [backup.committed
             ? "최근 연결·해제 직전의 설정을 복구합니다. 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."
             : "중단된 설정 변경의 백업을 복구합니다. 일부만 적용된 파일도 원래 상태로 복원하며, 이후 사용자 변경이 있으면 덮어쓰지 않고 중단합니다."]
-        warnings += slimNotes
+        warnings += notes
         return preview(agent, action: "restore", changes: changes, warnings: warnings)
     }
 
@@ -274,10 +334,47 @@ public struct ConnectionManager: Sendable {
         return try transaction.apply(preview.changes, agent: preview.backupLabel ?? preview.agent.rawValue, action: preview.action)
     }
 
+    /// `current` with the ContextOS registration as `backup` had it before,
+    /// when it is still as that operation left it. nil when it is not, when
+    /// there is no file on either side, and for files only the user writes.
+    private static func restoringRegistration(_ current: Data?, backup: SettingsChange) throws -> Data? {
+        guard let current, let after = backup.after else { return nil }
+        if backup.relativePath == ManagedAgent.codex.files[0] {
+            return try CodexSettingsEditor(current).restoring(before: CodexSettingsEditor(backup.before), after: CodexSettingsEditor(after))?.data
+        }
+        guard backup.relativePath == ManagedAgent.claudeCode.files[0] else { return nil }
+        let name = (backup.relativePath as NSString).lastPathComponent, path = ["mcpServers", "contextos"]
+        let was = try JSONSettingsEditor(backup.before, file: name), left = try JSONSettingsEditor(after, file: name)
+        var editor = try JSONSettingsEditor(current, file: name)
+        let held = try editor.value(path), before = try was.value(path)
+        if JSONSettingsEditor.equal(held, before) { return current }
+        guard JSONSettingsEditor.equal(held, try left.value(path)) else { return nil }
+        if let before {
+            try editor.set(path, to: before)
+        } else {
+            try editor.remove(path)
+            if try was.value(["mcpServers"]) == nil, JSONSettingsEditor.equal(try editor.value(["mcpServers"]), Data("{}".utf8)) {
+                try editor.remove(["mcpServers"])
+            }
+        }
+        return editor.data
+    }
+
+    /// A settings folder the tool was told to use instead of the default one:
+    /// ContextOS edits only the default, so say that it will not see this.
+    private func otherFolderNote(_ agent: ManagedAgent) -> [String] {
+        let (variable, folder) = agent == .codex ? ("CODEX_HOME", ".codex") : ("CLAUDE_CONFIG_DIR", ".claude")
+        guard let value = environment[variable], !value.isEmpty else { return [] }
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+        guard real((value as NSString).expandingTildeInPath) != real(home.appendingPathComponent(folder).path) else { return [] }
+        return ["\(variable)가 기본이 아닌 설정 폴더를 가리키고 있어요. ContextOS는 기본 폴더(~/\(folder))의 설정만 바꾸므로, 그 폴더로 실행한 \(agent.rawValue)에는 적용되지 않아요."]
+    }
+
     func preview(_ agent: ManagedAgent, action: String, changes: [SettingsChange], warnings: [String] = [],
                  backupLabel: String? = nil, summary: String? = nil) -> ConnectionPreview {
         let files = changes.filter { $0.before != $0.after && !$0.relativePath.hasPrefix(".contextos-backups/") }.map(\.relativePath)
-        return ConnectionPreview(id: UUID(), agent: agent, action: action, files: files, warnings: warnings, home: home,
+        return ConnectionPreview(id: UUID(), agent: agent, action: action, files: files,
+                                 warnings: warnings + otherFolderNote(agent), home: home,
                                  changes: changes, backupLabel: backupLabel, summary: files.isEmpty ? nil : summary)
     }
 
@@ -324,23 +421,51 @@ public struct ConnectionManager: Sendable {
 
     private func verify(_ mutation: OwnedMutation, snapshot: inout SettingsSnapshot) throws {
         let data = try snapshot.read(mutation.file)
+        let name = (mutation.file as NSString).lastPathComponent
         switch mutation.kind {
         case .json:
-            guard JSONSettingsEditor.equal(try JSONSettingsEditor(data, file: mutation.file).value(mutation.path), mutation.after) else { throw SettingsSafetyError.conflict((mutation.file as NSString).lastPathComponent) }
+            let editor = try JSONSettingsEditor(data, file: name)
+            guard try editor.value(Self.registration(mutation)) != nil else { return }
+            guard JSONSettingsEditor.equal(try editor.value(mutation.path), mutation.after) else { throw SettingsSafetyError.edited(name) }
         case .tomlValue:
-            guard try CodexSettingsEditor(data).value(mutation.path[0]).map({ Data($0.utf8) }) == mutation.after else { throw SettingsSafetyError.conflict("config.toml") }
+            let editor = try CodexSettingsEditor(data)
+            guard try !editor.hasSection || Self.holds(mutation, editor) else { throw SettingsSafetyError.edited(name) }
         case .tomlSection:
             let editor = try CodexSettingsEditor(data)
-            guard try !editor.hasChildSections,
-                  try editor.ownedSection().map({ Data($0.utf8) }) == mutation.after else { throw SettingsSafetyError.conflict("config.toml") }
+            guard try !editor.hasSection || editor.runs(String(decoding: mutation.after!, as: UTF8.self)) else { throw SettingsSafetyError.edited(name) }
         case .instruction:
             // Never rewritten, so an edit is not a conflict: connect leaves it.
             break
         case .hook:
-            let name = (mutation.file as NSString).lastPathComponent
             var editor = try JSONSettingsEditor(data, file: name)
-            try Self.updateHooks(&editor, event: mutation.path.last!, insert: mutation.after, expected: mutation.after, file: name)
+            try Self.updateHooks(&editor, event: mutation.path.last!, insert: nil, expected: mutation.after, file: name)
         }
+    }
+
+    /// The registration a `.json` entry belongs to: itself, or for `command`
+    /// and `args` the entry around them.
+    private static func registration(_ mutation: OwnedMutation) -> [String] { Array(mutation.path.prefix(2)) }
+
+    /// Whether config.toml still has the value `mutation` wrote. Codex drops
+    /// an empty `args` when it rewrites its server tables.
+    private static func holds(_ mutation: OwnedMutation, _ editor: CodexSettingsEditor) throws -> Bool {
+        let written = String(decoding: mutation.after!, as: UTF8.self)
+        guard let current = try editor.value(mutation.path[0]) else { return mutation.path == ["args"] && written == "[]" }
+        return CodexSettingsEditor.same(current, written)
+    }
+
+    /// Which of the containers a hook goes into `data` lacks.
+    private static func missingContainers(hooks data: Data?, event: String, file: String) throws -> [String] {
+        let editor = try JSONSettingsEditor(data, file: file)
+        return try (editor.value(["hooks"]) == nil ? ["hooks"] : []) + (editor.value(["hooks", event]) == nil ? [event] : [])
+    }
+
+    /// Takes out the top-level `key` when `mutation` created it and nothing
+    /// is left in it.
+    private static func removeEmptied(_ key: String, createdBy mutation: OwnedMutation, from editor: inout JSONSettingsEditor) throws {
+        guard mutation.created?.contains(key) == true,
+              JSONSettingsEditor.equal(try editor.value([key]), Data("{}".utf8)) else { return }
+        try editor.remove([key])
     }
 
     private static func isLegacyMCP(_ data: Data?) -> Bool {
@@ -549,13 +674,23 @@ public struct ConnectionManager: Sendable {
         return try? JSONSettingsEditor.encode(normalized)
     }
 
+    /// Puts `insert` among `event`'s hooks (nil: takes ours out) and removes
+    /// every other ContextOS entry; no other byte of the list changes. An
+    /// entry that is already as it should be stays where it is.
+    ///
     /// `inPlace` puts the new entry where an earlier ContextOS entry stood
     /// instead of at the end: Codex records each hook's approval under its
     /// position in the file, so moving ours would undo approvals of the
     /// user's hooks after it and of ours.
+    ///
+    /// An event left with no group goes too, unless `keepsEmptyEvent`: the
+    /// user's own empty list.
     static func updateHooks(_ editor: inout JSONSettingsEditor, event: String, insert: Data?, expected: Data?,
-                            matcher: String? = nil, file: String = "settings.json", inPlace: Bool = false) throws {
-        let path = ["hooks", event]
+                            matcher: String? = nil, file: String = "settings.json", inPlace: Bool = false,
+                            keepsEmptyEvent: Bool = false) throws {
+        struct Place: Equatable { var group: Int, entry: Int }
+        let path = ["hooks", event], list = path.map(JSONSettingsEditor.Step.key)
+        func entry(_ place: Place) -> [JSONSettingsEditor.Step] { list + [.index(place.group), .key("hooks"), .index(place.entry)] }
         let current = try editor.value(path)
         var expectedSignature: Data?
         if let expected {
@@ -568,38 +703,44 @@ public struct ConnectionManager: Sendable {
             guard let decoded = try JSONSerialization.jsonObject(with: current) as? [[String: Any]] else { throw SettingsSafetyError.invalid(file) }
             groups = decoded
         }
-        let inserted = try insert.map { try JSONSerialization.jsonObject(with: $0) }
-        var placed = false
-        var output: [[String: Any]] = []
-        var foundExpected = false
-        for var group in groups {
+        var ours: [Place] = [], sizes: [Int] = []
+        for (index, group) in groups.enumerated() {
             guard let entries = group["hooks"] as? [[String: Any]] else { throw SettingsSafetyError.invalid(file) }
-            var kept: [Any] = []
-            for entry in entries {
-                if let signature = hookSignature(entry) {
-                    if let expectedSignature {
-                        guard JSONSettingsEditor.equal(signature, expectedSignature) else { throw SettingsSafetyError.conflict(file) }
-                        foundExpected = true
-                    } else {
-                        guard Set(entry.keys).isSubset(of: ["type", "command", "args", "timeout"]) else { throw SettingsSafetyError.conflict(file) }
-                    }
-                    if inPlace, !placed, let inserted { kept.append(inserted); placed = true }
-                } else { kept.append(entry) }
+            sizes.append(entries.count)
+            for (position, entry) in entries.enumerated() {
+                guard let signature = hookSignature(entry) else { continue }
+                if let expectedSignature {
+                    guard JSONSettingsEditor.equal(signature, expectedSignature) else { throw SettingsSafetyError.edited(file) }
+                } else {
+                    guard Set(entry.keys).isSubset(of: ["type", "command", "args", "timeout"]) else { throw SettingsSafetyError.edited(file) }
+                }
+                ours.append(Place(group: index, entry: position))
             }
-            group["hooks"] = kept
+        }
+        var kept: Place?
+        if let insert {
+            func asWritten(_ place: Place) throws -> Bool { JSONSettingsEditor.equal(try editor.value(at: entry(place)), insert) }
+            kept = try inPlace ? ours.first : ours.first { try groups[$0.group]["matcher"] as? String == matcher && asWritten($0) }
+            if let kept, try !asWritten(kept) { try editor.replace(at: entry(kept), with: insert) }
+        }
+        // Last first, so that the places still to do stay right.
+        for group in Set(ours.map(\.group)).sorted(by: >) {
+            let gone = ours.filter { $0.group == group && $0 != kept }
             // A group left with only a matcher was ours: drop it with its entry.
-            let emptied = kept.isEmpty && !entries.isEmpty && Set(group.keys).isSubset(of: ["hooks", "matcher"])
-            if !emptied && (!kept.isEmpty || Set(group.keys) != ["hooks"]) { output.append(group) }
-        }
-        if let inserted {
-            if expected != nil && !foundExpected { throw SettingsSafetyError.conflict(file) }
-            if !placed {
-                var group: [String: Any] = ["hooks": [inserted]]
-                if let matcher { group["matcher"] = matcher }
-                output.append(group)
+            if gone.count == sizes[group], Set(groups[group].keys).isSubset(of: ["hooks", "matcher"]) {
+                try editor.removeElement(group, of: list)
+            } else {
+                for place in gone.reversed() { try editor.removeElement(place.entry, of: list + [.index(group), .key("hooks")]) }
             }
         }
-        if current == nil && output.isEmpty { return }
-        try editor.set(path, to: output.isEmpty ? nil : JSONSettingsEditor.encode(output))
+        if let insert {
+            guard kept == nil else { return }
+            var group: [String: Any] = ["hooks": [try JSONSerialization.jsonObject(with: insert)]]
+            if let matcher { group["matcher"] = matcher }
+            if current == nil { try editor.set(path, to: JSONSettingsEditor.encode([group])) }
+            else { try editor.appendElement(JSONSettingsEditor.encode(group), to: list) }
+        } else if !ours.isEmpty, !keepsEmptyEvent, JSONSettingsEditor.equal(try editor.value(path), Data("[]".utf8)) {
+            try editor.remove(path)
+        }
     }
 }

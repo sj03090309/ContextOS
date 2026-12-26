@@ -388,7 +388,11 @@ final class SafeConnectionTests: XCTestCase {
         XCTAssertEqual(try read(".codex/config.toml"), original)
     }
 
-    func testNewChildTablesPreventRemovalOfAnOwnedCodexRegistration() throws {
+    /// Codex writes a tool approval as a child table of the registration,
+    /// normally inside the markers. It must lock neither reconnect nor
+    /// disconnect; without the registration Codex refuses to start on it, so
+    /// disconnect takes it out and says so.
+    func testToolApprovalsCodexAddsDoNotLockAnOwnedRegistration() throws {
         for inside in [true, false] {
             let temporary = home.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
@@ -399,9 +403,12 @@ final class SafeConnectionTests: XCTestCase {
             let child = "[mcp_servers.contextos.tools.read_optimized]\napproval_mode = \"prompt\"\n"
             let extended = inside ? source.replacingOccurrences(of: "# ContextOS:end", with: child + "# ContextOS:end") : source + child
             try extended.write(to: file, atomically: true, encoding: .utf8)
-            XCTAssertThrowsError(try custom.previewDisconnect(.codex))
-            XCTAssertThrowsError(try custom.previewConnect(.codex))
+            XCTAssertFalse(try custom.previewConnect(.codex).hasChanges)
+            let disconnect = try custom.previewDisconnect(.codex)
+            XCTAssertTrue(disconnect.warnings.contains { $0.contains("도구 승인") })
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), extended)
+            try custom.apply(disconnect)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "")
         }
     }
 

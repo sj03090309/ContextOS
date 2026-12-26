@@ -365,7 +365,7 @@ final class SlimTests: XCTestCase {
         XCTAssertEqual(try manager.slimState(), Slim.State(connectorsOff: true, skills: ["alpha", "anthropic-skills:pdf", "beta"]))
         try manager.apply(manager.previewDisconnect(.claudeCode))
         try manager.apply(manager.previewSlim(on: false))
-        XCTAssertTrue(JSONSettingsEditor.equal(bytes(settings), Data(#"{"theme": "dark", "hooks": {}}"#.utf8)))
+        XCTAssertEqual(bytes(settings), original, "the hooks object connect created goes with its last hook")
 
         // Connected first, then on: restore-settings goes back to before the
         // connection and keeps these entries; off then gives the original bytes.

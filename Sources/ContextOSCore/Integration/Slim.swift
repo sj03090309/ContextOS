@@ -284,6 +284,18 @@ struct SlimOwnership: Equatable {
     var plugins: [String] = []
     var tools: [String] = []
     var any: Bool { connectors || !skills.isEmpty || !plugins.isEmpty || !tools.isEmpty }
+    func union(_ other: SlimOwnership) -> SlimOwnership {
+        var result = self
+        result.connectors = connectors || other.connectors
+        for list in SlimList.allCases { result[list] += other[list].filter { !result[list].contains($0) } }
+        return result
+    }
+    func subtracting(_ other: SlimOwnership) -> SlimOwnership {
+        var result = self
+        result.connectors = connectors && !other.connectors
+        for list in SlimList.allCases { result[list].removeAll(where: other[list].contains) }
+        return result
+    }
     subscript(list: SlimList) -> [String] {
         get {
             switch list {
@@ -393,6 +405,8 @@ extension ConnectionManager {
             // Unread transcripts may hold a use: in doubt a skill keeps its text.
             // (Too many tool names leaves skill uses complete: they are not capped.)
             warnings.append("최근 \(days)일 기록 파일이 너무 많아(\(maxFiles)개 넘음) 다 읽지 못해 스킬은 그대로 둬요. 기간을 줄여 다시 해 보세요.")
+        } else if usage.unread {
+            warnings.append("\(Self.slimUnreadReason(days)) 스킬은 그대로 둬요.")
         } else if usage.transcripts == 0 || usage.offered.isEmpty {
             warnings.append("최근 \(days)일 Claude Code 기록에서 스킬 목록을 찾지 못해 스킬은 그대로 둬요.")
         } else {
@@ -466,6 +480,7 @@ extension ConnectionManager {
     /// than the window still on disk.
     static func slimCoverageGap(_ usage: SlimUsage, days: Int, maxFiles: Int, cleanupDays: Data?) -> String? {
         if usage.truncatedFiles { return "최근 \(days)일 기록 파일이 너무 많아(\(maxFiles)개 넘음) 다 읽지 못해" }
+        if usage.unread { return slimUnreadReason(days) }
         if usage.truncatedNames { return "최근 \(days)일 기록의 도구 이름이 너무 많아(\(SlimUsageScanner.maxToolNames)개 넘음) 다 세지 못해" }
         if usage.transcripts == 0 { return "최근 \(days)일 Claude Code 기록이 없어" }
         if let kept = cleanupNumber(cleanupDays), kept < Double(days) {
@@ -477,6 +492,10 @@ extension ConnectionManager {
         }
         if !usage.olderSeen { return "대화 기록이 최근 \(days)일을 다 덮지 않아(\(days)일보다 오래된 기록 파일이 없음)" }
         return nil
+    }
+
+    private static func slimUnreadReason(_ days: Int) -> String {
+        "최근 \(days)일 기록 중 읽지 못한 것이 있어(권한이 없거나 한 줄이 너무 긺)"
     }
 
     /// How long Claude Code keeps transcripts when `cleanupPeriodDays` is absent.
@@ -545,20 +564,28 @@ extension ConnectionManager {
     /// nil otherwise (restore refuses).
     func slimThroughRestore(current: Data?, backup: SettingsChange, date: Date) throws -> ThroughRestore? {
         guard backup.relativePath == Self.slimFile else { return nil }
-        if let kept = try slimKeptThroughRestore(current: current, backup: backup) { return .kept(kept) }
-        return try Self.slimRemovedThroughRestore(current: current, backup: backup, turnedOff: slimTurnedOff(since: date))
+        let turnedOff = slimTurnedOff(since: date)
+        if let kept = try slimKeptThroughRestore(current: current, backup: backup, turnedOff: turnedOff) { return .kept(kept) }
+        return try Self.slimRemovedThroughRestore(current: current, backup: backup, turnedOff: turnedOff)
             .map(ThroughRestore.removed)
     }
 
-    /// What turning it off took out of settings.json since `date`: the
-    /// latest of its own backups, when that is a completed off made after
-    /// `date`. Nothing otherwise: the same entries removed by hand are the
-    /// user's edit, and restore refuses as for any other.
+    /// What turning it off took out of settings.json since `date` and no
+    /// later apply put back, from its own completed backups. Entries removed
+    /// by hand are the user's edit, and restore refuses as for any other.
     private func slimTurnedOff(since date: Date) -> SlimOwnership {
-        guard let off = try? transaction.latestBackup(agent: Self.slimBackupLabel, allowedPaths: [Self.slimFile, Self.slimReceiptPath]),
-              off.committed, off.action == Self.slimOffAction, off.date >= date,
-              let change = off.changes.first(where: { $0.relativePath == Self.slimFile }), let before = change.before,
-              let gone = try? Self.slimEntriesGone(was: before, now: change.after) else { return SlimOwnership() }
+        var gone = SlimOwnership()
+        for backup in (try? transaction.completedBackups(agent: Self.slimBackupLabel, since: date)) ?? [] {
+            guard Set(backup.changes.map(\.relativePath)).isSubset(of: [Self.slimFile, Self.slimReceiptPath]),
+                  let change = backup.changes.first(where: { $0.relativePath == Self.slimFile }) else { continue }
+            if backup.action == Self.slimOffAction, let before = change.before,
+               let taken = try? Self.slimEntriesGone(was: before, now: change.after) {
+                gone = gone.union(taken)
+            } else if backup.action == Self.slimAction, let after = change.after,
+                      let added = try? Self.slimEntriesGone(was: after, now: change.before) {
+                gone = gone.subtracting(added)
+            }
+        }
         return gone
     }
 
@@ -590,18 +617,26 @@ extension ConnectionManager {
     /// recorded state plus only these entries, the restored file is the
     /// backup's `before` with the same entries put back, and the record is
     /// rewritten to match. Empty when the file already is that.
-    private func slimKeptThroughRestore(current: Data?, backup: SettingsChange) throws -> [SettingsChange]? {
+    private func slimKeptThroughRestore(current: Data?, backup: SettingsChange, turnedOff: SlimOwnership) throws -> [SettingsChange]? {
         var snapshot = SettingsSnapshot(transaction: transaction)
         guard let receipt = try slimReceipt(snapshot: &snapshot) else { return nil }
         let ours = try Self.slimOwnership(JSONSettingsEditor(current, file: "settings.json"), receipt)
         guard ours.any else { return nil }
         let strippedCurrent = try Self.slimRemoving(current, receipt: receipt)
         // No file before the connection: restored, it holds only these entries.
-        let base = try backup.before.flatMap { try Self.slimRemoving($0, receipt: receipt) }
+        var base = try backup.before.flatMap { try Self.slimRemoving($0, receipt: receipt) }
         // Bytes, as restore compares everywhere else: any other edit since,
         // even one that parses to an equal value, stops restore.
         if strippedCurrent == (try base ?? JSONSettingsEditor(nil, file: "settings.json").data) { return [] }
-        guard let recorded = backup.after, strippedCurrent == (try Self.slimRemoving(recorded, receipt: receipt)) else { return nil }
+        guard let recorded = backup.after else { return nil }
+        if strippedCurrent != (try Self.slimRemoving(recorded, receipt: receipt)) {
+            // Turned off and on again with fewer entries since: the ones an
+            // off took out stay out, the present ones are put back below.
+            guard let removed = try Self.slimRemovedThroughRestore(current: strippedCurrent, backup: backup,
+                                                                   turnedOff: turnedOff.union(ours)) else { return nil }
+            guard let file = removed.first else { return [] }
+            base = file.after
+        }
         let kept = try Self.slimAdding(connectors: ours.connectors, skills: ours.skills, plugins: ours.plugins, tools: ours.tools,
                                        to: base, prior: nil, ours: SlimOwnership())
         let file = SettingsChange(relativePath: Self.slimFile, before: current, after: kept.data, permissions: backup.permissions)
@@ -884,9 +919,16 @@ extension ConnectionManager {
     /// `{"a": false}`), so taking them out again leaves the bytes it had.
     static func appendingItems(_ items: [String], to container: Data, expected: Any) -> Data {
         func proves(_ data: Data) -> Bool {
+            // An object is compared member by member as written: a dictionary
+            // takes a composed and a decomposed spelling of one key for the
+            // same, and writing it fresh would lose one of them.
+            if let old = try? JSONSettingsEditor(container, file: "settings.json").members() {
+                guard let new = try? JSONSettingsEditor(data, file: "settings.json").members(), new.count == old.count + items.count else { return false }
+                return zip(old, new).allSatisfy { $0.key.unicodeScalars.elementsEqual($1.key.unicodeScalars) && $0.value == $1.value }
+            }
             guard let parsed = (try? JSONSerialization.jsonObject(with: data)) as? NSObject,
                   parsed.isEqual(expected as AnyObject) else { return false }
-            return !(parsed is NSDictionary) || (try? JSONSettingsEditor(data, file: "settings.json")) != nil
+            return true
         }
         let bytes = [UInt8](container)
         let blank: [UInt8] = [9, 10, 13, 32]
@@ -955,19 +997,6 @@ extension ConnectionManager {
     /// no longer has that shape (then removing the member is the fallback).
     /// Proven by appending it again and getting `data` back.
     static func removingAppendedMember(_ key: String, from data: Data) -> Data? {
-        guard let editor = try? JSONSettingsEditor(data, file: "settings.json"),
-              let value = try? editor.value([key]), let name = try? JSONSettingsEditor.encode(key) else { return nil }
-        let bytes = [UInt8](data)
-        guard let close = bytes.lastIndex(where: { ![9, 10, 13, 32].contains($0) }), bytes[close] == 125 else { return nil }
-        for separator in [",\n  ", "\n  "] {
-            let appended = [UInt8](separator.utf8) + [UInt8](name) + [UInt8](": ".utf8) + [UInt8](value) + [10]
-            guard close >= appended.count, Array(bytes[(close - appended.count)..<close]) == appended else { continue }
-            let candidate = Data(bytes[..<(close - appended.count)] + bytes[close...])
-            guard var check = try? JSONSettingsEditor(candidate, file: "settings.json"),
-                  (try? check.value([key])) == .some(nil),
-                  (try? check.set([key], to: value)) != nil, check.data == data else { continue }
-            return candidate
-        }
-        return nil
+        (try? JSONSettingsEditor(data, file: "settings.json"))?.removingAppended([key])
     }
 }

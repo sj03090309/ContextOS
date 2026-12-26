@@ -8,9 +8,9 @@ import Darwin
 struct SyncedPlugin: Equatable, Sendable {
     var name: String
     var skills: Set<String> = []
-    /// It brings agents, commands or hooks (folders or manifest keys). Their
-    /// use does not show reliably in transcripts (hooks run silently), so
-    /// such a plugin is never chosen.
+    /// It brings agents, commands, hooks or another part (folders or manifest
+    /// keys) whose use does not show reliably in transcripts (hooks and
+    /// monitors run silently), so such a plugin is never chosen.
     var unseenUse = false
 }
 
@@ -21,9 +21,10 @@ enum SyncedPlugins {
     static let maxFolders = 500
     static let maxManifest = 64 << 10
     /// Parts whose use transcripts may not show.
-    static let unseenParts = ["agents", "commands", "hooks", "output-styles", ".lsp.json"]
+    static let unseenParts = ["agents", "commands", "hooks", "output-styles", ".lsp.json",
+                              "monitors", "bin", "settings.json", "themes"]
     /// Manifest keys for such parts.
-    static let unseenKeys = ["agents", "commands", "hooks", "outputStyles", "lspServers"]
+    static let unseenKeys = ["agents", "commands", "hooks", "outputStyles", "lspServers", "monitors", "settings", "themes"]
 
     static func list(home: URL) -> [SyncedPlugin] {
         var found: [String: SyncedPlugin] = [:]
