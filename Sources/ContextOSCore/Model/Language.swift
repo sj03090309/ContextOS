@@ -58,7 +58,10 @@ public enum Language: String, Sendable, CaseIterable {
     }
 
     private static let objectiveCMarkers = ["@interface", "@protocol", "@implementation", "@class"].map { Array($0.utf8) }
-    private static let cppMarkers = ["class ", "namespace ", "template<", "template <", "public:"].map { Array($0.utf8) }
+    /// Foundation macros and types a header can use without `@` or `#import`.
+    private static let foundationMarkers = ["NS_ENUM", "NS_OPTIONS", "NSString"].map { Array($0.utf8) }
+    private static let foundationIncludes = ["<Foundation/", "<UIKit/", "<AppKit/"].map { Array($0.utf8) }
+    private static let cppMarkers = ["class ", "namespace ", "template<", "template <", "public:", "nullptr", "constexpr"].map { Array($0.utf8) }
 
     /// Markers outside comments and literals: Objective-C first (ObjC++ headers
     /// stay Objective-C), then C++, otherwise plain C. One linear byte pass.
@@ -70,6 +73,13 @@ public enum Language: String, Sendable, CaseIterable {
         func matches(_ pattern: [UInt8]) -> Bool {
             guard i + pattern.count <= bytes.count, bytes[i..<(i + pattern.count)].elementsEqual(pattern) else { return false }
             return !word(pattern[pattern.count - 1]) || !word(at(pattern.count))
+        }
+        /// `struct class *cls` is a C tag; `operator+` is a C++ name, `int operator;` a C one.
+        func isCTag() -> Bool { i >= 7 && bytes[(i - 7)..<i].elementsEqual("struct ".utf8) }
+        func isOperatorName() -> Bool {
+            guard matches(Array("operator".utf8)) else { return false }
+            let next = at(8) == 32 ? at(9) : at(8)
+            return "+-*/%<>!&|^~[(".utf8.contains(next) || (next == 61 && at(8) == 61)
         }
         while i < bytes.count {
             let c = bytes[i]
@@ -90,11 +100,18 @@ public enum Language: String, Sendable, CaseIterable {
                 i += 1
                 while at(0) == 32 || at(0) == 9 { i += 1 }
                 if matches(Array("import".utf8)) { return .objectiveC }
+                if matches(Array("include".utf8)) {
+                    i += 7
+                    while at(0) == 32 || at(0) == 9 { i += 1 }
+                    if foundationIncludes.contains(where: matches) { return .objectiveC }
+                }
                 lineStart = false; continue
             }
             if c == 64 && objectiveCMarkers.contains(where: matches) { return .objectiveC }
-            if !cpp && (c == 99 || c == 110 || c == 116 || c == 112) && (i == 0 || !word(bytes[i - 1])) {
-                cpp = cppMarkers.contains(where: matches)
+            if i == 0 || !word(bytes[i - 1]) {
+                if c == 78 && foundationMarkers.contains(where: matches) { return .objectiveC }
+                if !cpp && (c == 99 || c == 110 || c == 116 || c == 112) { cpp = cppMarkers.contains(where: matches) && !isCTag() }
+                if !cpp && c == 111 { cpp = isOperatorName() }
             }
             if c == 58 && at(1) == 58 { cpp = true }
             lineStart = false
