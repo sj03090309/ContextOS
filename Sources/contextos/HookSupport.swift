@@ -54,13 +54,19 @@ extension Hook {
     /// as `remember` would save it; the returned line tells the agent the
     /// outcome so it can tell the user. Nil for any other prompt.
     static func rememberTypedNote(_ prompt: String, root: URL) -> (text: String, savedID: String?)? {
-        guard ProjectMemory.promptNote(prompt) != nil, ContextService.looksLikeProjectRoot(root),
-              let result = ProjectMemory.rememberFromPrompt(prompt, projectRoot: root) else { return nil }
+        guard ProjectMemory.promptNote(prompt) != nil, ContextService.looksLikeProjectRoot(root) else { return nil }
+        // A home folder under git looks like a project and is refused for its
+        // width, which "check the links and permissions" would not explain.
+        if ProjectRootPolicy.isTooBroad(root) {
+            let reason = ProjectRootPolicy.Violation.tooBroad.localizedDescription
+            return ("[ContextOS] ContextOS 기억에 저장하지 못했어요. 이유: \(reason) 사용자에게 이 이유를 알려 주세요.\n", nil)
+        }
+        guard let result = ProjectMemory.rememberFromPrompt(prompt, projectRoot: root) else { return nil }
         return (result.text, result.reply.savedID)
     }
 
-    /// Counted as a `remember` call, as the MCP server counts one: after the
-    /// answer, whether stored, already there or refused.
+    /// Counted as a `remember` call after the answer, whether stored, already
+    /// there or refused: the user asked for it either way.
     static func recordTypedNote(root: URL) {
         UsageStore.recordToolCall(ToolCallCount(tool: "remember", project: root.path), maxWaitMilliseconds: 100)
     }
@@ -84,9 +90,68 @@ extension Hook {
     }
 
     /// Writes only the user's notice, on a prompt that gets no context.
-    static func emit(notice: String?) {
-        guard let notice, let out = try? JSONSerialization.data(withJSONObject: ["systemMessage": notice]) else { return }
+    /// False when there was none to write.
+    @discardableResult
+    static func emit(notice: String?) -> Bool {
+        guard let notice, let out = try? JSONSerialization.data(withJSONObject: ["systemMessage": notice]) else { return false }
         FileHandle.standardOutput.write(out)
+        return true
+    }
+}
+
+/// The prompt hook's one answer. Claude Code and Codex end the hook at 20
+/// seconds and drop everything it had to say, so at `timeLimit` what is ready
+/// goes out alone (the typed note's outcome and the user's notice) and the
+/// process ends; the file hints of that prompt are given up.
+final class PromptAnswer: @unchecked Sendable {
+    static let timeLimit: TimeInterval = 15
+
+    /// Held while the answer is written and recorded, so neither the limit
+    /// nor the prompt's own work can end the process or answer in between.
+    private let lock = NSLock()
+    private let hookInput: [String: Any]
+    private var note: (text: String, root: URL)?
+    private var isSent = false
+    private let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+
+    init(hookInput: [String: Any]) {
+        self.hookInput = hookInput
+        timer.schedule(deadline: .now() + Self.timeLimit)
+        timer.setEventHandler { [self] in
+            lock.lock()
+            // Already answered: only the bookkeeping after it is left.
+            guard !isSent else { return lock.unlock() }
+            write(note?.text)
+            _exit(0)
+        }
+        timer.resume()
+    }
+
+    /// A note the user typed was saved (or refused): said even at the limit.
+    func holds(note text: String, root: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        note = (text, root)
+    }
+
+    /// Writes the answer, or only the user's notice for nil. False when
+    /// nothing was written.
+    @discardableResult
+    func send(_ text: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isSent else { return false }
+        return write(text)
+    }
+
+    @discardableResult
+    private func write(_ text: String?) -> Bool {
+        isSent = true
+        let notice = LongSessionNotice.lineOnce(hookInput: hookInput)
+        guard let text else { return Hook.emit(notice: notice) }
+        guard Hook.emit(text, notice: notice) else { return false }
+        if let note { Hook.recordTypedNote(root: note.root) }
+        return true
     }
 }
 #endif

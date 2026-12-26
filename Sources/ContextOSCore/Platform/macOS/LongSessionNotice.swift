@@ -56,20 +56,22 @@ public enum LongSessionNotice {
               let session = hookInput["session_id"] as? String, !session.isEmpty, session.count <= 128,
               let path = hookInput["transcript_path"] as? String else { return nil }
         let transcript = URL(fileURLWithPath: path)
-        let client = HookClient(hookInput: hookInput)
-        guard let tokens = client == .codex ? lastCodexPromptTokens(rollout: transcript) : lastPromptTokens(transcript: transcript)
-        else { return nil }
-        let step = tokens / stepTokens
+        let latest = scan(transcript, codex: HookClient(hookInput: hookInput) == .codex)
         var records = load(state)
-        let told = records.first(where: { $0.session == session })?.step ?? 0
+        let record = records.first { $0.session == session }
+        // Compacted since the last notice, even when the size has already
+        // grown back past what the check below would call a compaction.
+        let startsOver = record.map { told in latest.compactedAt.map { $0 > told.at } ?? latest.endsCompacted } ?? false
+        let told = startsOver ? 0 : record?.step ?? 0
+        let step = (latest.tokens ?? 0) / stepTokens
         // Well below what was told: the conversation was compacted, so the
         // next crossing is news again; recorded without a notice. A size that
         // only dips under the line it crossed (a request can be a little
         // smaller than the one before) is not, or each dip would repeat it.
-        guard step > told || tokens <= told * stepTokens - stepTokens / 4 else { return nil }
+        guard startsOver || latest.tokens.map({ step > told || $0 <= told * stepTokens - stepTokens / 4 }) == true else { return nil }
         records.removeAll { $0.session == session }
         if step > 0 { records.append(Record(session: session, step: step, at: now.timeIntervalSince1970)) }
-        guard save(Array(records.suffix(maximumSessions)), to: state), step > told else { return nil }
+        guard save(Array(records.suffix(maximumSessions)), to: state), step > told, let tokens = latest.tokens else { return nil }
         return line(tokens: tokens)
     }
 
@@ -83,53 +85,73 @@ public enum LongSessionNotice {
     /// cache writes and reads), from the end of its transcript. Nil when the
     /// end holds none, or when a compaction came after it: the next request
     /// is then far smaller than the last one recorded.
-    public static func lastPromptTokens(transcript: URL) -> Int? {
-        // Only a file: a pipe or a device would never end.
-        guard isFile(transcript), let handle = try? FileHandle(forReadingFrom: transcript) else { return nil }
-        defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return nil }
-        let start = end > UInt64(tailBytes) ? end - UInt64(tailBytes) : 0
-        guard (try? handle.seek(toOffset: start)) != nil,
-              let data = try? handle.read(upToCount: tailBytes) else { return nil }
-        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
-        // A tail that starts mid-file starts mid-line.
-        if start > 0, !lines.isEmpty { lines.removeFirst() }
-        for line in lines.reversed() {
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
-            if object["subtype"] as? String == "compact_boundary" || object["isCompactSummary"] as? Bool == true { return nil }
-            // A subagent's requests are its own conversation.
-            guard object["type"] as? String == "assistant", object["isSidechain"] as? Bool != true,
-                  let usage = (object["message"] as? [String: Any])?["usage"] as? [String: Any] else { continue }
-            let parts = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                .map { (usage[$0] as? NSNumber)?.intValue ?? 0 }
-            guard parts.allSatisfy({ (0...maximumPromptTokens).contains($0) }) else { return nil }
-            let total = parts.reduce(0, +)
-            // An error placeholder carries zero usage: keep looking.
-            if total > 0 { return total }
-        }
-        return nil
-    }
+    public static func lastPromptTokens(transcript: URL) -> Int? { scan(transcript, codex: false).tokens }
 
     /// The same for a Codex rollout: the input of the latest request, from the
     /// last `token_count` event (`info.last_token_usage.input_tokens`, which
     /// includes cached input). Nil after a compaction, or without one.
-    public static func lastCodexPromptTokens(rollout: URL) -> Int? {
-        guard let lines = tailLines(rollout) else { return nil }
-        for line in lines.reversed() {
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  let type = object["type"] as? String else { continue }
-            let payload = object["payload"] as? [String: Any]
-            if type == "compacted" || (type == "event_msg" && payload?["type"] as? String == "context_compacted") { return nil }
-            guard type == "event_msg", payload?["type"] as? String == "token_count",
-                  let usage = (payload?["info"] as? [String: Any])?["last_token_usage"] as? [String: Any],
-                  let input = (usage["input_tokens"] as? NSNumber)?.intValue else { continue }
-            guard (0...maximumPromptTokens).contains(input) else { return nil }
-            if input > 0 { return input }
-        }
-        return nil
+    public static func lastCodexPromptTokens(rollout: URL) -> Int? { scan(rollout, codex: true).tokens }
+
+    /// What the end of a transcript says: the latest request's size, unknown
+    /// when a compaction came after it (`endsCompacted`), and the time of the
+    /// latest compaction in that part of the file.
+    private struct Latest {
+        var tokens: Int?
+        var endsCompacted = false
+        var compactedAt: Double?
     }
 
-    /// Whole lines in the last `tailBytes` of a regular file.
+    private static func scan(_ url: URL, codex: Bool) -> Latest {
+        var latest = Latest()
+        guard let lines = tailLines(url) else { return latest }
+        let marker = Data("compact".utf8)
+        for line in lines.reversed() {
+            // Once the size is known only a compaction before it is of interest.
+            if latest.tokens != nil, line.range(of: marker) == nil { continue }
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+            if codex ? isCodexCompaction(object) : isCompaction(object) {
+                latest.endsCompacted = latest.tokens == nil
+                latest.compactedAt = (object["timestamp"] as? String).flatMap(TimeKeys.epoch(fromISO8601:))
+                return latest
+            }
+            guard latest.tokens == nil, let tokens = codex ? codexRequestTokens(object) : requestTokens(object) else { continue }
+            // A damaged number: the size is unknown, not the one before it.
+            guard tokens >= 0 else { return latest }
+            // An error placeholder carries zero usage: keep looking.
+            if tokens > 0 { latest.tokens = tokens }
+        }
+        return latest
+    }
+
+    private static func isCompaction(_ object: [String: Any]) -> Bool {
+        object["subtype"] as? String == "compact_boundary" || object["isCompactSummary"] as? Bool == true
+    }
+
+    private static func isCodexCompaction(_ object: [String: Any]) -> Bool {
+        object["type"] as? String == "compacted" || (object["type"] as? String == "event_msg"
+            && (object["payload"] as? [String: Any])?["type"] as? String == "context_compacted")
+    }
+
+    /// Nil when the line is not a request of the conversation itself (a
+    /// subagent's requests are its own); negative when its numbers are damaged.
+    private static func requestTokens(_ object: [String: Any]) -> Int? {
+        guard object["type"] as? String == "assistant", object["isSidechain"] as? Bool != true,
+              let usage = (object["message"] as? [String: Any])?["usage"] as? [String: Any] else { return nil }
+        let parts = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+            .map { (usage[$0] as? NSNumber)?.intValue ?? 0 }
+        return parts.allSatisfy { (0...maximumPromptTokens).contains($0) } ? parts.reduce(0, +) : -1
+    }
+
+    private static func codexRequestTokens(_ object: [String: Any]) -> Int? {
+        let payload = object["payload"] as? [String: Any]
+        guard object["type"] as? String == "event_msg", payload?["type"] as? String == "token_count",
+              let usage = (payload?["info"] as? [String: Any])?["last_token_usage"] as? [String: Any],
+              let input = (usage["input_tokens"] as? NSNumber)?.intValue else { return nil }
+        return (0...maximumPromptTokens).contains(input) ? input : -1
+    }
+
+    /// Whole lines in the last `tailBytes` of a regular file: a pipe or a
+    /// device would never end, and a tail that starts mid-file starts mid-line.
     private static func tailLines(_ url: URL) -> [Data.SubSequence]? {
         guard isFile(url), let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }

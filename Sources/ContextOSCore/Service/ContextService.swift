@@ -151,11 +151,21 @@ public struct ContextService: Sendable {
         let index: ContextBundleBuilder.Index
     }
 
+    /// The query with absolute paths under the project made relative to it,
+    /// whichever way they are spelled. The longest spelling goes first: one
+    /// can be the end of another (`/tmp/app`, `/private/tmp/app`).
+    static func relativeToRoot(_ query: String, projectRoot: URL) -> String {
+        guard query.contains("/") else { return query }
+        return Set(SearchFollowUp.rootPaths(projectRoot)).sorted { $0.count > $1.count }
+            .reduce(query) { $0.replacingOccurrences(of: $1 + "/", with: "") }
+    }
+
     /// Rank the most relevant files for a query (auto-indexes if needed).
     private func rankedContext(
         query: String,
         projectRoot: URL,
-        tokenBudget: Int
+        tokenBudget: Int,
+        maxTerms: Int? = nil
     ) throws -> RankedContext {
         // Git only reads its own state, so ask it while the index is checked
         // instead of after: the two waits overlap instead of adding up.
@@ -165,9 +175,10 @@ public struct ContextService: Sendable {
         let files = try store.allFiles()
 
         let vocabulary = try store.symbolNames() + files.map(\.relativePath)
-        let relativeQuery = query.replacingOccurrences(of: projectRoot.standardizedFileURL.path + "/", with: "")
+        let relativeQuery = Self.relativeToRoot(query, projectRoot: projectRoot)
         var refined = useRefiner ? refiner.refine(TextTokens.withoutFileReferences(relativeQuery), vocabulary: vocabulary) : nil
         refined?.original = query
+        if let maxTerms, let terms = refined?.terms { refined?.terms = Array(terms.prefix(maxTerms)) }
         var snapshot = IndexSnapshot(files: files, symbolsByFile: try store.symbolsByFile(),
                                      importsByFile: try store.importsByFile())
         // Read once: ranking links files through aliases, delivery reuses them.
@@ -240,8 +251,13 @@ public struct ContextService: Sendable {
         // meant. The file it names from the agent's folder is asked for as
         // well; which of the two was meant is not guessed, both are listed.
         let fromHere = paths.filesNamedFromHere(in: query, projectRoot: projectRoot)
-        let ranked = try rankedContext(query: fromHere.isEmpty ? query : query + "\n" + fromHere.joined(separator: " "),
-                                       projectRoot: projectRoot, tokenBudget: Int.max)
+        // A long paste is ranked on what the gate below can use; the names
+        // themselves are still read from the whole prompt.
+        let short = Self.rankingQuery(for: query, names: names, marked: marked, projectRoot: projectRoot)
+        let asked = short ?? query
+        let ranked = try rankedContext(query: fromHere.isEmpty ? asked : asked + "\n" + fromHere.joined(separator: " "),
+                                       projectRoot: projectRoot, tokenBudget: Int.max,
+                                       maxTerms: short == nil ? nil : Self.maxRankedTerms)
         let namedFromHere = Set(fromHere.map { $0.lowercased() })
         // A CamelCase word that is the project's or a target's name is the
         // product being talked about unless the writer marked it as code.
@@ -358,6 +374,43 @@ public struct ContextService: Sendable {
         return (names, marked, written)
     }
 
+    /// The ranking compares every term with every file and symbol, so its time
+    /// grows with the prompt: a 10,000-character paste took 18 seconds in a
+    /// project of 3,000 files, and the hook is ended at 20.
+    static let maxRankedTerms = 64
+    static let maxRankedReferences = 32
+    static let maxRankedNames = 24
+    static let maxRankedLead = 300
+
+    /// What a long prompt is ranked on: the files it names, the names it wrote
+    /// as code (marked again as it marked them) and its opening words. Nil for
+    /// a prompt short enough to be ranked as it is.
+    private static func rankingQuery(for query: String, names: CodeNames, marked: Set<String>, projectRoot: URL) -> String? {
+        let relative = Self.relativeToRoot(query, projectRoot: projectRoot)
+        let text = TextTokens.withoutFileReferences(relative)
+        var seen = Set<String>()
+        let references = TextTokens.fileReferences(in: relative).filter { seen.insert($0.lowercased()).inserted }
+        guard TextTokens.queryTerms(text).count > maxRankedTerms || references.count > maxRankedReferences else { return nil }
+        // Names marked as code first, then capitalised words, which can name
+        // a file with no extension (`Makefile`); each in the order written.
+        seen = []
+        var code: [String] = [], capitalised: [String] = []
+        for word in text.split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "$")) }) {
+            guard code.count < maxRankedNames else { break }
+            let key = word.lowercased()
+            guard word.count >= 4, names.all.contains(key), seen.insert(key).inserted else { continue }
+            if names.explicit.contains(key) { code.append("`\(word)`") }
+            else if marked.contains(key) || TextTokens.subwords(of: String(word)).count > 1 { code.append(String(word)) }
+            else if word.contains(where: \.isUppercase) { capitalised.append(String(word)) }
+        }
+        // Cut between words, and without backticks: an open one would mark
+        // everything after it as code.
+        var lead = String(text.prefix(maxRankedLead))
+        if lead.count == maxRankedLead, let space = lead.lastIndex(where: \.isWhitespace) { lead = String(lead[..<space]) }
+        return (references.prefix(maxRankedReferences) + (code + capitalised).prefix(maxRankedNames)
+            + [lead.replacingOccurrences(of: "`", with: " ")]).joined(separator: " ")
+    }
+
     /// Whether `promptContext` or `promptSearch` could say anything about this
     /// prompt once the project is indexed: it names a file, writes a name as
     /// code or quotes a phrase. The prompt hook waits for a first index only
@@ -380,7 +433,7 @@ public struct ContextService: Sendable {
         // references, read from the query as `rankedContext` rewrites it), a
         // name written as code — before product names are taken out, which
         // only removes some — or a capitalised word for an extensionless file.
-        let relativeQuery = query.replacingOccurrences(of: projectRoot.standardizedFileURL.path + "/", with: "")
+        let relativeQuery = Self.relativeToRoot(query, projectRoot: projectRoot)
         if !TextTokens.fileReferences(in: relativeQuery).isEmpty { return true }
         if written.contains(where: { word in
             let key = word.lowercased()
@@ -424,7 +477,9 @@ public struct ContextService: Sendable {
     static func namedSnippet(_ file: ScoredFile, query: String, symbols: [Symbol], projectRoot: URL,
                              paths: AgentPaths = .atRoot)
         -> (text: String, name: String, path: String, lines: ClosedRange<Int>)? {
-        guard file.reasons.first.map({ $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }) == true,
+        // Not only the first reason: a file the prompt also names (`orders.py`
+        // 의 `place_order`) has "requested file" in front of it.
+        guard file.reasons.contains(where: { $0.hasPrefix("named implementation ") || $0.hasPrefix("code name ") }),
               !SensitiveFilePolicy.isSensitivePath(file.path),
               Set(TextTokens.subwords(of: file.path)).isDisjoint(with: ContextOptimizer.testMarkers) else { return nil }
         let names = ContextOptimizer.codeIdentifiers(in: TextTokens.withoutFileReferences(query))
