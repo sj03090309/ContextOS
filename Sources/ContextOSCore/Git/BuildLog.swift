@@ -377,7 +377,7 @@ public enum BuildLogReader {
 
     /// Lines changed but not yet committed, noise-filtered. Nil outside a repo.
     static func uncommitted(in root: URL) -> (added: Int, deleted: Int)? {
-        guard let out = GitRunner.run(["diff", "--numstat", "HEAD"], in: root) else { return nil }
+        guard let out = GitRunner.run(["diff", "--numstat", "--no-ext-diff", "--ignore-submodules=all", "HEAD"], in: root) else { return nil }
         let stats = numstat(out)
         return (stats.added, stats.deleted)
     }

@@ -150,7 +150,7 @@ struct QueryPathEfficiencyTests {
         let separate = analyzer.changedFiles(root)
         #expect(signals.changedPaths == separate)
         let reported: [String] = ["modified.swift", "deleted.swift", "renamed new.swift", "conflict.swift",
-                                  "staged new.swift", "untracked.swift", "untracked dir/", "src/한글 파일.swift"]
+                                  "staged new.swift", "untracked.swift", "untracked dir/inner.swift", "src/한글 파일.swift"]
         for expected in reported {
             #expect(separate.contains(expected), "\(expected) missing from \(separate.sorted())")
         }
@@ -203,8 +203,9 @@ struct QueryPathEfficiencyTests {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("pkg"))
 
         let signals = GitAnalyzer().signals(link)
-        #expect(signals.changedPaths == ["pkg/one.swift"])
-        #expect(signals.recentPaths == ["pkg/one.swift"])
+        // Project-relative, as the index spells them, not repository-relative.
+        #expect(signals.changedPaths == ["one.swift"])
+        #expect(signals.recentPaths == ["one.swift"])
     }
 
     @Test("looking for a repository above a path always ends, including at the root")
